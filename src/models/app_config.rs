@@ -1,0 +1,158 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub inbound: InboundConfig,
+    #[serde(default)]
+    pub core: CoreConfig,
+    #[serde(default)]
+    pub dns: DnsConfig,
+    #[serde(default)]
+    pub general: GeneralConfig,
+    #[serde(default)]
+    pub routing: RoutingPrefs,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            inbound: InboundConfig::default(),
+            core: CoreConfig::default(),
+            dns: DnsConfig::default(),
+            general: GeneralConfig::default(),
+            routing: RoutingPrefs::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboundConfig {
+    #[serde(default = "default_socks_port")]
+    pub socks_port: u16,
+    #[serde(default = "default_http_port")]
+    pub http_port: u16,
+    #[serde(default)]
+    pub allow_lan: bool,
+    #[serde(default = "default_true")]
+    pub sniffing: bool,
+}
+
+impl Default for InboundConfig {
+    fn default() -> Self {
+        Self {
+            socks_port: 10808,
+            http_port: 10809,
+            allow_lan: false,
+            sniffing: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xray_path: Option<String>,
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    #[serde(default)]
+    pub enable_stats_api: bool,
+    #[serde(default = "default_stats_port")]
+    pub stats_api_port: u16,
+}
+
+impl Default for CoreConfig {
+    fn default() -> Self {
+        Self {
+            xray_path: None,
+            log_level: "warning".to_string(),
+            enable_stats_api: false,
+            stats_api_port: 10085,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsConfig {
+    #[serde(default = "default_dns_servers")]
+    pub servers: Vec<String>,
+}
+
+impl Default for DnsConfig {
+    fn default() -> Self {
+        Self {
+            servers: default_dns_servers(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneralConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_server_id: Option<String>,
+    #[serde(default)]
+    pub system_proxy_enabled: bool,
+    #[serde(default)]
+    pub output_format: OutputFormat,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            active_server_id: None,
+            system_proxy_enabled: false,
+            output_format: OutputFormat::Table,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputFormat {
+    #[default]
+    Table,
+    Json,
+    Plain,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutingPrefs {
+    #[serde(default = "default_domain_strategy")]
+    pub domain_strategy: String,
+    #[serde(default = "default_active_ruleset")]
+    pub active_ruleset: String,
+}
+
+impl Default for RoutingPrefs {
+    fn default() -> Self {
+        Self {
+            domain_strategy: "AsIs".to_string(),
+            active_ruleset: "default-bypass-cn".to_string(),
+        }
+    }
+}
+
+fn default_socks_port() -> u16 {
+    10808
+}
+fn default_http_port() -> u16 {
+    10809
+}
+fn default_true() -> bool {
+    true
+}
+fn default_log_level() -> String {
+    "warning".to_string()
+}
+fn default_stats_port() -> u16 {
+    10085
+}
+fn default_dns_servers() -> Vec<String> {
+    vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()]
+}
+fn default_domain_strategy() -> String {
+    "AsIs".to_string()
+}
+fn default_active_ruleset() -> String {
+    "default-bypass-cn".to_string()
+}
