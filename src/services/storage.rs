@@ -19,7 +19,7 @@ fn read_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Resu
         .with_context(|| format!("Failed to parse {}", path.display()))
 }
 
-fn write_json_file<T: serde::Serialize>(path: &Path, data: &T) -> Result<()> {
+fn write_json_file<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
     let content = serde_json::to_string_pretty(data)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
