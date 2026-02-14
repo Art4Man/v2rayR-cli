@@ -1,0 +1,118 @@
+mod cli;
+mod core;
+mod error;
+mod models;
+mod services;
+mod tui;
+mod utils;
+
+use clap::Parser;
+use cli::app::{Cli, Commands};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // Ensure config directories exist
+    utils::paths::config_dir();
+
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Server { command } => {
+            cli::handlers::server::handle(command, &cli.output)?;
+        }
+
+        Commands::Sub { command } => {
+            cli::handlers::sub::handle(command, &cli.output).await?;
+        }
+
+        Commands::Connect {
+            server,
+            socks_port,
+            http_port,
+            allow_lan,
+            system_proxy,
+        } => {
+            cli::handlers::connect::handle_connect(
+                server,
+                socks_port,
+                http_port,
+                allow_lan,
+                system_proxy,
+            )?;
+        }
+
+        Commands::Disconnect => {
+            cli::handlers::connect::handle_disconnect()?;
+        }
+
+        Commands::Status => {
+            cli::handlers::connect::handle_status()?;
+        }
+
+        Commands::Reconnect => {
+            cli::handlers::connect::handle_reconnect()?;
+        }
+
+        Commands::Switch { server } => {
+            cli::handlers::connect::handle_switch(server)?;
+        }
+
+        Commands::Import {
+            uris,
+            clipboard,
+            file,
+        } => {
+            cli::handlers::import_export::handle_import(uris, clipboard, file)?;
+        }
+
+        Commands::Export { servers, all } => {
+            cli::handlers::import_export::handle_export(servers, all)?;
+        }
+
+        Commands::Core { command } => {
+            match command {
+                cli::app::CoreCommands::Version => {
+                    let config = services::storage::load_config()?;
+                    match core::process::find_xray_binary(config.core.xray_path.as_deref()) {
+                        Ok(path) => {
+                            let output = std::process::Command::new(&path)
+                                .arg("version")
+                                .output()?;
+                            print!("{}", String::from_utf8_lossy(&output.stdout));
+                        }
+                        Err(e) => eprintln!("{}", e),
+                    }
+                }
+                cli::app::CoreCommands::Path => {
+                    let config = services::storage::load_config()?;
+                    match core::process::find_xray_binary(config.core.xray_path.as_deref()) {
+                        Ok(path) => println!("{}", path.display()),
+                        Err(e) => eprintln!("{}", e),
+                    }
+                }
+                cli::app::CoreCommands::Install { version: _ } => {
+                    println!("Please download xray-core manually from:");
+                    println!("  https://github.com/XTLS/Xray-core/releases");
+                    println!(
+                        "Place the binary at: {}",
+                        utils::paths::bin_dir().join("xray").display()
+                    );
+                }
+            }
+        }
+
+        Commands::Config { command } => {
+            cli::handlers::config::handle(command)?;
+        }
+
+        Commands::Tui => {
+            tui::run()?;
+        }
+
+        Commands::Speed { command } => {
+            cli::handlers::speed::handle(command)?;
+        }
+    }
+
+    Ok(())
+}
