@@ -1,0 +1,148 @@
+use crate::models::app_config::AppConfig;
+use crate::models::profile::ProfileItem;
+use crate::models::routing::RoutingRuleset;
+use crate::models::subscription::SubItem;
+use crate::utils::paths;
+use anyhow::{Context, Result};
+use std::path::Path;
+
+fn read_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    if !path.exists() {
+        return Ok(T::default());
+    }
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    if content.trim().is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_str(&content)
+        .with_context(|| format!("Failed to parse {}", path.display()))
+}
+
+fn write_json_file<T: serde::Serialize>(path: &Path, data: &T) -> Result<()> {
+    let content = serde_json::to_string_pretty(data)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, content)
+        .with_context(|| format!("Failed to write {}", path.display()))?;
+    Ok(())
+}
+
+// --- Servers ---
+
+pub fn load_servers() -> Result<Vec<ProfileItem>> {
+    read_json_file(&paths::servers_file())
+}
+
+pub fn save_servers(servers: &[ProfileItem]) -> Result<()> {
+    write_json_file(&paths::servers_file(), &servers)
+}
+
+pub fn add_server(server: ProfileItem) -> Result<()> {
+    let mut servers = load_servers()?;
+    servers.push(server);
+    save_servers(&servers)
+}
+
+pub fn remove_server(id: &str) -> Result<bool> {
+    let mut servers = load_servers()?;
+    let len_before = servers.len();
+    servers.retain(|s| s.id != id);
+    if servers.len() == len_before {
+        return Ok(false);
+    }
+    save_servers(&servers)?;
+    Ok(true)
+}
+
+pub fn find_server(query: &str) -> Result<Option<ProfileItem>> {
+    let servers = load_servers()?;
+    let found = servers
+        .into_iter()
+        .find(|s| s.id == query || s.remarks == query || s.id.starts_with(query));
+    Ok(found)
+}
+
+pub fn update_server(updated: &ProfileItem) -> Result<bool> {
+    let mut servers = load_servers()?;
+    if let Some(existing) = servers.iter_mut().find(|s| s.id == updated.id) {
+        *existing = updated.clone();
+        save_servers(&servers)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+// --- Subscriptions ---
+
+pub fn load_subscriptions() -> Result<Vec<SubItem>> {
+    read_json_file(&paths::subscriptions_file())
+}
+
+pub fn save_subscriptions(subs: &[SubItem]) -> Result<()> {
+    write_json_file(&paths::subscriptions_file(), &subs)
+}
+
+pub fn add_subscription(sub: SubItem) -> Result<()> {
+    let mut subs = load_subscriptions()?;
+    subs.push(sub);
+    save_subscriptions(&subs)
+}
+
+pub fn remove_subscription(id: &str) -> Result<bool> {
+    let mut subs = load_subscriptions()?;
+    let len_before = subs.len();
+    subs.retain(|s| s.id != id);
+    if subs.len() == len_before {
+        return Ok(false);
+    }
+    save_subscriptions(&subs)?;
+
+    // Remove associated servers
+    let mut servers = load_servers()?;
+    servers.retain(|s| s.subscription_id.as_deref() != Some(id));
+    save_servers(&servers)?;
+
+    Ok(true)
+}
+
+pub fn find_subscription(query: &str) -> Result<Option<SubItem>> {
+    let subs = load_subscriptions()?;
+    let found = subs
+        .into_iter()
+        .find(|s| s.id == query || s.remarks == query || s.id.starts_with(query));
+    Ok(found)
+}
+
+// --- App Config ---
+
+pub fn load_config() -> Result<AppConfig> {
+    read_json_file(&paths::config_file())
+}
+
+pub fn save_config(config: &AppConfig) -> Result<()> {
+    write_json_file(&paths::config_file(), config)
+}
+
+// --- Routing ---
+
+pub fn load_routing_rulesets() -> Result<Vec<RoutingRuleset>> {
+    let path = paths::config_dir().join("routing_rulesets.json");
+    let rulesets: Vec<RoutingRuleset> = read_json_file(&path)?;
+    if rulesets.is_empty() {
+        let defaults = vec![
+            RoutingRuleset::default_bypass_cn(),
+            RoutingRuleset::default_global(),
+        ];
+        write_json_file(&path, &defaults)?;
+        return Ok(defaults);
+    }
+    Ok(rulesets)
+}
+
+pub fn save_routing_rulesets(rulesets: &[RoutingRuleset]) -> Result<()> {
+    let path = paths::config_dir().join("routing_rulesets.json");
+    write_json_file(&path, rulesets)
+}
