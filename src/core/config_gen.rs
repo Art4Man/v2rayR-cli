@@ -1,0 +1,431 @@
+use crate::models::app_config::AppConfig;
+use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
+use crate::models::routing::RoutingRuleset;
+use crate::models::xray_config::*;
+use crate::services::storage;
+use anyhow::{Context, Result};
+
+/// Generate a complete xray-core JSON config from a ProfileItem and AppConfig.
+pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig> {
+    let rulesets = storage::load_routing_rulesets()?;
+    let active_ruleset = rulesets
+        .iter()
+        .find(|r| r.id == config.routing.active_ruleset)
+        .cloned()
+        .unwrap_or_else(RoutingRuleset::default_bypass_cn);
+
+    let mut xray = XrayConfig::default();
+
+    xray.log = Some(build_log(config));
+    xray.dns = Some(build_dns(config));
+    xray.inbounds = build_inbounds(config);
+
+    let proxy_outbound = build_proxy_outbound(profile)?;
+    xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
+
+    xray.routing = Some(build_routing(&active_ruleset, config));
+
+    if config.core.enable_stats_api {
+        add_stats_api(&mut xray, config.core.stats_api_port);
+    }
+
+    Ok(xray)
+}
+
+/// Generate and write the config file, returning the path.
+pub fn generate_and_write(profile: &ProfileItem, config: &AppConfig) -> Result<std::path::PathBuf> {
+    let xray_config = generate(profile, config)?;
+    let path = crate::utils::paths::generated_config_file();
+    let json = serde_json::to_string_pretty(&xray_config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, json).context("Failed to write generated config")?;
+    Ok(path)
+}
+
+fn build_log(config: &AppConfig) -> LogConfig {
+    LogConfig {
+        access: None,
+        error: None,
+        loglevel: config.core.log_level.clone(),
+    }
+}
+
+fn build_dns(config: &AppConfig) -> DnsObject {
+    DnsObject {
+        servers: config
+            .dns
+            .servers
+            .iter()
+            .map(|s| serde_json::Value::String(s.clone()))
+            .collect(),
+    }
+}
+
+fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
+    let listen = if config.inbound.allow_lan {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+
+    let sniffing = if config.inbound.sniffing {
+        Some(SniffingObject {
+            enabled: true,
+            dest_override: vec!["http".to_string(), "tls".to_string()],
+        })
+    } else {
+        None
+    };
+
+    vec![
+        InboundObject {
+            tag: "socks".to_string(),
+            port: config.inbound.socks_port,
+            listen: listen.to_string(),
+            protocol: "socks".to_string(),
+            settings: serde_json::json!({
+                "auth": "noauth",
+                "udp": true
+            }),
+            sniffing: sniffing.clone(),
+        },
+        InboundObject {
+            tag: "http".to_string(),
+            port: config.inbound.http_port,
+            listen: listen.to_string(),
+            protocol: "http".to_string(),
+            settings: serde_json::json!({}),
+            sniffing,
+        },
+    ]
+}
+
+fn build_proxy_outbound(profile: &ProfileItem) -> Result<OutboundObject> {
+    let settings = match profile.config_type {
+        ConfigType::VMess => build_vmess_settings(profile),
+        ConfigType::VLESS => build_vless_settings(profile),
+        ConfigType::Shadowsocks => build_ss_settings(profile),
+        ConfigType::Trojan => build_trojan_settings(profile),
+        ConfigType::Socks => build_socks_outbound(profile),
+        ConfigType::Http => build_http_outbound(profile),
+    };
+
+    let stream = build_stream_settings(profile);
+    let mux = Some(MuxObject {
+        enabled: profile.mux_enabled,
+        concurrency: if profile.mux_enabled {
+            profile.mux_concurrency.unwrap_or(8) as i16
+        } else {
+            -1
+        },
+    });
+
+    Ok(OutboundObject {
+        tag: "proxy".to_string(),
+        protocol: profile.config_type.xray_protocol().to_string(),
+        settings,
+        stream_settings: Some(stream),
+        mux,
+    })
+}
+
+fn build_vmess_settings(profile: &ProfileItem) -> serde_json::Value {
+    serde_json::json!({
+        "vnext": [{
+            "address": profile.address,
+            "port": profile.port,
+            "users": [{
+                "id": profile.password,
+                "alterId": 0,
+                "security": "auto"
+            }]
+        }]
+    })
+}
+
+fn build_vless_settings(profile: &ProfileItem) -> serde_json::Value {
+    serde_json::json!({
+        "vnext": [{
+            "address": profile.address,
+            "port": profile.port,
+            "users": [{
+                "id": profile.password,
+                "encryption": "none",
+                "flow": ""
+            }]
+        }]
+    })
+}
+
+fn build_ss_settings(profile: &ProfileItem) -> serde_json::Value {
+    serde_json::json!({
+        "servers": [{
+            "address": profile.address,
+            "port": profile.port,
+            "method": profile.username.as_deref().unwrap_or("aes-256-gcm"),
+            "password": profile.password
+        }]
+    })
+}
+
+fn build_trojan_settings(profile: &ProfileItem) -> serde_json::Value {
+    serde_json::json!({
+        "servers": [{
+            "address": profile.address,
+            "port": profile.port,
+            "password": profile.password
+        }]
+    })
+}
+
+fn build_socks_outbound(profile: &ProfileItem) -> serde_json::Value {
+    let mut server = serde_json::json!({
+        "address": profile.address,
+        "port": profile.port,
+    });
+    if let Some(ref user) = profile.username {
+        server["users"] = serde_json::json!([{
+            "user": user,
+            "pass": profile.password
+        }]);
+    }
+    serde_json::json!({ "servers": [server] })
+}
+
+fn build_http_outbound(profile: &ProfileItem) -> serde_json::Value {
+    let mut server = serde_json::json!({
+        "address": profile.address,
+        "port": profile.port,
+    });
+    if let Some(ref user) = profile.username {
+        server["users"] = serde_json::json!([{
+            "user": user,
+            "pass": profile.password
+        }]);
+    }
+    serde_json::json!({ "servers": [server] })
+}
+
+fn build_stream_settings(profile: &ProfileItem) -> StreamSettingsObject {
+    let mut stream = StreamSettingsObject {
+        network: profile.network.to_string(),
+        security: profile.stream_security.to_string(),
+        ..Default::default()
+    };
+
+    // Transport-specific settings
+    match profile.network {
+        Network::Ws => {
+            let mut ws = WsSettingsObject {
+                path: profile.path.clone().unwrap_or_else(|| "/".to_string()),
+                headers: None,
+            };
+            if let Some(ref host) = profile.host {
+                ws.headers = Some(serde_json::json!({ "Host": host }));
+            }
+            stream.ws_settings = Some(ws);
+        }
+        Network::Grpc => {
+            stream.grpc_settings = Some(GrpcSettingsObject {
+                service_name: profile.path.clone().unwrap_or_default(),
+                multi_mode: false,
+            });
+        }
+        Network::H2 => {
+            let mut h2 = serde_json::json!({
+                "path": profile.path.clone().unwrap_or_else(|| "/".to_string()),
+            });
+            if let Some(ref host) = profile.host {
+                h2["host"] = serde_json::json!([host]);
+            }
+            stream.h2_settings = Some(h2);
+        }
+        Network::Tcp => {
+            if profile.header_type.as_deref() == Some("http") {
+                stream.tcp_settings = Some(serde_json::json!({
+                    "header": {
+                        "type": "http",
+                        "request": {
+                            "path": [profile.path.clone().unwrap_or_else(|| "/".to_string())],
+                            "headers": {
+                                "Host": [profile.host.clone().unwrap_or_default()]
+                            }
+                        }
+                    }
+                }));
+            }
+        }
+        Network::HttpUpgrade => {
+            let mut settings = serde_json::json!({
+                "path": profile.path.clone().unwrap_or_else(|| "/".to_string()),
+            });
+            if let Some(ref host) = profile.host {
+                settings["host"] = serde_json::json!(host);
+            }
+            stream.httpupgrade_settings = Some(settings);
+        }
+        _ => {}
+    }
+
+    // Security settings
+    match profile.stream_security {
+        StreamSecurity::Tls => {
+            stream.tls_settings = Some(TlsSettingsObject {
+                server_name: profile
+                    .sni
+                    .clone()
+                    .unwrap_or_else(|| profile.address.clone()),
+                allow_insecure: profile.allow_insecure,
+                alpn: profile.alpn.as_ref().map(|a| {
+                    a.split(',').map(|s| s.trim().to_string()).collect()
+                }),
+                fingerprint: profile.fingerprint.clone(),
+            });
+        }
+        StreamSecurity::Reality => {
+            stream.reality_settings = Some(RealitySettingsObject {
+                server_name: profile.sni.clone().unwrap_or_default(),
+                fingerprint: profile.fingerprint.clone().unwrap_or_else(|| "chrome".to_string()),
+                public_key: profile.public_key.clone().unwrap_or_default(),
+                short_id: profile.short_id.clone().unwrap_or_default(),
+                spider_x: profile.spider_x.clone(),
+            });
+        }
+        StreamSecurity::None => {}
+    }
+
+    stream
+}
+
+fn build_direct_outbound() -> OutboundObject {
+    OutboundObject {
+        tag: "direct".to_string(),
+        protocol: "freedom".to_string(),
+        settings: serde_json::json!({}),
+        stream_settings: None,
+        mux: None,
+    }
+}
+
+fn build_block_outbound() -> OutboundObject {
+    OutboundObject {
+        tag: "block".to_string(),
+        protocol: "blackhole".to_string(),
+        settings: serde_json::json!({
+            "response": { "type": "http" }
+        }),
+        stream_settings: None,
+        mux: None,
+    }
+}
+
+fn build_routing(ruleset: &RoutingRuleset, config: &AppConfig) -> RoutingObject {
+    let rules = ruleset
+        .rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| RoutingRuleObject {
+            rule_type: "field".to_string(),
+            outbound_tag: r.outbound_tag.clone(),
+            domain: r.domain.clone(),
+            ip: r.ip.clone(),
+            port: r.port.clone(),
+            protocol: r.protocol.clone(),
+            network: r.network.clone(),
+        })
+        .collect();
+
+    RoutingObject {
+        domain_strategy: config.routing.domain_strategy.clone(),
+        rules,
+    }
+}
+
+fn add_stats_api(xray: &mut XrayConfig, api_port: u16) {
+    xray.stats = Some(serde_json::json!({}));
+    xray.api = Some(ApiObject {
+        tag: "api".to_string(),
+        services: vec!["StatsService".to_string()],
+    });
+
+    // Add dokodemo-door inbound for API
+    xray.inbounds.push(InboundObject {
+        tag: "api-inbound".to_string(),
+        port: api_port,
+        listen: "127.0.0.1".to_string(),
+        protocol: "dokodemo-door".to_string(),
+        settings: serde_json::json!({
+            "address": "127.0.0.1"
+        }),
+        sniffing: None,
+    });
+
+    // Add routing rule to direct API traffic
+    if let Some(ref mut routing) = xray.routing {
+        routing.rules.insert(
+            0,
+            RoutingRuleObject {
+                rule_type: "field".to_string(),
+                outbound_tag: "api".to_string(),
+                domain: None,
+                ip: None,
+                port: None,
+                protocol: None,
+                network: None,
+            },
+        );
+    }
+
+    xray.policy = Some(serde_json::json!({
+        "system": {
+            "statsInboundUplink": true,
+            "statsInboundDownlink": true,
+            "statsOutboundUplink": true,
+            "statsOutboundDownlink": true
+        }
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_generate_vless_ws_tls() {
+        let mut profile = ProfileItem::new(
+            ConfigType::VLESS,
+            "example.com".to_string(),
+            443,
+        );
+        profile.password = "test-uuid".to_string();
+        profile.network = Network::Ws;
+        profile.stream_security = StreamSecurity::Tls;
+        profile.sni = Some("example.com".to_string());
+        profile.path = Some("/ws".to_string());
+        profile.host = Some("example.com".to_string());
+
+        let config = AppConfig::default();
+
+        // We can't call generate() directly since it reads from storage.
+        // Test the individual builders instead.
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        assert_eq!(outbound.protocol, "vless");
+        assert_eq!(outbound.tag, "proxy");
+
+        let stream = outbound.stream_settings.unwrap();
+        assert_eq!(stream.network, "ws");
+        assert_eq!(stream.security, "tls");
+        assert!(stream.ws_settings.is_some());
+        assert!(stream.tls_settings.is_some());
+
+        let tls = stream.tls_settings.unwrap();
+        assert_eq!(tls.server_name, "example.com");
+
+        let inbounds = build_inbounds(&config);
+        assert_eq!(inbounds.len(), 2);
+        assert_eq!(inbounds[0].protocol, "socks");
+        assert_eq!(inbounds[1].protocol, "http");
+    }
+}
