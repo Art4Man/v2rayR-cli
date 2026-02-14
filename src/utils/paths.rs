@@ -1,0 +1,59 @@
+use std::path::PathBuf;
+
+/// Returns the base config directory: ~/.config/v2rayn-cli/
+pub fn config_dir() -> PathBuf {
+    let dir = dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("v2rayn-cli");
+    std::fs::create_dir_all(&dir).ok();
+    dir
+}
+
+/// Returns the bin directory: ~/.config/v2rayn-cli/bin/
+pub fn bin_dir() -> PathBuf {
+    let dir = config_dir().join("bin");
+    std::fs::create_dir_all(&dir).ok();
+    dir
+}
+
+/// Returns the log directory: ~/.config/v2rayn-cli/logs/
+pub fn log_dir() -> PathBuf {
+    let dir = config_dir().join("logs");
+    std::fs::create_dir_all(&dir).ok();
+    dir
+}
+
+/// Path to the servers database file
+pub fn servers_file() -> PathBuf {
+    config_dir().join("servers.json")
+}
+
+/// Path to the subscriptions file
+pub fn subscriptions_file() -> PathBuf {
+    config_dir().join("subscriptions.json")
+}
+
+/// Path to the app config file
+pub fn config_file() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+/// Path to the routing rulesets file
+pub fn routing_file() -> PathBuf {
+    config_dir().join("routing_rulesets.json")
+}
+
+/// Path to the generated xray config
+pub fn generated_config_file() -> PathBuf {
+    config_dir().join("generated_config.json")
+}
+
+/// Path to the xray PID file
+pub fn pid_file() -> PathBuf {
+    config_dir().join("xray.pid")
+}
+
+/// Path to the xray log file
+pub fn xray_log_file() -> PathBuf {
+    log_dir().join("xray.log")
+}
