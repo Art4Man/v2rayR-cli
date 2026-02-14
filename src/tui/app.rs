@@ -226,7 +226,7 @@ fn render_logs(f: &mut Frame, area: Rect) {
     let text = if log_path.exists() {
         let content = std::fs::read_to_string(&log_path).unwrap_or_default();
         let lines: Vec<&str> = content.lines().rev().take(50).collect();
-        lines.into_iter().rev().cloned().collect::<Vec<_>>().join("\n")
+        lines.into_iter().rev().collect::<Vec<_>>().join("\n")
     } else {
         "No logs available. Connect to a server first.".to_string()
     };
