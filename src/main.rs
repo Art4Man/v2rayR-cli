@@ -90,13 +90,8 @@ async fn main() -> anyhow::Result<()> {
                         Err(e) => eprintln!("{}", e),
                     }
                 }
-                cli::app::CoreCommands::Install { version: _ } => {
-                    println!("Please download xray-core manually from:");
-                    println!("  https://github.com/XTLS/Xray-core/releases");
-                    println!(
-                        "Place the binary at: {}",
-                        utils::paths::bin_dir().join("xray").display()
-                    );
+                cli::app::CoreCommands::Install { version } => {
+                    services::core_updater::install(version.as_deref()).await?;
                 }
             }
         }
