@@ -393,12 +393,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_generate_vless_ws_tls() {
-        let mut profile = ProfileItem::new(
-            ConfigType::VLESS,
-            "example.com".to_string(),
-            443,
-        );
+    fn test_vless_ws_tls_outbound() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "example.com".to_string(), 443);
         profile.password = "test-uuid".to_string();
         profile.network = Network::Ws;
         profile.stream_security = StreamSecurity::Tls;
@@ -406,10 +402,6 @@ mod tests {
         profile.path = Some("/ws".to_string());
         profile.host = Some("example.com".to_string());
 
-        let config = AppConfig::default();
-
-        // We can't call generate() directly since it reads from storage.
-        // Test the individual builders instead.
         let outbound = build_proxy_outbound(&profile).unwrap();
         assert_eq!(outbound.protocol, "vless");
         assert_eq!(outbound.tag, "proxy");
@@ -420,12 +412,183 @@ mod tests {
         assert!(stream.ws_settings.is_some());
         assert!(stream.tls_settings.is_some());
 
+        let ws = stream.ws_settings.unwrap();
+        assert_eq!(ws.path, "/ws");
+        assert!(ws.headers.is_some());
+
         let tls = stream.tls_settings.unwrap();
         assert_eq!(tls.server_name, "example.com");
+        assert!(!tls.allow_insecure);
+    }
 
+    #[test]
+    fn test_vmess_outbound() {
+        let mut profile = ProfileItem::new(ConfigType::VMess, "1.2.3.4".to_string(), 443);
+        profile.password = "vmess-uuid".to_string();
+        profile.network = Network::Tcp;
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        assert_eq!(outbound.protocol, "vmess");
+
+        let vnext = &outbound.settings["vnext"][0];
+        assert_eq!(vnext["address"], "1.2.3.4");
+        assert_eq!(vnext["port"], 443);
+        assert_eq!(vnext["users"][0]["id"], "vmess-uuid");
+        assert_eq!(vnext["users"][0]["security"], "auto");
+    }
+
+    #[test]
+    fn test_ss_outbound() {
+        let mut profile = ProfileItem::new(ConfigType::Shadowsocks, "ss.example.com".to_string(), 8388);
+        profile.username = Some("aes-256-gcm".to_string());
+        profile.password = "sspass".to_string();
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        assert_eq!(outbound.protocol, "shadowsocks");
+
+        let server = &outbound.settings["servers"][0];
+        assert_eq!(server["method"], "aes-256-gcm");
+        assert_eq!(server["password"], "sspass");
+    }
+
+    #[test]
+    fn test_trojan_outbound() {
+        let mut profile = ProfileItem::new(ConfigType::Trojan, "trojan.example.com".to_string(), 443);
+        profile.password = "trojan-pass".to_string();
+        profile.stream_security = StreamSecurity::Tls;
+        profile.sni = Some("trojan.example.com".to_string());
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        assert_eq!(outbound.protocol, "trojan");
+        assert_eq!(outbound.settings["servers"][0]["password"], "trojan-pass");
+
+        let stream = outbound.stream_settings.unwrap();
+        assert_eq!(stream.security, "tls");
+        assert!(stream.tls_settings.is_some());
+    }
+
+    #[test]
+    fn test_reality_stream_settings() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.stream_security = StreamSecurity::Reality;
+        profile.sni = Some("www.google.com".to_string());
+        profile.fingerprint = Some("chrome".to_string());
+        profile.public_key = Some("pubkey123".to_string());
+        profile.short_id = Some("ab01".to_string());
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        let stream = outbound.stream_settings.unwrap();
+        assert_eq!(stream.security, "reality");
+        assert!(stream.reality_settings.is_some());
+
+        let reality = stream.reality_settings.unwrap();
+        assert_eq!(reality.server_name, "www.google.com");
+        assert_eq!(reality.fingerprint, "chrome");
+        assert_eq!(reality.public_key, "pubkey123");
+        assert_eq!(reality.short_id, "ab01");
+    }
+
+    #[test]
+    fn test_grpc_stream_settings() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.network = Network::Grpc;
+        profile.path = Some("mygrpcservice".to_string());
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        let stream = outbound.stream_settings.unwrap();
+        assert_eq!(stream.network, "grpc");
+
+        let grpc = stream.grpc_settings.unwrap();
+        assert_eq!(grpc.service_name, "mygrpcservice");
+    }
+
+    #[test]
+    fn test_inbounds_default() {
+        let config = AppConfig::default();
         let inbounds = build_inbounds(&config);
+
         assert_eq!(inbounds.len(), 2);
-        assert_eq!(inbounds[0].protocol, "socks");
-        assert_eq!(inbounds[1].protocol, "http");
+        assert_eq!(inbounds[0].tag, "socks");
+        assert_eq!(inbounds[0].port, 10808);
+        assert_eq!(inbounds[0].listen, "127.0.0.1");
+        assert!(inbounds[0].sniffing.is_some());
+
+        assert_eq!(inbounds[1].tag, "http");
+        assert_eq!(inbounds[1].port, 10809);
+    }
+
+    #[test]
+    fn test_inbounds_allow_lan() {
+        let mut config = AppConfig::default();
+        config.inbound.allow_lan = true;
+        let inbounds = build_inbounds(&config);
+        assert_eq!(inbounds[0].listen, "0.0.0.0");
+    }
+
+    #[test]
+    fn test_mux_enabled() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.mux_enabled = true;
+        profile.mux_concurrency = Some(4);
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        let mux = outbound.mux.unwrap();
+        assert!(mux.enabled);
+        assert_eq!(mux.concurrency, 4);
+    }
+
+    #[test]
+    fn test_mux_disabled() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        let mux = outbound.mux.unwrap();
+        assert!(!mux.enabled);
+        assert_eq!(mux.concurrency, -1);
+    }
+
+    #[test]
+    fn test_direct_and_block_outbounds() {
+        let direct = build_direct_outbound();
+        assert_eq!(direct.tag, "direct");
+        assert_eq!(direct.protocol, "freedom");
+
+        let block = build_block_outbound();
+        assert_eq!(block.tag, "block");
+        assert_eq!(block.protocol, "blackhole");
+    }
+
+    #[test]
+    fn test_config_serializes_to_valid_json() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "example.com".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.network = Network::Ws;
+        profile.stream_security = StreamSecurity::Tls;
+        profile.sni = Some("example.com".to_string());
+
+        let config = AppConfig::default();
+
+        let outbound = build_proxy_outbound(&profile).unwrap();
+        let xray = XrayConfig {
+            log: Some(build_log(&config)),
+            dns: Some(build_dns(&config)),
+            routing: None,
+            inbounds: build_inbounds(&config),
+            outbounds: vec![outbound, build_direct_outbound(), build_block_outbound()],
+            stats: None,
+            api: None,
+            policy: None,
+        };
+
+        let json = serde_json::to_string_pretty(&xray).unwrap();
+        assert!(json.contains("\"protocol\": \"vless\""));
+        assert!(json.contains("\"protocol\": \"socks\""));
+        assert!(json.contains("\"protocol\": \"http\""));
+        assert!(json.contains("\"protocol\": \"freedom\""));
+        assert!(json.contains("\"protocol\": \"blackhole\""));
     }
 }
