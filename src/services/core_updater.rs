@@ -1,0 +1,156 @@
+use crate::utils::paths;
+use anyhow::{bail, Context, Result};
+use std::path::PathBuf;
+
+const XRAY_REPO: &str = "XTLS/Xray-core";
+const GITHUB_API: &str = "https://api.github.com/repos/XTLS/Xray-core/releases";
+
+/// Detect the platform-specific asset name for xray-core.
+fn asset_name() -> Result<String> {
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        bail!("Unsupported OS for auto-install")
+    };
+
+    let arch = if cfg!(target_arch = "x86_64") {
+        "64"
+    } else if cfg!(target_arch = "aarch64") {
+        "arm64-v8a"
+    } else {
+        bail!("Unsupported architecture for auto-install")
+    };
+
+    Ok(format!("Xray-{}-{}.zip", os, arch))
+}
+
+/// Fetch release info from GitHub API.
+async fn fetch_release(version: Option<&str>) -> Result<(String, String)> {
+    let client = reqwest::Client::builder()
+        .user_agent("v2rayn-cli")
+        .build()?;
+
+    let url = match version {
+        Some(tag) => format!("{}/tags/{}", GITHUB_API, tag),
+        None => format!("{}/latest", GITHUB_API),
+    };
+
+    let resp: serde_json::Value = client
+        .get(&url)
+        .send()
+        .await
+        .context("Failed to reach GitHub API")?
+        .json()
+        .await
+        .context("Failed to parse GitHub API response")?;
+
+    let tag = resp["tag_name"]
+        .as_str()
+        .context("Missing tag_name in release")?
+        .to_string();
+
+    let asset = asset_name()?;
+    let download_url = resp["assets"]
+        .as_array()
+        .context("Missing assets in release")?
+        .iter()
+        .find(|a| a["name"].as_str() == Some(&asset))
+        .and_then(|a| a["browser_download_url"].as_str())
+        .context(format!(
+            "Asset '{}' not found in release {}. Check https://github.com/{}/releases",
+            asset, tag, XRAY_REPO
+        ))?
+        .to_string();
+
+    Ok((tag, download_url))
+}
+
+/// Download a file from URL to a path.
+async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .user_agent("v2rayn-cli")
+        .build()?;
+
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .context("Failed to download")?;
+
+    if !resp.status().is_success() {
+        bail!("Download failed with status: {}", resp.status());
+    }
+
+    let bytes = resp.bytes().await.context("Failed to read download")?;
+    std::fs::write(dest, &bytes).context("Failed to write downloaded file")?;
+
+    Ok(())
+}
+
+/// Extract xray binary from zip archive.
+fn extract_xray_from_zip(zip_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<PathBuf> {
+    let file = std::fs::File::open(zip_path).context("Failed to open zip")?;
+    let mut archive = zip::ZipArchive::new(file).context("Failed to read zip archive")?;
+
+    let xray_dest = dest_dir.join("xray");
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let name = entry.name().to_string();
+
+        if name == "xray" || name == "xray.exe" {
+            let mut outfile = std::fs::File::create(&xray_dest)?;
+            std::io::copy(&mut entry, &mut outfile)?;
+
+            // Make executable on unix
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&xray_dest, std::fs::Permissions::from_mode(0o755))?;
+            }
+
+            return Ok(xray_dest);
+        }
+    }
+
+    bail!("'xray' binary not found inside the zip archive")
+}
+
+/// Install xray-core: download and extract to bin directory.
+pub async fn install(version: Option<&str>) -> Result<String> {
+    println!("Fetching release info...");
+    let (tag, download_url) = fetch_release(version).await?;
+    println!("Latest release: {}", tag);
+
+    let bin_dir = paths::bin_dir();
+    std::fs::create_dir_all(&bin_dir)?;
+
+    let zip_path = bin_dir.join("xray-download.zip");
+
+    println!("Downloading {}...", asset_name()?);
+    download_file(&download_url, &zip_path).await?;
+
+    println!("Extracting...");
+    let xray_path = extract_xray_from_zip(&zip_path, &bin_dir)?;
+
+    // Clean up zip
+    let _ = std::fs::remove_file(&zip_path);
+
+    println!("Installed to: {}", xray_path.display());
+
+    // Verify it works
+    let output = std::process::Command::new(&xray_path)
+        .arg("version")
+        .output()
+        .context("Failed to run installed xray-core")?;
+
+    if output.status.success() {
+        let version_str = String::from_utf8_lossy(&output.stdout);
+        let first_line = version_str.lines().next().unwrap_or("unknown");
+        println!("{}", first_line);
+    }
+
+    Ok(tag)
+}
