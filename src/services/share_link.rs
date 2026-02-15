@@ -360,9 +360,12 @@ fn url_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::base64_util;
+
+    // --- VLESS ---
 
     #[test]
-    fn test_parse_vless() {
+    fn test_parse_vless_ws_tls() {
         let link = "vless://test-uuid@example.com:443?type=ws&security=tls&sni=example.com&path=/ws#TestServer";
         let profile = parse(link).unwrap();
         assert_eq!(profile.config_type, ConfigType::VLESS);
@@ -377,13 +380,139 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_trojan() {
-        let link = "trojan://password123@example.com:443?sni=example.com#MyTrojan";
+    fn test_parse_vless_tcp_reality() {
+        let link = "vless://uuid-here@1.2.3.4:443?type=tcp&security=reality&sni=www.google.com&fp=chrome&pbk=publickey123&sid=ab01#Reality";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::VLESS);
+        assert_eq!(profile.network, Network::Tcp);
+        assert_eq!(profile.stream_security, StreamSecurity::Reality);
+        assert_eq!(profile.fingerprint.as_deref(), Some("chrome"));
+        assert_eq!(profile.public_key.as_deref(), Some("publickey123"));
+        assert_eq!(profile.short_id.as_deref(), Some("ab01"));
+    }
+
+    #[test]
+    fn test_parse_vless_grpc() {
+        let link = "vless://uuid@example.com:443?type=grpc&security=tls&sni=example.com&serviceName=myservice#gRPC";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.network, Network::Grpc);
+        assert_eq!(profile.path.as_deref(), Some("myservice"));
+    }
+
+    #[test]
+    fn test_parse_vless_no_remarks() {
+        let link = "vless://uuid@example.com:443?type=tcp&security=none";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.remarks, "");
+        assert_eq!(profile.label(), "example.com:443");
+    }
+
+    // --- VMess ---
+
+    #[test]
+    fn test_parse_vmess() {
+        let vmess_json = serde_json::json!({
+            "v": "2",
+            "ps": "VMess Server",
+            "add": "vmess.example.com",
+            "port": "443",
+            "id": "vmess-uuid-here",
+            "aid": "0",
+            "scy": "auto",
+            "net": "ws",
+            "type": "none",
+            "host": "vmess.example.com",
+            "path": "/vmess-ws",
+            "tls": "tls",
+            "sni": "vmess.example.com"
+        });
+        let encoded = base64_util::encode(&vmess_json.to_string());
+        let link = format!("vmess://{}", encoded);
+
+        let profile = parse(&link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::VMess);
+        assert_eq!(profile.address, "vmess.example.com");
+        assert_eq!(profile.port, 443);
+        assert_eq!(profile.password, "vmess-uuid-here");
+        assert_eq!(profile.remarks, "VMess Server");
+        assert_eq!(profile.network, Network::Ws);
+        assert_eq!(profile.stream_security, StreamSecurity::Tls);
+        assert_eq!(profile.host.as_deref(), Some("vmess.example.com"));
+        assert_eq!(profile.path.as_deref(), Some("/vmess-ws"));
+    }
+
+    #[test]
+    fn test_parse_vmess_port_as_number() {
+        let vmess_json = serde_json::json!({
+            "v": "2",
+            "ps": "Test",
+            "add": "1.2.3.4",
+            "port": 8080,
+            "id": "uuid",
+            "net": "tcp",
+            "tls": ""
+        });
+        let encoded = base64_util::encode(&vmess_json.to_string());
+        let link = format!("vmess://{}", encoded);
+
+        let profile = parse(&link).unwrap();
+        assert_eq!(profile.port, 8080);
+        assert_eq!(profile.stream_security, StreamSecurity::None);
+    }
+
+    // --- Shadowsocks ---
+
+    #[test]
+    fn test_parse_ss_sip002() {
+        let userinfo = base64_util::encode("aes-256-gcm:mypassword");
+        let link = format!("ss://{}@ss.example.com:8388#SS%20Server", userinfo);
+
+        let profile = parse(&link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::Shadowsocks);
+        assert_eq!(profile.address, "ss.example.com");
+        assert_eq!(profile.port, 8388);
+        assert_eq!(profile.username.as_deref(), Some("aes-256-gcm"));
+        assert_eq!(profile.password, "mypassword");
+        assert_eq!(profile.remarks, "SS Server");
+    }
+
+    #[test]
+    fn test_parse_ss_legacy() {
+        let payload = base64_util::encode("chacha20-ietf-poly1305:pass123@1.2.3.4:9999");
+        let link = format!("ss://{}#Legacy", payload);
+
+        let profile = parse(&link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::Shadowsocks);
+        assert_eq!(profile.address, "1.2.3.4");
+        assert_eq!(profile.port, 9999);
+        assert_eq!(profile.username.as_deref(), Some("chacha20-ietf-poly1305"));
+        assert_eq!(profile.password, "pass123");
+    }
+
+    // --- Trojan ---
+
+    #[test]
+    fn test_parse_trojan_basic() {
+        let link = "trojan://password123@trojan.example.com:443?sni=trojan.example.com#MyTrojan";
         let profile = parse(link).unwrap();
         assert_eq!(profile.config_type, ConfigType::Trojan);
+        assert_eq!(profile.address, "trojan.example.com");
+        assert_eq!(profile.port, 443);
         assert_eq!(profile.password, "password123");
         assert_eq!(profile.stream_security, StreamSecurity::Tls);
+        assert_eq!(profile.sni.as_deref(), Some("trojan.example.com"));
+        assert_eq!(profile.remarks, "MyTrojan");
     }
+
+    #[test]
+    fn test_parse_trojan_ws() {
+        let link = "trojan://pass@example.com:443?type=ws&security=tls&path=/trojan-ws&sni=example.com#TrojanWS";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.network, Network::Ws);
+        assert_eq!(profile.path.as_deref(), Some("/trojan-ws"));
+    }
+
+    // --- Roundtrip ---
 
     #[test]
     fn test_roundtrip_vless() {
@@ -395,5 +524,70 @@ mod tests {
         assert_eq!(profile.port, re_parsed.port);
         assert_eq!(profile.password, re_parsed.password);
         assert_eq!(profile.network, re_parsed.network);
+        assert_eq!(profile.stream_security, re_parsed.stream_security);
+    }
+
+    #[test]
+    fn test_roundtrip_trojan() {
+        let link = "trojan://mypass@example.com:443?type=tcp&security=tls&sni=example.com#Trojan";
+        let profile = parse(link).unwrap();
+        let exported = to_link(&profile).unwrap();
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(profile.password, re_parsed.password);
+        assert_eq!(profile.address, re_parsed.address);
+        assert_eq!(profile.port, re_parsed.port);
+    }
+
+    #[test]
+    fn test_roundtrip_ss() {
+        let userinfo = base64_util::encode("aes-256-gcm:testpass");
+        let link = format!("ss://{}@1.2.3.4:8388#TestSS", userinfo);
+        let profile = parse(&link).unwrap();
+        let exported = to_link(&profile).unwrap();
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(profile.username, re_parsed.username);
+        assert_eq!(profile.password, re_parsed.password);
+        assert_eq!(profile.address, re_parsed.address);
+    }
+
+    #[test]
+    fn test_roundtrip_vmess() {
+        let vmess_json = serde_json::json!({
+            "v": "2", "ps": "Test", "add": "1.2.3.4",
+            "port": "443", "id": "uuid-test", "net": "ws",
+            "host": "example.com", "path": "/ws", "tls": "tls",
+            "sni": "example.com"
+        });
+        let encoded = base64_util::encode(&vmess_json.to_string());
+        let link = format!("vmess://{}", encoded);
+        let profile = parse(&link).unwrap();
+        let exported = to_link(&profile).unwrap();
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(profile.address, re_parsed.address);
+        assert_eq!(profile.password, re_parsed.password);
+        assert_eq!(profile.network, re_parsed.network);
+    }
+
+    // --- Error cases ---
+
+    #[test]
+    fn test_parse_invalid_protocol() {
+        assert!(parse("http://example.com").is_err());
+    }
+
+    #[test]
+    fn test_parse_empty_string() {
+        assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn test_parse_multiple_links() {
+        let text = "vless://uuid@a.com:443?type=tcp&security=none#A\nvless://uuid@b.com:443?type=tcp&security=none#B\n\n";
+        let results = parse_multiple(text);
+        assert_eq!(results.len(), 2);
+        assert!(results[0].is_ok());
+        assert!(results[1].is_ok());
+        assert_eq!(results[0].as_ref().unwrap().remarks, "A");
+        assert_eq!(results[1].as_ref().unwrap().remarks, "B");
     }
 }
