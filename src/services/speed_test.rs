@@ -1,0 +1,64 @@
+use anyhow::Result;
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+const DEFAULT_TEST_URL: &str = "http://cachefly.cachefly.net/10mb.test";
+
+/// TCP ping a host:port and return latency in milliseconds.
+pub fn tcp_ping(address: &str, port: u16, timeout_ms: u64) -> Option<u128> {
+    let addr = format!("{}:{}", address, port);
+    let timeout = Duration::from_millis(timeout_ms);
+
+    let start = Instant::now();
+    match TcpStream::connect_timeout(
+        &addr.parse().ok()?,
+        timeout,
+    ) {
+        Ok(_) => Some(start.elapsed().as_millis()),
+        Err(_) => None,
+    }
+}
+
+/// TCP ping multiple times and return average latency.
+pub fn tcp_ping_avg(address: &str, port: u16, count: u32, timeout_ms: u64) -> Option<u32> {
+    let mut times: Vec<u128> = Vec::new();
+    for _ in 0..count {
+        if let Some(ms) = tcp_ping(address, port, timeout_ms) {
+            times.push(ms);
+        }
+    }
+    if times.is_empty() {
+        None
+    } else {
+        Some((times.iter().sum::<u128>() / times.len() as u128) as u32)
+    }
+}
+
+/// Download speed test through a SOCKS5 proxy.
+/// Returns speed in MB/s.
+pub async fn download_speed_test(
+    socks_port: u16,
+    test_url: Option<&str>,
+) -> Result<f64> {
+    let url = test_url.unwrap_or(DEFAULT_TEST_URL);
+    let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", socks_port))?;
+
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(30))
+        .build()?;
+
+    let start = Instant::now();
+    let resp = client.get(url).send().await?;
+    let bytes = resp.bytes().await?;
+    let elapsed = start.elapsed();
+
+    let mb = bytes.len() as f64 / (1024.0 * 1024.0);
+    let seconds = elapsed.as_secs_f64();
+
+    if seconds > 0.0 {
+        Ok(mb / seconds)
+    } else {
+        Ok(0.0)
+    }
+}

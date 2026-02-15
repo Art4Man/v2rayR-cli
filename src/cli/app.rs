@@ -298,6 +298,17 @@ pub enum SpeedCommands {
         #[arg(long, default_value = "3000")]
         timeout: u64,
     },
+
+    /// Download speed test (requires active connection)
+    Test {
+        /// Custom test URL
+        #[arg(long)]
+        url: Option<String>,
+
+        /// SOCKS port to test through (defaults to config value)
+        #[arg(long)]
+        socks_port: Option<u16>,
+    },
 }
 
 #[derive(Clone, clap::ValueEnum)]

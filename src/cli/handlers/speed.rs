@@ -1,10 +1,8 @@
 use crate::cli::app::SpeedCommands;
-use crate::services::storage;
+use crate::services::{speed_test, storage};
 use anyhow::Result;
-use std::net::TcpStream;
-use std::time::{Duration, Instant};
 
-pub fn handle(cmd: SpeedCommands) -> Result<()> {
+pub async fn handle(cmd: SpeedCommands) -> Result<()> {
     match cmd {
         SpeedCommands::Ping {
             server,
@@ -38,32 +36,17 @@ pub fn handle(cmd: SpeedCommands) -> Result<()> {
             println!("{}", "-".repeat(62));
 
             for server in &mut servers {
-                let addr = format!("{}:{}", server.address, server.port);
-                let mut times: Vec<u128> = Vec::new();
+                let latency =
+                    speed_test::tcp_ping_avg(&server.address, server.port, count, timeout);
 
-                for _ in 0..count {
-                    let start = Instant::now();
-                    match TcpStream::connect_timeout(
-                        &addr.parse().unwrap_or_else(|_| {
-                            format!("0.0.0.0:{}", server.port).parse().unwrap()
-                        }),
-                        Duration::from_millis(timeout),
-                    ) {
-                        Ok(_) => {
-                            times.push(start.elapsed().as_millis());
-                        }
-                        Err(_) => {}
-                    }
-                }
-
-                let latency_str = if times.is_empty() {
-                    "timeout".to_string()
-                } else {
-                    let avg = times.iter().sum::<u128>() / times.len() as u128;
-                    server.latency = Some(avg as u32);
+                let latency_str = if let Some(avg) = latency {
+                    server.latency = Some(avg);
                     format!("{}ms", avg)
+                } else {
+                    "timeout".to_string()
                 };
 
+                let addr = format!("{}:{}", server.address, server.port);
                 println!(
                     "{:<30} {:<20} {:>10}",
                     server.label(),
@@ -74,6 +57,30 @@ pub fn handle(cmd: SpeedCommands) -> Result<()> {
 
             // Save latency results
             storage::save_servers(&servers)?;
+
+            Ok(())
+        }
+
+        SpeedCommands::Test { url, socks_port } => {
+            let port = match socks_port {
+                Some(p) => p,
+                None => {
+                    let config = storage::load_config()?;
+                    config.inbound.socks_port
+                }
+            };
+
+            println!("Testing download speed through SOCKS5 proxy on port {}...", port);
+
+            match speed_test::download_speed_test(port, url.as_deref()).await {
+                Ok(speed) => {
+                    println!("Download speed: {:.2} MB/s", speed);
+                }
+                Err(e) => {
+                    eprintln!("Speed test failed: {}", e);
+                    eprintln!("Make sure you are connected to a server first.");
+                }
+            }
 
             Ok(())
         }
