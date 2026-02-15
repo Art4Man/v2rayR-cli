@@ -105,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
         }
 
         Commands::Speed { command } => {
-            cli::handlers::speed::handle(command)?;
+            cli::handlers::speed::handle(command).await?;
         }
     }
 
