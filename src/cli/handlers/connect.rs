@@ -59,9 +59,12 @@ pub fn handle_connect(
     println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
     println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
 
-    // Update active server
+    // Update active server in saved config (don't persist port overrides)
     let mut saved_config = storage::load_config()?;
     saved_config.general.active_server_id = Some(profile.id.clone());
+    if set_system_proxy {
+        saved_config.general.system_proxy_enabled = true;
+    }
     storage::save_config(&saved_config)?;
 
     Ok(())
@@ -79,8 +82,12 @@ pub fn handle_disconnect() -> Result<()> {
         println!("System proxy disabled");
     }
 
-    process::stop_background()?;
-    println!("Disconnected");
+    if process::get_running_pid().is_some() {
+        process::stop_background()?;
+        println!("Disconnected");
+    } else {
+        println!("Not connected");
+    }
     Ok(())
 }
 
