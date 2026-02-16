@@ -9,16 +9,18 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Row, Table, Tabs, Wrap},
 };
 use std::io;
+use std::sync::mpsc;
 
 use crate::core::{config_gen, process};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::models::subscription::SubItem;
-use crate::services::storage;
+use crate::services::{core_updater, storage};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tab {
     Servers,
     Subscriptions,
+    Update,
     Logs,
 }
 
@@ -233,6 +235,14 @@ impl SubForm {
     }
 }
 
+// --- Update Tab Messages ---
+
+enum UpdateMsg {
+    InstalledVersion(Option<String>),
+    LatestVersion(Result<String, String>),
+    InstallComplete(Result<String, String>),
+}
+
 // --- App ---
 
 struct App {
@@ -249,6 +259,12 @@ struct App {
     mode: Mode,
     server_form: Option<ServerForm>,
     sub_form: Option<SubForm>,
+    // Update tab state
+    installed_version: Option<String>,
+    latest_version: Option<String>,
+    update_checking: bool,
+    update_installing: bool,
+    update_rx: Option<mpsc::Receiver<UpdateMsg>>,
 }
 
 impl App {
@@ -262,6 +278,8 @@ impl App {
         } else {
             None
         };
+
+        let installed_version = core_updater::get_installed_version();
 
         Ok(Self {
             active_tab: Tab::Servers,
@@ -277,13 +295,19 @@ impl App {
             mode: Mode::Normal,
             server_form: None,
             sub_form: None,
+            installed_version,
+            latest_version: None,
+            update_checking: false,
+            update_installing: false,
+            update_rx: None,
         })
     }
 
     fn next_tab(&mut self) {
         self.active_tab = match self.active_tab {
             Tab::Servers => Tab::Subscriptions,
-            Tab::Subscriptions => Tab::Logs,
+            Tab::Subscriptions => Tab::Update,
+            Tab::Update => Tab::Logs,
             Tab::Logs => Tab::Servers,
         };
         self.confirm_delete = false;
@@ -293,7 +317,8 @@ impl App {
         self.active_tab = match self.active_tab {
             Tab::Servers => Tab::Logs,
             Tab::Subscriptions => Tab::Servers,
-            Tab::Logs => Tab::Subscriptions,
+            Tab::Update => Tab::Subscriptions,
+            Tab::Logs => Tab::Update,
         };
         self.confirm_delete = false;
     }
@@ -612,6 +637,97 @@ impl App {
         self.status_message = None;
     }
 
+    fn check_for_update(&mut self) {
+        if self.update_checking || self.update_installing {
+            return;
+        }
+        self.update_checking = true;
+        self.set_info("Checking for updates...");
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+
+        // Check installed version in background thread
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            let ver = core_updater::get_installed_version();
+            let _ = tx2.send(UpdateMsg::InstalledVersion(ver));
+        });
+
+        // Check latest version via async
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(core_updater::fetch_latest_version());
+            let _ = tx.send(UpdateMsg::LatestVersion(
+                result.map_err(|e| e.to_string()),
+            ));
+        });
+    }
+
+    fn install_update(&mut self) {
+        if self.update_installing || self.update_checking {
+            return;
+        }
+        self.update_installing = true;
+        self.set_info("Installing xray-core...");
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(core_updater::install(None));
+            let _ = tx.send(UpdateMsg::InstallComplete(
+                result.map_err(|e| e.to_string()),
+            ));
+        });
+    }
+
+    fn poll_update_messages(&mut self) {
+        let rx = match self.update_rx.take() {
+            Some(rx) => rx,
+            None => return,
+        };
+
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                UpdateMsg::InstalledVersion(ver) => {
+                    self.installed_version = ver;
+                }
+                UpdateMsg::LatestVersion(result) => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(ver) => {
+                            self.latest_version = Some(ver);
+                            self.status_message = Some(StatusMessage::Info("Version check complete".to_string()));
+                        }
+                        Err(e) => {
+                            self.status_message = Some(StatusMessage::Error(format!("Failed to check: {}", e)));
+                        }
+                    }
+                }
+                UpdateMsg::InstallComplete(result) => {
+                    self.update_installing = false;
+                    match result {
+                        Ok(tag) => {
+                            self.installed_version = core_updater::get_installed_version();
+                            self.latest_version = Some(tag);
+                            self.status_message = Some(StatusMessage::Info("xray-core installed successfully".to_string()));
+                        }
+                        Err(e) => {
+                            self.status_message = Some(StatusMessage::Error(format!("Install failed: {}", e)));
+                        }
+                    }
+                }
+            }
+        }
+
+        // If still checking or installing, put the receiver back
+        if self.update_checking || self.update_installing {
+            self.update_rx = Some(rx);
+        }
+    }
+
     fn set_info(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Info(msg.to_string()));
     }
@@ -640,6 +756,9 @@ pub fn run() -> Result<()> {
 
     loop {
         terminal.draw(|f| ui(f, &app))?;
+
+        // Poll async update messages
+        app.poll_update_messages();
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
@@ -682,6 +801,16 @@ fn handle_normal_input(app: &mut App, key: KeyCode) {
         KeyCode::Char('d') => {
             if app.active_tab == Tab::Servers {
                 app.disconnect();
+            }
+        }
+        KeyCode::Char('u') => {
+            if app.active_tab == Tab::Update {
+                app.check_for_update();
+            }
+        }
+        KeyCode::Char('i') => {
+            if app.active_tab == Tab::Update {
+                app.install_update();
             }
         }
         KeyCode::Char('x') => app.delete_selected(),
@@ -806,11 +935,12 @@ fn ui(f: &mut Frame, app: &App) {
         .split(f.area());
 
     // Tab bar
-    let tab_titles = vec!["Servers", "Subscriptions", "Logs"];
+    let tab_titles = vec!["Servers", "Subscriptions", "Update", "Logs"];
     let tab_index = match app.active_tab {
         Tab::Servers => 0,
         Tab::Subscriptions => 1,
-        Tab::Logs => 2,
+        Tab::Update => 2,
+        Tab::Logs => 3,
     };
     let tabs = Tabs::new(tab_titles)
         .block(Block::default().borders(Borders::ALL).title(" v2rayR "))
@@ -822,6 +952,7 @@ fn ui(f: &mut Frame, app: &App) {
     match app.active_tab {
         Tab::Servers => render_servers(f, app, chunks[1]),
         Tab::Subscriptions => render_subscriptions(f, app, chunks[1]),
+        Tab::Update => render_update(f, app, chunks[1]),
         Tab::Logs => render_logs(f, chunks[1]),
     }
 
@@ -836,6 +967,7 @@ fn ui(f: &mut Frame, app: &App) {
         Mode::Normal => match app.active_tab {
             Tab::Servers => " q:quit  Tab:switch  j/k:move  Enter/c:connect  d:disconnect  a:add  e:edit  x:delete  r:refresh",
             Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  r:refresh",
+            Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
             Tab::Logs => " q:quit  Tab:switch  r:refresh",
         },
     };
@@ -1112,6 +1244,81 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
         );
 
     f.render_widget(table, area);
+}
+
+fn render_update(f: &mut Frame, app: &App, area: Rect) {
+    let mut lines: Vec<Line> = Vec::new();
+
+    lines.push(Line::from(""));
+
+    // Installed version
+    lines.push(Line::from(vec![
+        Span::styled("  Installed version:  ", Style::default().bold()),
+        match &app.installed_version {
+            Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Green)),
+            None => Span::styled("Not installed", Style::default().fg(Color::Red)),
+        },
+    ]));
+
+    lines.push(Line::from(""));
+
+    // Latest version
+    lines.push(Line::from(vec![
+        Span::styled("  Latest version:    ", Style::default().bold()),
+        if app.update_checking {
+            Span::styled("Checking...", Style::default().fg(Color::Yellow))
+        } else {
+            match &app.latest_version {
+                Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Cyan)),
+                None => Span::styled("Press 'u' to check", Style::default().fg(Color::DarkGray)),
+            }
+        },
+    ]));
+
+    lines.push(Line::from(""));
+
+    // Status / action hints
+    if app.update_installing {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("Downloading and installing...", Style::default().fg(Color::Yellow)),
+        ]));
+    } else if app.installed_version.is_none() {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("xray-core is not installed. Press 'i' to install.", Style::default().fg(Color::Yellow)),
+        ]));
+    } else if let (Some(installed), Some(latest)) = (&app.installed_version, &app.latest_version) {
+        if installed.contains(latest.trim_start_matches('v')) || latest.trim_start_matches('v') == installed.trim_start_matches("Xray ") {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled("You are up to date.", Style::default().fg(Color::Green)),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!("Update available! Press 'i' to update to {}", latest),
+                    Style::default().fg(Color::Yellow),
+                ),
+            ]));
+        }
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("Core binary: ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            crate::utils::paths::bin_dir().join("xray").display().to_string(),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]));
+
+    let paragraph = Paragraph::new(lines)
+        .block(Block::default().borders(Borders::ALL).title(" Xray Core Update "))
+        .wrap(Wrap { trim: false });
+    f.render_widget(paragraph, area);
 }
 
 fn render_logs(f: &mut Frame, area: Rect) {
