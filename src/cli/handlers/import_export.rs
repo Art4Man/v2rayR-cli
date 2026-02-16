@@ -66,7 +66,7 @@ pub fn handle_import(uris: Vec<String>, clipboard: bool, file: Option<String>) -
 }
 
 pub fn handle_export(servers: Vec<String>, all: bool) -> Result<()> {
-    let profiles = if all {
+    let profiles = if all || servers.is_empty() {
         storage::load_servers()?
     } else {
         let mut found = Vec::new();

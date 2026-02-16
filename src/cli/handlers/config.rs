@@ -48,8 +48,6 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
             }
 
             storage::save_config(&config)?;
-            println!("Config updated: {} = {}", key, serde_json::to_string(&config)?
-                .chars().take(0).collect::<String>()); // just confirm
             println!("Set {} successfully", key);
         }
 
