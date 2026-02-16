@@ -1,5 +1,6 @@
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::ProfileItem;
+use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use comfy_table::{ContentArrangement, Table};
 
@@ -74,6 +75,90 @@ pub fn print_server_detail(server: &ProfileItem) {
     }
     if let Some(ref sub_id) = server.subscription_id {
         println!("Subscription: {}", sub_id);
+    }
+}
+
+pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(ruleset).unwrap_or_default());
+        }
+        OutputFormat::Plain => {
+            println!("{}\t{}\t{} rules", ruleset.id, ruleset.remarks, ruleset.rules.len());
+            for (i, rule) in ruleset.rules.iter().enumerate() {
+                let mut matchers = Vec::new();
+                if let Some(ref d) = rule.domain {
+                    matchers.push(format!("domain:{}", d.join(",")));
+                }
+                if let Some(ref ip) = rule.ip {
+                    matchers.push(format!("ip:{}", ip.join(",")));
+                }
+                if let Some(ref p) = rule.port {
+                    matchers.push(format!("port:{}", p));
+                }
+                if let Some(ref proto) = rule.protocol {
+                    matchers.push(format!("proto:{}", proto.join(",")));
+                }
+                if let Some(ref net) = rule.network {
+                    matchers.push(format!("net:{}", net));
+                }
+                let status = if rule.enabled { "" } else { " [disabled]" };
+                println!("  [{}] {} -> {}{}", i, matchers.join(" "), rule.outbound_tag, status);
+            }
+        }
+        OutputFormat::Table => {
+            println!("Ruleset: {} ({})", ruleset.remarks, ruleset.id);
+            println!();
+
+            let mut table = Table::new();
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec!["#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Enabled"]);
+
+            for (i, rule) in ruleset.rules.iter().enumerate() {
+                table.add_row(vec![
+                    &i.to_string(),
+                    &rule.outbound_tag,
+                    &rule.domain.as_ref().map(|d| d.join(", ")).unwrap_or_else(|| "-".to_string()),
+                    &rule.ip.as_ref().map(|i| i.join(", ")).unwrap_or_else(|| "-".to_string()),
+                    rule.port.as_deref().unwrap_or("-"),
+                    &rule.protocol.as_ref().map(|p| p.join(", ")).unwrap_or_else(|| "-".to_string()),
+                    rule.network.as_deref().unwrap_or("-"),
+                    &if rule.enabled { "yes".to_string() } else { "no".to_string() },
+                ]);
+            }
+
+            println!("{table}");
+        }
+    }
+}
+
+pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, format: &OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(rulesets).unwrap_or_default());
+        }
+        OutputFormat::Plain => {
+            for r in rulesets {
+                let marker = if r.id == active_id { " *" } else { "" };
+                println!("{}\t{}\t{} rules{}", r.id, r.remarks, r.rules.len(), marker);
+            }
+        }
+        OutputFormat::Table => {
+            let mut table = Table::new();
+            table.set_content_arrangement(ContentArrangement::Dynamic);
+            table.set_header(vec!["ID", "Name", "Rules", "Active"]);
+
+            for r in rulesets {
+                table.add_row(vec![
+                    &r.id,
+                    &r.remarks,
+                    &r.rules.len().to_string(),
+                    &if r.id == active_id { "*".to_string() } else { String::new() },
+                ]);
+            }
+
+            println!("{table}");
+        }
     }
 }
 

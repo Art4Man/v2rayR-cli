@@ -104,6 +104,12 @@ pub enum Commands {
         command: ConfigCommands,
     },
 
+    /// Manage routing rules
+    Routing {
+        #[command(subcommand)]
+        command: RoutingCommands,
+    },
+
     /// Launch interactive TUI
     Tui,
 
@@ -277,6 +283,56 @@ pub enum ConfigCommands {
 
     /// Show config directory path
     Path,
+}
+
+#[derive(Subcommand)]
+pub enum RoutingCommands {
+    /// Show active routing ruleset and its rules
+    Show,
+
+    /// Set active routing ruleset
+    Set {
+        /// Ruleset ID or name
+        ruleset: String,
+    },
+
+    /// List all routing rulesets
+    List,
+
+    /// Add a routing rule to the active ruleset
+    #[command(name = "rule-add")]
+    RuleAdd {
+        /// Outbound tag: proxy, direct, or block
+        #[arg(long)]
+        outbound: String,
+
+        /// Domain patterns (comma-separated, e.g. "geosite:google,domain:example.com")
+        #[arg(long)]
+        domain: Option<String>,
+
+        /// IP patterns (comma-separated, e.g. "geoip:us,0.0.0.0/8")
+        #[arg(long)]
+        ip: Option<String>,
+
+        /// Port or port range (e.g. "80,443" or "1000-2000")
+        #[arg(long)]
+        port: Option<String>,
+
+        /// Protocol filter (comma-separated, e.g. "http,bittorrent")
+        #[arg(long)]
+        protocol: Option<String>,
+
+        /// Network filter (tcp, udp, tcp,udp)
+        #[arg(long)]
+        network: Option<String>,
+    },
+
+    /// Remove a routing rule by index from the active ruleset
+    #[command(name = "rule-rm")]
+    RuleRm {
+        /// Rule index (0-based, as shown in 'routing show')
+        index: usize,
+    },
 }
 
 #[derive(Subcommand)]

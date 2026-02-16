@@ -100,6 +100,10 @@ async fn main() -> anyhow::Result<()> {
             cli::handlers::config::handle(command)?;
         }
 
+        Commands::Routing { command } => {
+            cli::handlers::routing::handle(command, &cli.output)?;
+        }
+
         Commands::Tui => {
             tui::run()?;
         }
