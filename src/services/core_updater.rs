@@ -29,7 +29,7 @@ fn asset_name() -> Result<String> {
 /// Fetch release info from GitHub API.
 async fn fetch_release(version: Option<&str>) -> Result<(String, String)> {
     let client = reqwest::Client::builder()
-        .user_agent("v2rayn-cli")
+        .user_agent("v2rayr-cli")
         .build()?;
 
     let url = match version {
@@ -70,7 +70,7 @@ async fn fetch_release(version: Option<&str>) -> Result<(String, String)> {
 /// Download a file from URL to a path.
 async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
     let client = reqwest::Client::builder()
-        .user_agent("v2rayn-cli")
+        .user_agent("v2rayr-cli")
         .build()?;
 
     let resp = client

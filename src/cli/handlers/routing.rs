@@ -19,7 +19,7 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 }
                 None => {
                     println!("Active ruleset '{}' not found", active_id);
-                    println!("Run 'v2rayn routing list' to see available rulesets");
+                    println!("Run 'v2rayr routing list' to see available rulesets");
                 }
             }
 

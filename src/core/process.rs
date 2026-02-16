@@ -29,7 +29,7 @@ pub fn find_xray_binary(custom_path: Option<&str>) -> Result<PathBuf> {
         }
     }
 
-    bail!("Xray-core not found. Install with: v2rayn core install")
+    bail!("Xray-core not found. Install with: v2rayr core install")
 }
 
 /// Check if xray-core is currently running by reading PID file.

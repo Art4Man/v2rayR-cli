@@ -2441,7 +2441,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "v2rayn-cli"
+name = "v2rayr-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",

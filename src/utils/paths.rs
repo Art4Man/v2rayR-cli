@@ -1,22 +1,22 @@
 use std::path::PathBuf;
 
-/// Returns the base config directory: ~/.config/v2rayn-cli/
+/// Returns the base config directory: ~/.config/v2rayr-cli/
 pub fn config_dir() -> PathBuf {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("v2rayn-cli");
+        .join("v2rayr-cli");
     std::fs::create_dir_all(&dir).ok();
     dir
 }
 
-/// Returns the bin directory: ~/.config/v2rayn-cli/bin/
+/// Returns the bin directory: ~/.config/v2rayr-cli/bin/
 pub fn bin_dir() -> PathBuf {
     let dir = config_dir().join("bin");
     std::fs::create_dir_all(&dir).ok();
     dir
 }
 
-/// Returns the log directory: ~/.config/v2rayn-cli/logs/
+/// Returns the log directory: ~/.config/v2rayr-cli/logs/
 pub fn log_dir() -> PathBuf {
     let dir = config_dir().join("logs");
     std::fs::create_dir_all(&dir).ok();
