@@ -1,12 +1,12 @@
 [package]
-name = "v2rayn-cli"
+name = "v2rayr-cli"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0"
 description = "Terminal-based V2Ray/Xray client"
 
 [[bin]]
-name = "v2rayn"
+name = "v2rayr"
 path = "src/main.rs"
 
 [dependencies]

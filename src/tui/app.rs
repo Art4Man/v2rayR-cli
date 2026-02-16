@@ -813,7 +813,7 @@ fn ui(f: &mut Frame, app: &App) {
         Tab::Logs => 2,
     };
     let tabs = Tabs::new(tab_titles)
-        .block(Block::default().borders(Borders::ALL).title(" v2rayn "))
+        .block(Block::default().borders(Borders::ALL).title(" v2rayR "))
         .select(tab_index)
         .highlight_style(Style::default().fg(Color::Cyan).bold());
     f.render_widget(tabs, chunks[0]);
@@ -986,7 +986,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_servers(f: &mut Frame, app: &App, area: Rect) {
     if app.servers.is_empty() {
-        let msg = Paragraph::new("\n  No servers found.\n\n  Press 'a' to add a server, or use CLI:\n    v2rayn import \"vless://...\"\n    v2rayn sub add <url> --remarks \"My Sub\"")
+        let msg = Paragraph::new("\n  No servers found.\n\n  Press 'a' to add a server, or use CLI:\n    v2rayr import \"vless://...\"\n    v2rayr sub add <url> --remarks \"My Sub\"")
             .block(Block::default().borders(Borders::ALL).title(" Servers (0) "))
             .wrap(Wrap { trim: false });
         f.render_widget(msg, area);
@@ -1057,7 +1057,7 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
     if app.subscriptions.is_empty() {
-        let msg = Paragraph::new("\n  No subscriptions.\n\n  Press 'a' to add a subscription, or use CLI:\n    v2rayn sub add <url> --remarks \"My Sub\"")
+        let msg = Paragraph::new("\n  No subscriptions.\n\n  Press 'a' to add a subscription, or use CLI:\n    v2rayr sub add <url> --remarks \"My Sub\"")
             .block(Block::default().borders(Borders::ALL).title(" Subscriptions (0) "))
             .wrap(Wrap { trim: false });
         f.render_widget(msg, area);

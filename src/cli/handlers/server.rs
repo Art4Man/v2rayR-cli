@@ -10,7 +10,7 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
         ServerCommands::List => {
             let servers = storage::load_servers()?;
             if servers.is_empty() {
-                println!("No servers found. Add one with: v2rayn server add");
+                println!("No servers found. Add one with: v2rayr server add");
             } else {
                 output::print_servers(&servers, format);
             }

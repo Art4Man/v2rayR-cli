@@ -10,7 +10,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
         SubCommands::List => {
             let subs = storage::load_subscriptions()?;
             if subs.is_empty() {
-                println!("No subscriptions found. Add one with: v2rayn sub add <url>");
+                println!("No subscriptions found. Add one with: v2rayr sub add <url>");
             } else {
                 output::print_subscriptions(&subs, format);
             }
@@ -29,7 +29,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             let name = sub.remarks.clone();
             storage::add_subscription(sub)?;
             println!("Subscription added: {} ({})", name, &id[..8]);
-            println!("Run 'v2rayn sub update {}' to fetch servers", &id[..8]);
+            println!("Run 'v2rayr sub update {}' to fetch servers", &id[..8]);
         }
 
         SubCommands::Rm { sub: query } => {

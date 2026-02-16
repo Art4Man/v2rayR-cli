@@ -2,7 +2,7 @@ use crate::models::app_config::OutputFormat;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "v2rayn", about = "Terminal-based V2Ray/Xray client")]
+#[command(name = "v2rayr", about = "Terminal-based V2Ray/Xray client")]
 #[command(version, propagate_version = true)]
 pub struct Cli {
     #[command(subcommand)]

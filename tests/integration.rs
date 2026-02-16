@@ -5,14 +5,14 @@ static TEST_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// Helper: build and get the binary path
 fn binary_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_BIN_EXE_v2rayn"))
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_v2rayr"))
 }
 
 /// Create a unique temp directory per test to avoid interference
 fn create_test_home() -> String {
     let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "v2rayn-test-{}-{}",
+        "v2rayr-test-{}-{}",
         std::process::id(),
         id
     ));
@@ -24,7 +24,7 @@ fn cleanup(home: &str) {
     let _ = std::fs::remove_dir_all(home);
 }
 
-/// Helper: run the v2rayn binary with args using a specific HOME
+/// Helper: run the v2rayr binary with args using a specific HOME
 fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
     Command::new(binary_path())
         .args(args)
@@ -43,7 +43,7 @@ fn test_help_output() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
-    assert!(stdout.contains("v2rayn"));
+    assert!(stdout.contains("v2rayr"));
     assert!(stdout.contains("server"));
     assert!(stdout.contains("tui"));
 }
@@ -81,7 +81,7 @@ fn test_config_path() {
     let output = run_with_home(&home, &["config", "path"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success());
-    assert!(stdout.contains("v2rayn-cli"), "got: {}", stdout);
+    assert!(stdout.contains("v2rayr-cli"), "got: {}", stdout);
     cleanup(&home);
 }
 
@@ -413,8 +413,8 @@ fn test_xray_validates_trojan_config() {
 
 fn validate_xray_config(home: &str) {
     // On macOS, dirs::config_dir() resolves to ~/Library/Application Support
-    let config_path_mac = format!("{}/Library/Application Support/v2rayn-cli/generated_config.json", home);
-    let config_path_linux = format!("{}/.config/v2rayn-cli/generated_config.json", home);
+    let config_path_mac = format!("{}/Library/Application Support/v2rayr-cli/generated_config.json", home);
+    let config_path_linux = format!("{}/.config/v2rayr-cli/generated_config.json", home);
 
     let config_path = if std::path::Path::new(&config_path_mac).exists() {
         config_path_mac
@@ -427,7 +427,7 @@ fn validate_xray_config(home: &str) {
     let xray_output = Command::new("xray")
         .args(["run", "-test", "-config", &config_path])
         .output()
-        .expect("xray binary not found - install with: v2rayn core install");
+        .expect("xray binary not found - install with: v2rayr core install");
 
     let stderr = String::from_utf8_lossy(&xray_output.stderr);
     let stdout = String::from_utf8_lossy(&xray_output.stdout);

@@ -10,7 +10,7 @@ pub async fn fetch_subscription(sub: &SubItem) -> Result<Vec<ProfileItem>> {
         .user_agent(
             sub.user_agent
                 .as_deref()
-                .unwrap_or("v2rayn-cli/0.1.0"),
+                .unwrap_or("v2rayr-cli/0.1.0"),
         )
         .build()?;
 

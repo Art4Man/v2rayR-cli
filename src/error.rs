@@ -11,7 +11,7 @@ pub enum AppError {
     #[error("No active server selected")]
     NoActiveServer,
 
-    #[error("Xray-core not found. Install with: v2rayn core install")]
+    #[error("Xray-core not found. Install with: v2rayr core install")]
     CoreNotFound,
 
     #[error("Xray-core is not running")]
