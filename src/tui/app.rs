@@ -6,12 +6,13 @@ use crossterm::{
 };
 use ratatui::{
     prelude::*,
-    widgets::{Block, Borders, Paragraph, Row, Table, Tabs, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Row, Table, Tabs, Wrap},
 };
 use std::io;
 
 use crate::core::{config_gen, process};
-use crate::models::profile::ProfileItem;
+use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
+use crate::models::subscription::SubItem;
 use crate::services::storage;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,20 +28,233 @@ enum StatusMessage {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mode {
+    Normal,
+    ServerForm,
+    SubForm,
+}
+
+// --- Server Form ---
+
+const SERVER_FIELD_NAMES: &[&str] = &[
+    "Protocol", "Remarks", "Address", "Port", "Password",
+    "Network", "TLS", "SNI", "Path", "Host", "ALPN", "Fingerprint",
+];
+const SERVER_FIELD_COUNT: usize = 12;
+
+struct ServerForm {
+    fields: [String; SERVER_FIELD_COUNT],
+    active_field: usize,
+    editing_id: Option<String>, // None = new server
+}
+
+impl ServerForm {
+    fn new() -> Self {
+        let mut fields: [String; SERVER_FIELD_COUNT] = Default::default();
+        fields[0] = "vmess".to_string();   // protocol
+        fields[3] = "443".to_string();      // port
+        fields[5] = "tcp".to_string();      // network
+        fields[6] = "none".to_string();     // tls
+        Self {
+            fields,
+            active_field: 0,
+            editing_id: None,
+        }
+    }
+
+    fn from_profile(profile: &ProfileItem) -> Self {
+        let fields = [
+            profile.config_type.to_string(),
+            profile.remarks.clone(),
+            profile.address.clone(),
+            profile.port.to_string(),
+            profile.password.clone(),
+            profile.network.to_string(),
+            profile.stream_security.to_string(),
+            profile.sni.clone().unwrap_or_default(),
+            profile.path.clone().unwrap_or_default(),
+            profile.host.clone().unwrap_or_default(),
+            profile.alpn.clone().unwrap_or_default(),
+            profile.fingerprint.clone().unwrap_or_default(),
+        ];
+        Self {
+            fields,
+            active_field: 0,
+            editing_id: Some(profile.id.clone()),
+        }
+    }
+
+    fn is_dropdown_field(&self) -> bool {
+        matches!(self.active_field, 0 | 5 | 6)
+    }
+
+    fn cycle_dropdown(&mut self, forward: bool) {
+        match self.active_field {
+            0 => {
+                let opts = ["vmess", "vless", "ss", "trojan", "socks", "http"];
+                self.cycle_options(&opts, forward);
+            }
+            5 => {
+                let opts = ["tcp", "ws", "grpc", "h2", "httpupgrade", "kcp", "quic"];
+                self.cycle_options(&opts, forward);
+            }
+            6 => {
+                let opts = ["none", "tls", "reality"];
+                self.cycle_options(&opts, forward);
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_options(&mut self, opts: &[&str], forward: bool) {
+        let current = &self.fields[self.active_field];
+        let idx = opts.iter().position(|o| o == current).unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % opts.len()
+        } else {
+            idx.checked_sub(1).unwrap_or(opts.len() - 1)
+        };
+        self.fields[self.active_field] = opts[next].to_string();
+    }
+
+    fn to_profile(&self) -> Result<ProfileItem> {
+        let config_type = match self.fields[0].as_str() {
+            "vmess" => ConfigType::VMess,
+            "vless" => ConfigType::VLESS,
+            "ss" => ConfigType::Shadowsocks,
+            "trojan" => ConfigType::Trojan,
+            "socks" => ConfigType::Socks,
+            "http" => ConfigType::Http,
+            _ => ConfigType::VMess,
+        };
+
+        let address = self.fields[2].trim().to_string();
+        if address.is_empty() {
+            anyhow::bail!("Address is required");
+        }
+
+        let port: u16 = self.fields[3]
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid port"))?;
+
+        let mut profile = if let Some(ref id) = self.editing_id {
+            // Editing: preserve the existing ID and timestamps
+            let mut p = ProfileItem::new(config_type, address, port);
+            p.id = id.clone();
+            p
+        } else {
+            ProfileItem::new(config_type, address, port)
+        };
+
+        profile.remarks = self.fields[1].trim().to_string();
+        profile.password = self.fields[4].trim().to_string();
+
+        profile.network = match self.fields[5].as_str() {
+            "tcp" => Network::Tcp,
+            "ws" => Network::Ws,
+            "grpc" => Network::Grpc,
+            "h2" => Network::H2,
+            "httpupgrade" => Network::HttpUpgrade,
+            "kcp" => Network::Kcp,
+            "quic" => Network::Quic,
+            _ => Network::Tcp,
+        };
+
+        profile.stream_security = match self.fields[6].as_str() {
+            "tls" => StreamSecurity::Tls,
+            "reality" => StreamSecurity::Reality,
+            _ => StreamSecurity::None,
+        };
+
+        let opt = |s: &str| -> Option<String> {
+            let s = s.trim();
+            if s.is_empty() { None } else { Some(s.to_string()) }
+        };
+
+        profile.sni = opt(&self.fields[7]);
+        profile.path = opt(&self.fields[8]);
+        profile.host = opt(&self.fields[9]);
+        profile.alpn = opt(&self.fields[10]);
+        profile.fingerprint = opt(&self.fields[11]);
+
+        Ok(profile)
+    }
+}
+
+// --- Subscription Form ---
+
+const SUB_FIELD_NAMES: &[&str] = &["Remarks", "URL"];
+const SUB_FIELD_COUNT: usize = 2;
+
+struct SubForm {
+    fields: [String; SUB_FIELD_COUNT],
+    active_field: usize,
+    editing_id: Option<String>,
+}
+
+impl SubForm {
+    fn new() -> Self {
+        Self {
+            fields: Default::default(),
+            active_field: 0,
+            editing_id: None,
+        }
+    }
+
+    fn from_sub(sub: &SubItem) -> Self {
+        Self {
+            fields: [sub.remarks.clone(), sub.url.clone()],
+            active_field: 0,
+            editing_id: Some(sub.id.clone()),
+        }
+    }
+
+    fn to_sub(&self) -> Result<SubItem> {
+        let url = self.fields[1].trim().to_string();
+        if url.is_empty() {
+            anyhow::bail!("URL is required");
+        }
+        let remarks = self.fields[0].trim().to_string();
+        let remarks = if remarks.is_empty() {
+            "Unnamed".to_string()
+        } else {
+            remarks
+        };
+
+        if let Some(ref id) = self.editing_id {
+            let mut sub = SubItem::new(url, remarks);
+            sub.id = id.clone();
+            Ok(sub)
+        } else {
+            Ok(SubItem::new(url, remarks))
+        }
+    }
+}
+
+// --- App ---
+
 struct App {
     active_tab: Tab,
     servers: Vec<ProfileItem>,
+    subscriptions: Vec<SubItem>,
     selected: usize,
+    sub_selected: usize,
     should_quit: bool,
     connected_server_id: Option<String>,
     connected_pid: Option<u32>,
     status_message: Option<StatusMessage>,
     confirm_delete: bool,
+    mode: Mode,
+    server_form: Option<ServerForm>,
+    sub_form: Option<SubForm>,
 }
 
 impl App {
     fn new() -> Result<Self> {
         let servers = storage::load_servers().unwrap_or_default();
+        let subscriptions = storage::load_subscriptions().unwrap_or_default();
         let pid = process::get_running_pid();
         let config = storage::load_config().unwrap_or_default();
         let connected_id = if pid.is_some() {
@@ -52,12 +266,17 @@ impl App {
         Ok(Self {
             active_tab: Tab::Servers,
             servers,
+            subscriptions,
             selected: 0,
+            sub_selected: 0,
             should_quit: false,
             connected_server_id: connected_id,
             connected_pid: pid,
             status_message: None,
             confirm_delete: false,
+            mode: Mode::Normal,
+            server_form: None,
+            sub_form: None,
         })
     }
 
@@ -80,27 +299,53 @@ impl App {
     }
 
     fn select_next(&mut self) {
-        if !self.servers.is_empty() {
-            self.selected = (self.selected + 1) % self.servers.len();
-            self.confirm_delete = false;
+        match self.active_tab {
+            Tab::Servers => {
+                if !self.servers.is_empty() {
+                    self.selected = (self.selected + 1) % self.servers.len();
+                    self.confirm_delete = false;
+                }
+            }
+            Tab::Subscriptions => {
+                if !self.subscriptions.is_empty() {
+                    self.sub_selected = (self.sub_selected + 1) % self.subscriptions.len();
+                    self.confirm_delete = false;
+                }
+            }
+            _ => {}
         }
     }
 
     fn select_prev(&mut self) {
-        if !self.servers.is_empty() {
-            self.selected = self.selected.checked_sub(1).unwrap_or(self.servers.len() - 1);
-            self.confirm_delete = false;
+        match self.active_tab {
+            Tab::Servers => {
+                if !self.servers.is_empty() {
+                    self.selected = self.selected.checked_sub(1).unwrap_or(self.servers.len() - 1);
+                    self.confirm_delete = false;
+                }
+            }
+            Tab::Subscriptions => {
+                if !self.subscriptions.is_empty() {
+                    self.sub_selected = self.sub_selected.checked_sub(1).unwrap_or(self.subscriptions.len() - 1);
+                    self.confirm_delete = false;
+                }
+            }
+            _ => {}
         }
     }
 
     fn refresh(&mut self) {
         self.servers = storage::load_servers().unwrap_or_default();
+        self.subscriptions = storage::load_subscriptions().unwrap_or_default();
         self.connected_pid = process::get_running_pid();
         if self.connected_pid.is_none() {
             self.connected_server_id = None;
         }
         if self.selected >= self.servers.len() && !self.servers.is_empty() {
             self.selected = self.servers.len() - 1;
+        }
+        if self.sub_selected >= self.subscriptions.len() && !self.subscriptions.is_empty() {
+            self.sub_selected = self.subscriptions.len() - 1;
         }
         self.set_info("Refreshed");
     }
@@ -120,12 +365,10 @@ impl App {
             }
         };
 
-        // Stop existing connection
         if self.connected_pid.is_some() {
             let _ = process::stop_background();
         }
 
-        // Generate config
         let config_path = match config_gen::generate_and_write(profile, &config) {
             Ok(p) => p,
             Err(e) => {
@@ -134,7 +377,6 @@ impl App {
             }
         };
 
-        // Find xray binary
         let xray_bin = match process::find_xray_binary(config.core.xray_path.as_deref()) {
             Ok(p) => p,
             Err(e) => {
@@ -143,13 +385,11 @@ impl App {
             }
         };
 
-        // Start
         match process::start_background(&config_path, &xray_bin) {
             Ok(pid) => {
                 self.connected_server_id = Some(profile.id.clone());
                 self.connected_pid = Some(pid);
 
-                // Update active server in config
                 let mut config = config;
                 config.general.active_server_id = Some(profile.id.clone());
                 let _ = storage::save_config(&config);
@@ -181,6 +421,14 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
+        match self.active_tab {
+            Tab::Servers => self.delete_selected_server(),
+            Tab::Subscriptions => self.delete_selected_sub(),
+            _ => {}
+        }
+    }
+
+    fn delete_selected_server(&mut self) {
         if self.servers.is_empty() {
             return;
         }
@@ -195,7 +443,6 @@ impl App {
         let label = server.label();
         let id = server.id.clone();
 
-        // Don't delete if currently connected
         if self.connected_server_id.as_deref() == Some(&id) {
             self.set_error("Cannot delete connected server. Disconnect first.");
             self.confirm_delete = false;
@@ -213,6 +460,158 @@ impl App {
         self.confirm_delete = false;
     }
 
+    fn delete_selected_sub(&mut self) {
+        if self.subscriptions.is_empty() {
+            return;
+        }
+
+        if !self.confirm_delete {
+            self.confirm_delete = true;
+            self.set_info("Press 'x' again to confirm delete");
+            return;
+        }
+
+        let sub = &self.subscriptions[self.sub_selected];
+        let name = sub.remarks.clone();
+        let id = sub.id.clone();
+
+        match storage::remove_subscription(&id) {
+            Ok(true) => {
+                self.set_info(&format!("Deleted subscription '{}' and its servers", name));
+                self.refresh();
+            }
+            Ok(false) => self.set_error("Subscription not found"),
+            Err(e) => self.set_error(&format!("Delete failed: {}", e)),
+        }
+        self.confirm_delete = false;
+    }
+
+    fn open_add_form(&mut self) {
+        match self.active_tab {
+            Tab::Servers => {
+                self.server_form = Some(ServerForm::new());
+                self.mode = Mode::ServerForm;
+            }
+            Tab::Subscriptions => {
+                self.sub_form = Some(SubForm::new());
+                self.mode = Mode::SubForm;
+            }
+            _ => {}
+        }
+        self.status_message = None;
+    }
+
+    fn open_edit_form(&mut self) {
+        match self.active_tab {
+            Tab::Servers => {
+                if let Some(server) = self.servers.get(self.selected) {
+                    self.server_form = Some(ServerForm::from_profile(server));
+                    self.mode = Mode::ServerForm;
+                }
+            }
+            Tab::Subscriptions => {
+                if let Some(sub) = self.subscriptions.get(self.sub_selected) {
+                    self.sub_form = Some(SubForm::from_sub(sub));
+                    self.mode = Mode::SubForm;
+                }
+            }
+            _ => {}
+        }
+        self.status_message = None;
+    }
+
+    fn save_server_form(&mut self) {
+        let form = match self.server_form.take() {
+            Some(f) => f,
+            None => return,
+        };
+
+        match form.to_profile() {
+            Ok(profile) => {
+                let label = profile.label();
+                let is_edit = form.editing_id.is_some();
+
+                let result = if is_edit {
+                    storage::update_server(&profile)
+                        .map(|_| ())
+                } else {
+                    storage::add_server(profile)
+                };
+
+                match result {
+                    Ok(()) => {
+                        let action = if is_edit { "Updated" } else { "Added" };
+                        self.set_info(&format!("{} server '{}'", action, label));
+                        self.refresh();
+                    }
+                    Err(e) => {
+                        self.set_error(&format!("Save failed: {}", e));
+                        self.server_form = Some(form);
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                self.set_error(&format!("{}", e));
+                self.server_form = Some(form);
+                return;
+            }
+        }
+        self.mode = Mode::Normal;
+    }
+
+    fn save_sub_form(&mut self) {
+        let form = match self.sub_form.take() {
+            Some(f) => f,
+            None => return,
+        };
+
+        match form.to_sub() {
+            Ok(sub) => {
+                let name = sub.remarks.clone();
+                let is_edit = form.editing_id.is_some();
+
+                let result = if is_edit {
+                    // Update: remove old, add new (preserves ID)
+                    let mut subs = storage::load_subscriptions().unwrap_or_default();
+                    if let Some(existing) = subs.iter_mut().find(|s| s.id == sub.id) {
+                        existing.remarks = sub.remarks;
+                        existing.url = sub.url;
+                    }
+                    storage::save_subscriptions(&subs)
+                } else {
+                    storage::add_subscription(sub)
+                };
+
+                match result {
+                    Ok(()) => {
+                        let action = if is_edit { "Updated" } else { "Added" };
+                        self.set_info(&format!("{} subscription '{}'", action, name));
+                        self.refresh();
+                    }
+                    Err(e) => {
+                        self.set_error(&format!("Save failed: {}", e));
+                        self.sub_form = Some(form);
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                self.set_error(&format!("{}", e));
+                self.sub_form = Some(form);
+                return;
+            }
+        }
+        self.mode = Mode::Normal;
+    }
+
+    fn cancel_form(&mut self) {
+        self.server_form = None;
+        self.sub_form = None;
+        self.mode = Mode::Normal;
+        self.status_message = None;
+    }
+
     fn set_info(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Info(msg.to_string()));
     }
@@ -220,14 +619,9 @@ impl App {
     fn set_error(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Error(msg.to_string()));
     }
-
-    fn selected_server(&self) -> Option<&ProfileItem> {
-        self.servers.get(self.selected)
-    }
 }
 
 pub fn run() -> Result<()> {
-    // Setup panic hook to restore terminal
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
         let _ = disable_raw_mode();
@@ -252,43 +646,11 @@ pub fn run() -> Result<()> {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                match key.code {
-                    KeyCode::Char('q') => app.should_quit = true,
-                    KeyCode::Tab => app.next_tab(),
-                    KeyCode::BackTab => app.prev_tab(),
-                    KeyCode::Down | KeyCode::Char('j') => app.select_next(),
-                    KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
-                    KeyCode::Char('r') => app.refresh(),
-                    KeyCode::Enter | KeyCode::Char('c') => {
-                        if app.active_tab == Tab::Servers {
-                            app.connect_selected();
-                        }
-                    }
-                    KeyCode::Char('d') => {
-                        if app.active_tab == Tab::Servers {
-                            app.disconnect();
-                        }
-                    }
-                    KeyCode::Char('x') => {
-                        if app.active_tab == Tab::Servers {
-                            app.delete_selected();
-                        }
-                    }
-                    KeyCode::Char('g') | KeyCode::Home => {
-                        app.selected = 0;
-                        app.confirm_delete = false;
-                    }
-                    KeyCode::Char('G') | KeyCode::End => {
-                        if !app.servers.is_empty() {
-                            app.selected = app.servers.len() - 1;
-                        }
-                        app.confirm_delete = false;
-                    }
-                    KeyCode::Esc => {
-                        app.confirm_delete = false;
-                        app.status_message = None;
-                    }
-                    _ => {}
+
+                match app.mode {
+                    Mode::Normal => handle_normal_input(&mut app, key.code),
+                    Mode::ServerForm => handle_server_form_input(&mut app, key.code),
+                    Mode::SubForm => handle_sub_form_input(&mut app, key.code),
                 }
             }
         }
@@ -303,6 +665,134 @@ pub fn run() -> Result<()> {
 
     Ok(())
 }
+
+fn handle_normal_input(app: &mut App, key: KeyCode) {
+    match key {
+        KeyCode::Char('q') => app.should_quit = true,
+        KeyCode::Tab => app.next_tab(),
+        KeyCode::BackTab => app.prev_tab(),
+        KeyCode::Down | KeyCode::Char('j') => app.select_next(),
+        KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
+        KeyCode::Char('r') => app.refresh(),
+        KeyCode::Enter | KeyCode::Char('c') => {
+            if app.active_tab == Tab::Servers {
+                app.connect_selected();
+            }
+        }
+        KeyCode::Char('d') => {
+            if app.active_tab == Tab::Servers {
+                app.disconnect();
+            }
+        }
+        KeyCode::Char('x') => app.delete_selected(),
+        KeyCode::Char('a') => app.open_add_form(),
+        KeyCode::Char('e') => app.open_edit_form(),
+        KeyCode::Char('g') | KeyCode::Home => {
+            app.selected = 0;
+            app.sub_selected = 0;
+            app.confirm_delete = false;
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            if !app.servers.is_empty() && app.active_tab == Tab::Servers {
+                app.selected = app.servers.len() - 1;
+            }
+            if !app.subscriptions.is_empty() && app.active_tab == Tab::Subscriptions {
+                app.sub_selected = app.subscriptions.len() - 1;
+            }
+            app.confirm_delete = false;
+        }
+        KeyCode::Esc => {
+            app.confirm_delete = false;
+            app.status_message = None;
+        }
+        _ => {}
+    }
+}
+
+fn handle_server_form_input(app: &mut App, key: KeyCode) {
+    let form = match app.server_form.as_mut() {
+        Some(f) => f,
+        None => return,
+    };
+
+    match key {
+        KeyCode::Esc => app.cancel_form(),
+        KeyCode::F(2) => app.save_server_form(),
+        KeyCode::Down | KeyCode::Tab => {
+            form.active_field = (form.active_field + 1) % SERVER_FIELD_COUNT;
+        }
+        KeyCode::Up | KeyCode::BackTab => {
+            form.active_field = form.active_field.checked_sub(1).unwrap_or(SERVER_FIELD_COUNT - 1);
+        }
+        KeyCode::Left => {
+            if form.is_dropdown_field() {
+                form.cycle_dropdown(false);
+            }
+        }
+        KeyCode::Right => {
+            if form.is_dropdown_field() {
+                form.cycle_dropdown(true);
+            }
+        }
+        KeyCode::Enter => {
+            if form.is_dropdown_field() {
+                form.cycle_dropdown(true);
+            } else {
+                // Save on Enter from last field
+                if form.active_field == SERVER_FIELD_COUNT - 1 {
+                    app.save_server_form();
+                } else {
+                    form.active_field = (form.active_field + 1) % SERVER_FIELD_COUNT;
+                }
+            }
+        }
+        KeyCode::Char(c) => {
+            if !form.is_dropdown_field() {
+                form.fields[form.active_field].push(c);
+            }
+        }
+        KeyCode::Backspace => {
+            if !form.is_dropdown_field() {
+                form.fields[form.active_field].pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_sub_form_input(app: &mut App, key: KeyCode) {
+    let form = match app.sub_form.as_mut() {
+        Some(f) => f,
+        None => return,
+    };
+
+    match key {
+        KeyCode::Esc => app.cancel_form(),
+        KeyCode::F(2) => app.save_sub_form(),
+        KeyCode::Down | KeyCode::Tab => {
+            form.active_field = (form.active_field + 1) % SUB_FIELD_COUNT;
+        }
+        KeyCode::Up | KeyCode::BackTab => {
+            form.active_field = form.active_field.checked_sub(1).unwrap_or(SUB_FIELD_COUNT - 1);
+        }
+        KeyCode::Enter => {
+            if form.active_field == SUB_FIELD_COUNT - 1 {
+                app.save_sub_form();
+            } else {
+                form.active_field = (form.active_field + 1) % SUB_FIELD_COUNT;
+            }
+        }
+        KeyCode::Char(c) => {
+            form.fields[form.active_field].push(c);
+        }
+        KeyCode::Backspace => {
+            form.fields[form.active_field].pop();
+        }
+        _ => {}
+    }
+}
+
+// --- UI Rendering ---
 
 fn ui(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
@@ -331,7 +821,7 @@ fn ui(f: &mut Frame, app: &App) {
     // Content
     match app.active_tab {
         Tab::Servers => render_servers(f, app, chunks[1]),
-        Tab::Subscriptions => render_subscriptions(f, chunks[1]),
+        Tab::Subscriptions => render_subscriptions(f, app, chunks[1]),
         Tab::Logs => render_logs(f, chunks[1]),
     }
 
@@ -339,15 +829,127 @@ fn ui(f: &mut Frame, app: &App) {
     render_status_bar(f, app, chunks[2]);
 
     // Help bar
-    let help = match app.active_tab {
-        Tab::Servers => " q:quit  Tab:switch  j/k:move  Enter/c:connect  d:disconnect  x:delete  r:refresh  g/G:top/bottom",
-        Tab::Subscriptions => " q:quit  Tab:switch  r:refresh",
-        Tab::Logs => " q:quit  Tab:switch  r:refresh",
+    let help = match app.mode {
+        Mode::ServerForm | Mode::SubForm => {
+            " Esc:cancel  F2:save  Tab/↓:next field  Shift+Tab/↑:prev field  ←/→:cycle options"
+        }
+        Mode::Normal => match app.active_tab {
+            Tab::Servers => " q:quit  Tab:switch  j/k:move  Enter/c:connect  d:disconnect  a:add  e:edit  x:delete  r:refresh",
+            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  r:refresh",
+            Tab::Logs => " q:quit  Tab:switch  r:refresh",
+        },
     };
     let help_bar = Paragraph::new(help)
         .style(Style::default().fg(Color::DarkGray))
         .block(Block::default().borders(Borders::ALL));
     f.render_widget(help_bar, chunks[3]);
+
+    // Render form overlay
+    match app.mode {
+        Mode::ServerForm => {
+            if let Some(ref form) = app.server_form {
+                render_server_form(f, form, f.area());
+            }
+        }
+        Mode::SubForm => {
+            if let Some(ref form) = app.sub_form {
+                render_sub_form(f, form, f.area());
+            }
+        }
+        Mode::Normal => {}
+    }
+}
+
+fn render_form_overlay(f: &mut Frame, title: &str, field_names: &[&str], fields: &[String], active_field: usize, dropdown_fields: &[usize], area: Rect) {
+    let field_count = field_names.len();
+    let form_height = (field_count as u16 * 2) + 4; // 2 lines per field + border + title
+    let form_width = 60.min(area.width.saturating_sub(4));
+    let form_height = form_height.min(area.height.saturating_sub(2));
+
+    let x = area.x + (area.width.saturating_sub(form_width)) / 2;
+    let y = area.y + (area.height.saturating_sub(form_height)) / 2;
+    let form_area = Rect::new(x, y, form_width, form_height);
+
+    f.render_widget(Clear, form_area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {} ", title))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(form_area);
+    f.render_widget(block, form_area);
+
+    let visible_fields = ((inner.height) / 2) as usize;
+    let scroll_offset = if active_field >= visible_fields {
+        active_field - visible_fields + 1
+    } else {
+        0
+    };
+
+    for (i, (name, value)) in field_names.iter().zip(fields.iter()).enumerate().skip(scroll_offset) {
+        let row = (i - scroll_offset) as u16 * 2;
+        if row + 1 >= inner.height {
+            break;
+        }
+
+        let is_active = i == active_field;
+        let is_dropdown = dropdown_fields.contains(&i);
+
+        // Label
+        let label_style = if is_active {
+            Style::default().fg(Color::Cyan).bold()
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        let label_area = Rect::new(inner.x + 1, inner.y + row, inner.width.saturating_sub(2), 1);
+        let label = Paragraph::new(format!("{}:", name)).style(label_style);
+        f.render_widget(label, label_area);
+
+        // Value
+        let value_area = Rect::new(inner.x + 1, inner.y + row + 1, inner.width.saturating_sub(2), 1);
+
+        let display_value = if is_dropdown {
+            format!("< {} >", value)
+        } else if is_active {
+            format!("{}▏", value)
+        } else {
+            value.clone()
+        };
+
+        let value_style = if is_active {
+            Style::default().fg(Color::White).bg(Color::DarkGray)
+        } else {
+            Style::default().fg(Color::White)
+        };
+
+        let val = Paragraph::new(display_value).style(value_style);
+        f.render_widget(val, value_area);
+    }
+}
+
+fn render_server_form(f: &mut Frame, form: &ServerForm, area: Rect) {
+    let dropdown_fields: Vec<usize> = vec![0, 5, 6];
+    render_form_overlay(
+        f,
+        if form.editing_id.is_some() { "Edit Server" } else { "Add Server" },
+        SERVER_FIELD_NAMES,
+        &form.fields,
+        form.active_field,
+        &dropdown_fields,
+        area,
+    );
+}
+
+fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
+    render_form_overlay(
+        f,
+        if form.editing_id.is_some() { "Edit Subscription" } else { "Add Subscription" },
+        SUB_FIELD_NAMES,
+        &form.fields,
+        form.active_field,
+        &[],
+        area,
+    );
 }
 
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
@@ -370,7 +972,6 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         (" Disconnected".to_string(), Style::default().fg(Color::Red))
     };
 
-    // Override with status message if present
     let (final_text, final_style) = match &app.status_message {
         Some(StatusMessage::Info(msg)) => (format!(" {}", msg), Style::default().fg(Color::Yellow)),
         Some(StatusMessage::Error(msg)) => (format!(" Error: {}", msg), Style::default().fg(Color::Red)),
@@ -385,7 +986,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_servers(f: &mut Frame, app: &App, area: Rect) {
     if app.servers.is_empty() {
-        let msg = Paragraph::new("\n  No servers found.\n\n  Add servers via CLI:\n    v2rayn server add vmess --address <addr> --port <port> --password <uuid>\n    v2rayn import \"vless://...\"\n    v2rayn sub add <url> --remarks \"My Sub\"")
+        let msg = Paragraph::new("\n  No servers found.\n\n  Press 'a' to add a server, or use CLI:\n    v2rayn import \"vless://...\"\n    v2rayn sub add <url> --remarks \"My Sub\"")
             .block(Block::default().borders(Borders::ALL).title(" Servers (0) "))
             .wrap(Wrap { trim: false });
         f.render_widget(msg, area);
@@ -454,26 +1055,35 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(table, area);
 }
 
-fn render_subscriptions(f: &mut Frame, area: Rect) {
-    let subs = storage::load_subscriptions().unwrap_or_default();
-
-    if subs.is_empty() {
-        let msg = Paragraph::new("\n  No subscriptions.\n\n  Add via CLI:\n    v2rayn sub add <url> --remarks \"My Sub\"\n    v2rayn sub update --all")
-            .block(Block::default().borders(Borders::ALL).title(" Subscriptions "))
+fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
+    if app.subscriptions.is_empty() {
+        let msg = Paragraph::new("\n  No subscriptions.\n\n  Press 'a' to add a subscription, or use CLI:\n    v2rayn sub add <url> --remarks \"My Sub\"")
+            .block(Block::default().borders(Borders::ALL).title(" Subscriptions (0) "))
             .wrap(Wrap { trim: false });
         f.render_widget(msg, area);
         return;
     }
 
-    let header = Row::new(vec!["ID", "Remarks", "Servers", "Last Updated"])
+    let header = Row::new(vec!["", "#", "Remarks", "Servers", "Last Updated"])
         .style(Style::default().bold())
         .bottom_margin(1);
 
-    let rows: Vec<Row> = subs
+    let rows: Vec<Row> = app
+        .subscriptions
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
+            let is_selected = i == app.sub_selected;
+
+            let style = if is_selected {
+                Style::default().fg(Color::Cyan).bold()
+            } else {
+                Style::default()
+            };
+
             Row::new(vec![
-                s.id[..8.min(s.id.len())].to_string(),
+                if is_selected { ">" } else { " " }.to_string(),
+                format!("{}", i + 1),
                 s.remarks.clone(),
                 s.profile_count.to_string(),
                 s.last_updated
@@ -481,11 +1091,13 @@ fn render_subscriptions(f: &mut Frame, area: Rect) {
                     .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
                     .unwrap_or_else(|| "never".to_string()),
             ])
+            .style(style)
         })
         .collect();
 
     let widths = [
-        Constraint::Length(10),
+        Constraint::Length(1),
+        Constraint::Length(4),
         Constraint::Percentage(40),
         Constraint::Length(10),
         Constraint::Length(18),
@@ -496,7 +1108,7 @@ fn render_subscriptions(f: &mut Frame, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(format!(" Subscriptions ({}) ", subs.len())),
+                .title(format!(" Subscriptions ({}) ", app.subscriptions.len())),
         );
 
     f.render_widget(table, area);
