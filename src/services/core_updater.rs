@@ -118,6 +118,28 @@ fn extract_xray_from_zip(zip_path: &std::path::Path, dest_dir: &std::path::Path)
     bail!("'xray' binary not found inside the zip archive")
 }
 
+/// Get the installed xray-core version string.
+pub fn get_installed_version() -> Option<String> {
+    let config = crate::services::storage::load_config().ok()?;
+    let xray_bin = crate::core::process::find_xray_binary(config.core.xray_path.as_deref()).ok()?;
+    let output = std::process::Command::new(&xray_bin)
+        .arg("version")
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.lines().next().map(|s| s.to_string())
+    } else {
+        None
+    }
+}
+
+/// Fetch the latest release tag from GitHub without downloading.
+pub async fn fetch_latest_version() -> Result<String> {
+    let (tag, _) = fetch_release(None).await?;
+    Ok(tag)
+}
+
 /// Install xray-core: download and extract to bin directory.
 pub async fn install(version: Option<&str>) -> Result<String> {
     println!("Fetching release info...");
