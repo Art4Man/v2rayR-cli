@@ -1,67 +1,65 @@
-use crate::services::{share_link, storage};
+use crate::services::{config_parser, share_link, storage};
 use anyhow::{Context, Result};
 
 pub fn handle_import(uris: Vec<String>, clipboard: bool, file: Option<String>) -> Result<()> {
-    let mut all_uris = uris;
+    let mut all_inputs = uris;
 
-    // Read from clipboard
     if clipboard {
-        match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
-            Ok(text) => {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if !line.is_empty() {
-                        all_uris.push(line.to_string());
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("Failed to read clipboard: {}", e);
-            }
-        }
+        let text = arboard::Clipboard::new()
+            .and_then(|mut cb| cb.get_text())
+            .context("Failed to read clipboard")?;
+        all_inputs.push(text);
     }
 
-    // Read from file
     if let Some(path) = file {
         let content = std::fs::read_to_string(&path)
             .with_context(|| format!("Failed to read file: {}", path))?;
-        for line in content.lines() {
-            let line = line.trim();
-            if !line.is_empty() {
-                all_uris.push(line.to_string());
-            }
-        }
+        all_inputs.push(content);
     }
 
-    if all_uris.is_empty() {
-        println!("No links to import");
+    if all_inputs.is_empty() {
+        println!("No input provided. Use --clipboard, --file, or provide URIs.");
         return Ok(());
     }
 
-    let mut imported = 0;
-    let mut failed = 0;
+    let existing = storage::load_servers().unwrap_or_default();
+    let mut total_imported = 0;
+    let mut total_duplicates = 0;
+    let mut total_errors = 0;
 
-    for uri in &all_uris {
-        match share_link::parse(uri) {
-            Ok(profile) => {
-                let label = profile.label();
-                storage::add_server(profile)?;
-                println!("  + {}", label);
-                imported += 1;
+    for input in &all_inputs {
+        let result = config_parser::parse_from_clipboard(input, &existing);
+
+        for profile in result.imported {
+            let label = profile.label();
+            match storage::add_server(profile) {
+                Ok(_) => {
+                    println!("  + {}", label);
+                    total_imported += 1;
+                }
+                Err(e) => {
+                    eprintln!("  x {}: {}", label, e);
+                    total_errors += 1;
+                }
             }
-            Err(e) => {
-                let preview = if uri.len() > 50 {
-                    format!("{}...", &uri[..47])
-                } else {
-                    uri.clone()
-                };
-                eprintln!("  x {}: {}", preview, e);
-                failed += 1;
-            }
+        }
+
+        total_duplicates += result.duplicates.len();
+        for err in result.errors {
+            eprintln!("  ! {}", err);
+            total_errors += 1;
         }
     }
 
-    println!("\nImported: {}, Failed: {}", imported, failed);
+    print!("\nImported: {}", total_imported);
+    if total_duplicates > 0 {
+        print!(", Duplicates: {}", total_duplicates);
+    }
+    if total_errors > 0 {
+        print!(", Errors: {}", total_errors);
+    }
+    println!();
+
     Ok(())
 }
 

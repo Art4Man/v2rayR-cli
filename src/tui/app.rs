@@ -1,6 +1,6 @@
 use anyhow::Result;
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -40,8 +40,18 @@ enum Mode {
 // --- Server Form ---
 
 const SERVER_FIELD_NAMES: &[&str] = &[
-    "Protocol", "Remarks", "Address", "Port", "Password",
-    "Network", "TLS", "SNI", "Path", "Host", "ALPN", "Fingerprint",
+    "Protocol",
+    "Remarks",
+    "Address",
+    "Port",
+    "Password",
+    "Network",
+    "TLS",
+    "SNI",
+    "Path",
+    "Host",
+    "ALPN",
+    "Fingerprint",
 ];
 const SERVER_FIELD_COUNT: usize = 12;
 
@@ -54,10 +64,10 @@ struct ServerForm {
 impl ServerForm {
     fn new() -> Self {
         let mut fields: [String; SERVER_FIELD_COUNT] = Default::default();
-        fields[0] = "vmess".to_string();   // protocol
-        fields[3] = "443".to_string();      // port
-        fields[5] = "tcp".to_string();      // network
-        fields[6] = "none".to_string();     // tls
+        fields[0] = "vmess".to_string(); // protocol
+        fields[3] = "443".to_string(); // port
+        fields[5] = "tcp".to_string(); // network
+        fields[6] = "none".to_string(); // tls
         Self {
             fields,
             active_field: 0,
@@ -172,7 +182,11 @@ impl ServerForm {
 
         let opt = |s: &str| -> Option<String> {
             let s = s.trim();
-            if s.is_empty() { None } else { Some(s.to_string()) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
         };
 
         profile.sni = opt(&self.fields[7]);
@@ -345,13 +359,19 @@ impl App {
         match self.active_tab {
             Tab::Servers => {
                 if !self.servers.is_empty() {
-                    self.selected = self.selected.checked_sub(1).unwrap_or(self.servers.len() - 1);
+                    self.selected = self
+                        .selected
+                        .checked_sub(1)
+                        .unwrap_or(self.servers.len() - 1);
                     self.confirm_delete = false;
                 }
             }
             Tab::Subscriptions => {
                 if !self.subscriptions.is_empty() {
-                    self.sub_selected = self.sub_selected.checked_sub(1).unwrap_or(self.subscriptions.len() - 1);
+                    self.sub_selected = self
+                        .sub_selected
+                        .checked_sub(1)
+                        .unwrap_or(self.subscriptions.len() - 1);
                     self.confirm_delete = false;
                 }
             }
@@ -419,7 +439,11 @@ impl App {
                 config.general.active_server_id = Some(profile.id.clone());
                 let _ = storage::save_config(&config);
 
-                self.set_info(&format!("Connected to '{}' (PID: {})", profile.label(), pid));
+                self.set_info(&format!(
+                    "Connected to '{}' (PID: {})",
+                    profile.label(),
+                    pid
+                ));
             }
             Err(e) => {
                 self.set_error(&format!("Failed to start: {}", e));
@@ -557,8 +581,7 @@ impl App {
                 let is_edit = form.editing_id.is_some();
 
                 let result = if is_edit {
-                    storage::update_server(&profile)
-                        .map(|_| ())
+                    storage::update_server(&profile).map(|_| ())
                 } else {
                     storage::add_server(profile)
                 };
@@ -658,9 +681,7 @@ impl App {
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let result = rt.block_on(core_updater::fetch_latest_version());
-            let _ = tx.send(UpdateMsg::LatestVersion(
-                result.map_err(|e| e.to_string()),
-            ));
+            let _ = tx.send(UpdateMsg::LatestVersion(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -699,10 +720,12 @@ impl App {
                     match result {
                         Ok(ver) => {
                             self.latest_version = Some(ver);
-                            self.status_message = Some(StatusMessage::Info("Version check complete".to_string()));
+                            self.status_message =
+                                Some(StatusMessage::Info("Version check complete".to_string()));
                         }
                         Err(e) => {
-                            self.status_message = Some(StatusMessage::Error(format!("Failed to check: {}", e)));
+                            self.status_message =
+                                Some(StatusMessage::Error(format!("Failed to check: {}", e)));
                         }
                     }
                 }
@@ -712,10 +735,13 @@ impl App {
                         Ok(tag) => {
                             self.installed_version = core_updater::get_installed_version();
                             self.latest_version = Some(tag);
-                            self.status_message = Some(StatusMessage::Info("xray-core installed successfully".to_string()));
+                            self.status_message = Some(StatusMessage::Info(
+                                "xray-core installed successfully".to_string(),
+                            ));
                         }
                         Err(e) => {
-                            self.status_message = Some(StatusMessage::Error(format!("Install failed: {}", e)));
+                            self.status_message =
+                                Some(StatusMessage::Error(format!("Install failed: {}", e)));
                         }
                     }
                 }
@@ -734,6 +760,83 @@ impl App {
 
     fn set_error(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Error(msg.to_string()));
+    }
+
+    fn paste_servers_from_clipboard(&mut self) {
+        use arboard::Clipboard;
+
+        let text = match Clipboard::new() {
+            Ok(mut cb) => match cb.get_text() {
+                Ok(t) => t,
+                Err(e) => {
+                    self.set_error(&format!("Clipboard read failed: {}", e));
+                    return;
+                }
+            },
+            Err(e) => {
+                self.set_error(&format!("Clipboard not available: {}", e));
+                return;
+            }
+        };
+
+        let result = crate::services::config_parser::parse_from_clipboard(&text, &self.servers);
+
+        let mut imported = 0;
+        for profile in result.imported {
+            match storage::add_server(profile) {
+                Ok(_) => imported += 1,
+                Err(e) => {
+                    self.set_error(&format!("Failed to save: {}", e));
+                    return;
+                }
+            }
+        }
+
+        let mut msg = format!("Imported {} server(s)", imported);
+        if !result.duplicates.is_empty() {
+            msg.push_str(&format!(" ({} duplicate(s))", result.duplicates.len()));
+        }
+        if !result.errors.is_empty() {
+            msg.push_str(&format!(" ({} error(s))", result.errors.len()));
+        }
+
+        self.set_info(&msg);
+        self.refresh();
+    }
+
+    fn paste_subscription_from_clipboard(&mut self) {
+        use arboard::Clipboard;
+
+        let text = match Clipboard::new() {
+            Ok(mut cb) => match cb.get_text() {
+                Ok(t) => t,
+                Err(e) => {
+                    self.set_error(&format!("Clipboard read failed: {}", e));
+                    return;
+                }
+            },
+            Err(e) => {
+                self.set_error(&format!("Clipboard not available: {}", e));
+                return;
+            }
+        };
+
+        let url = text.trim();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            self.set_error("Clipboard does not contain a valid URL");
+            return;
+        }
+
+        let sub = SubItem::new(url.to_string(), "Imported".to_string());
+        match storage::add_subscription(sub) {
+            Ok(_) => {
+                self.set_info("Subscription added from clipboard");
+                self.refresh();
+            }
+            Err(e) => {
+                self.set_error(&format!("Failed to add subscription: {}", e));
+            }
+        }
     }
 }
 
@@ -766,8 +869,10 @@ pub fn run() -> Result<()> {
                     continue;
                 }
 
+                let modifiers = key.modifiers;
+
                 match app.mode {
-                    Mode::Normal => handle_normal_input(&mut app, key.code),
+                    Mode::Normal => handle_normal_input(&mut app, key.code, modifiers),
                     Mode::ServerForm => handle_server_form_input(&mut app, key.code),
                     Mode::SubForm => handle_sub_form_input(&mut app, key.code),
                 }
@@ -785,7 +890,17 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn handle_normal_input(app: &mut App, key: KeyCode) {
+fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    // Handle Ctrl+V for paste
+    if key == KeyCode::Char('v') && modifiers.contains(KeyModifiers::CONTROL) {
+        match app.active_tab {
+            Tab::Servers => app.paste_servers_from_clipboard(),
+            Tab::Subscriptions => app.paste_subscription_from_clipboard(),
+            _ => {}
+        }
+        return;
+    }
+
     match key {
         KeyCode::Char('q') => app.should_quit = true,
         KeyCode::Tab => app.next_tab(),
@@ -851,7 +966,10 @@ fn handle_server_form_input(app: &mut App, key: KeyCode) {
             form.active_field = (form.active_field + 1) % SERVER_FIELD_COUNT;
         }
         KeyCode::Up | KeyCode::BackTab => {
-            form.active_field = form.active_field.checked_sub(1).unwrap_or(SERVER_FIELD_COUNT - 1);
+            form.active_field = form
+                .active_field
+                .checked_sub(1)
+                .unwrap_or(SERVER_FIELD_COUNT - 1);
         }
         KeyCode::Left => {
             if form.is_dropdown_field() {
@@ -902,7 +1020,10 @@ fn handle_sub_form_input(app: &mut App, key: KeyCode) {
             form.active_field = (form.active_field + 1) % SUB_FIELD_COUNT;
         }
         KeyCode::Up | KeyCode::BackTab => {
-            form.active_field = form.active_field.checked_sub(1).unwrap_or(SUB_FIELD_COUNT - 1);
+            form.active_field = form
+                .active_field
+                .checked_sub(1)
+                .unwrap_or(SUB_FIELD_COUNT - 1);
         }
         KeyCode::Enter => {
             if form.active_field == SUB_FIELD_COUNT - 1 {
@@ -928,7 +1049,7 @@ fn ui(f: &mut Frame, app: &App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3), // Tab bar
-            Constraint::Min(0),   // Content
+            Constraint::Min(0),    // Content
             Constraint::Length(3), // Connection status
             Constraint::Length(3), // Help bar
         ])
@@ -965,8 +1086,8 @@ fn ui(f: &mut Frame, app: &App) {
             " Esc:cancel  F2:save  Tab/↓:next field  Shift+Tab/↑:prev field  ←/→:cycle options"
         }
         Mode::Normal => match app.active_tab {
-            Tab::Servers => " q:quit  Tab:switch  j/k:move  Enter/c:connect  d:disconnect  a:add  e:edit  x:delete  r:refresh",
-            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  r:refresh",
+            Tab::Servers => " q:quit  Tab:switch  j/k:move  Enter/c:connect  d:disconnect  a:add  e:edit  x:delete  Ctrl+V:paste  r:refresh",
+            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  Ctrl+V:paste URL  r:refresh",
             Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
             Tab::Logs => " q:quit  Tab:switch  r:refresh",
         },
@@ -992,7 +1113,15 @@ fn ui(f: &mut Frame, app: &App) {
     }
 }
 
-fn render_form_overlay(f: &mut Frame, title: &str, field_names: &[&str], fields: &[String], active_field: usize, dropdown_fields: &[usize], area: Rect) {
+fn render_form_overlay(
+    f: &mut Frame,
+    title: &str,
+    field_names: &[&str],
+    fields: &[String],
+    active_field: usize,
+    dropdown_fields: &[usize],
+    area: Rect,
+) {
     let field_count = field_names.len();
     let form_height = (field_count as u16 * 2) + 4; // 2 lines per field + border + title
     let form_width = 60.min(area.width.saturating_sub(4));
@@ -1018,7 +1147,12 @@ fn render_form_overlay(f: &mut Frame, title: &str, field_names: &[&str], fields:
         0
     };
 
-    for (i, (name, value)) in field_names.iter().zip(fields.iter()).enumerate().skip(scroll_offset) {
+    for (i, (name, value)) in field_names
+        .iter()
+        .zip(fields.iter())
+        .enumerate()
+        .skip(scroll_offset)
+    {
         let row = (i - scroll_offset) as u16 * 2;
         if row + 1 >= inner.height {
             break;
@@ -1038,7 +1172,12 @@ fn render_form_overlay(f: &mut Frame, title: &str, field_names: &[&str], fields:
         f.render_widget(label, label_area);
 
         // Value
-        let value_area = Rect::new(inner.x + 1, inner.y + row + 1, inner.width.saturating_sub(2), 1);
+        let value_area = Rect::new(
+            inner.x + 1,
+            inner.y + row + 1,
+            inner.width.saturating_sub(2),
+            1,
+        );
 
         let display_value = if is_dropdown {
             format!("< {} >", value)
@@ -1063,7 +1202,11 @@ fn render_server_form(f: &mut Frame, form: &ServerForm, area: Rect) {
     let dropdown_fields: Vec<usize> = vec![0, 5, 6];
     render_form_overlay(
         f,
-        if form.editing_id.is_some() { "Edit Server" } else { "Add Server" },
+        if form.editing_id.is_some() {
+            "Edit Server"
+        } else {
+            "Add Server"
+        },
         SERVER_FIELD_NAMES,
         &form.fields,
         form.active_field,
@@ -1075,7 +1218,11 @@ fn render_server_form(f: &mut Frame, form: &ServerForm, area: Rect) {
 fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
     render_form_overlay(
         f,
-        if form.editing_id.is_some() { "Edit Subscription" } else { "Add Subscription" },
+        if form.editing_id.is_some() {
+            "Edit Subscription"
+        } else {
+            "Add Subscription"
+        },
         SUB_FIELD_NAMES,
         &form.fields,
         form.active_field,
@@ -1106,7 +1253,9 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 
     let (final_text, final_style) = match &app.status_message {
         Some(StatusMessage::Info(msg)) => (format!(" {}", msg), Style::default().fg(Color::Yellow)),
-        Some(StatusMessage::Error(msg)) => (format!(" Error: {}", msg), Style::default().fg(Color::Red)),
+        Some(StatusMessage::Error(msg)) => {
+            (format!(" Error: {}", msg), Style::default().fg(Color::Red))
+        }
         None => (status_text, style),
     };
 
@@ -1125,9 +1274,11 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let header = Row::new(vec!["", "#", "Remarks", "Address", "Type", "Network", "TLS", "Latency"])
-        .style(Style::default().bold())
-        .bottom_margin(1);
+    let header = Row::new(vec![
+        "", "#", "Remarks", "Address", "Type", "Network", "TLS", "Latency",
+    ])
+    .style(Style::default().bold())
+    .bottom_margin(1);
 
     let rows: Vec<Row> = app
         .servers
@@ -1176,13 +1327,11 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(10),
     ];
 
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Servers ({}) ", app.servers.len())),
-        );
+    let table = Table::new(rows, widths).header(header).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" Servers ({}) ", app.servers.len())),
+    );
 
     f.render_widget(table, area);
 }
@@ -1235,13 +1384,11 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(18),
     ];
 
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Subscriptions ({}) ", app.subscriptions.len())),
-        );
+    let table = Table::new(rows, widths).header(header).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" Subscriptions ({}) ", app.subscriptions.len())),
+    );
 
     f.render_widget(table, area);
 }
@@ -1281,15 +1428,23 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
     if app.update_installing {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("Downloading and installing...", Style::default().fg(Color::Yellow)),
+            Span::styled(
+                "Downloading and installing...",
+                Style::default().fg(Color::Yellow),
+            ),
         ]));
     } else if app.installed_version.is_none() {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("xray-core is not installed. Press 'i' to install.", Style::default().fg(Color::Yellow)),
+            Span::styled(
+                "xray-core is not installed. Press 'i' to install.",
+                Style::default().fg(Color::Yellow),
+            ),
         ]));
     } else if let (Some(installed), Some(latest)) = (&app.installed_version, &app.latest_version) {
-        if installed.contains(latest.trim_start_matches('v')) || latest.trim_start_matches('v') == installed.trim_start_matches("Xray ") {
+        if installed.contains(latest.trim_start_matches('v'))
+            || latest.trim_start_matches('v') == installed.trim_start_matches("Xray ")
+        {
             lines.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled("You are up to date.", Style::default().fg(Color::Green)),
@@ -1310,13 +1465,20 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("  "),
         Span::styled("Core binary: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
-            crate::utils::paths::bin_dir().join("xray").display().to_string(),
+            crate::utils::paths::bin_dir()
+                .join("xray")
+                .display()
+                .to_string(),
             Style::default().fg(Color::DarkGray),
         ),
     ]));
 
     let paragraph = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title(" Xray Core Update "))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Xray Core Update "),
+        )
         .wrap(Wrap { trim: false });
     f.render_widget(paragraph, area);
 }
