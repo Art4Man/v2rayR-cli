@@ -5,15 +5,18 @@ use std::time::{Duration, Instant};
 const DEFAULT_TEST_URL: &str = "http://cachefly.cachefly.net/10mb.test";
 
 /// TCP ping a host:port and return latency in milliseconds.
+/// Supports both IP addresses and domain names via DNS resolution.
 pub fn tcp_ping(address: &str, port: u16, timeout_ms: u64) -> Option<u128> {
+    use std::net::ToSocketAddrs;
+
     let addr = format!("{}:{}", address, port);
     let timeout = Duration::from_millis(timeout_ms);
 
+    // Resolve DNS (supports both IP and domain names)
+    let socket_addr = addr.to_socket_addrs().ok()?.next()?;
+
     let start = Instant::now();
-    match TcpStream::connect_timeout(
-        &addr.parse().ok()?,
-        timeout,
-    ) {
+    match TcpStream::connect_timeout(&socket_addr, timeout) {
         Ok(_) => Some(start.elapsed().as_millis()),
         Err(_) => None,
     }
