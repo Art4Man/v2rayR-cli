@@ -1,3 +1,4 @@
+pub mod config_parser;
 pub mod core_updater;
 pub mod share_link;
 pub mod speed_test;
