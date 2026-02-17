@@ -89,33 +89,60 @@ async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Extract xray binary from zip archive.
+/// Extract xray binary and .dat files from zip archive.
 fn extract_xray_from_zip(zip_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<PathBuf> {
     let file = std::fs::File::open(zip_path).context("Failed to open zip")?;
     let mut archive = zip::ZipArchive::new(file).context("Failed to read zip archive")?;
 
     let xray_dest = dest_dir.join("xray");
+    let mut found_xray = false;
+    let mut extracted_dats: Vec<String> = Vec::new();
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let name = entry.name().to_string();
 
+        // Skip directories
+        if entry.is_dir() {
+            continue;
+        }
+
+        // Extract xray binary
         if name == "xray" || name == "xray.exe" {
             let mut outfile = std::fs::File::create(&xray_dest)?;
             std::io::copy(&mut entry, &mut outfile)?;
 
-            // Make executable on unix
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&xray_dest, std::fs::Permissions::from_mode(0o755))?;
             }
 
-            return Ok(xray_dest);
+            found_xray = true;
+        }
+
+        // Extract .dat files (geosite.dat, geoip.dat, etc.)
+        if name.ends_with(".dat") {
+            let dat_name = std::path::Path::new(&name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&name);
+            let dat_dest = dest_dir.join(dat_name);
+            let mut outfile = std::fs::File::create(&dat_dest)?;
+            std::io::copy(&mut entry, &mut outfile)?;
+            extracted_dats.push(dat_name.to_string());
         }
     }
 
-    bail!("'xray' binary not found inside the zip archive")
+    if !found_xray {
+        bail!("'xray' binary not found inside the zip archive");
+    }
+
+    for dat in &extracted_dats {
+        println!("  Extracted: {}", dat);
+    }
+
+    Ok(xray_dest)
 }
 
 /// Get the installed xray-core version string.
