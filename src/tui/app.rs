@@ -271,8 +271,9 @@ const SETTINGS_FIELD_NAMES: &[&str] = &[
     "Domain Strategy",
     // General
     "System Proxy",
+    "TUN Mode",
 ];
-const SETTINGS_FIELD_COUNT: usize = 11;
+const SETTINGS_FIELD_COUNT: usize = 12;
 
 struct SettingsForm {
     fields: [String; SETTINGS_FIELD_COUNT],
@@ -293,6 +294,7 @@ impl SettingsForm {
             config.dns.servers.join(", "),
             config.routing.domain_strategy.clone(),
             if config.general.system_proxy_enabled { "true" } else { "false" }.to_string(),
+            if config.general.tun_mode { "true" } else { "false" }.to_string(),
         ];
         Self {
             fields,
@@ -301,12 +303,12 @@ impl SettingsForm {
     }
 
     fn is_dropdown_field(&self) -> bool {
-        matches!(self.active_field, 2 | 3 | 4 | 6 | 9 | 10)
+        matches!(self.active_field, 2 | 3 | 4 | 6 | 9 | 10 | 11)
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
         match self.active_field {
-            2 | 3 | 6 | 10 => {
+            2 | 3 | 6 | 10 | 11 => {
                 // Boolean toggles
                 let opts = ["false", "true"];
                 self.cycle_options(&opts, forward);
@@ -394,6 +396,7 @@ impl SettingsForm {
             general: GeneralConfig {
                 active_server_id: existing.general.active_server_id,
                 system_proxy_enabled: self.fields[10] == "true",
+                tun_mode: self.fields[11] == "true",
                 output_format: existing.general.output_format,
             },
             routing: RoutingPrefs {
@@ -578,7 +581,7 @@ impl App {
             return;
         }
 
-        let profile = &self.servers[self.selected];
+        let profile = self.servers[self.selected].clone();
         let config = match storage::load_config() {
             Ok(c) => c,
             Err(e) => {
@@ -591,7 +594,7 @@ impl App {
             let _ = process::stop_background();
         }
 
-        let config_path = match config_gen::generate_and_write(profile, &config) {
+        let config_path = match config_gen::generate_and_write(&profile, &config) {
             Ok(p) => p,
             Err(e) => {
                 self.set_error(&format!("Config gen failed: {}", e));
@@ -612,14 +615,26 @@ impl App {
                 self.connected_server_id = Some(profile.id.clone());
                 self.connected_pid = Some(pid);
 
+                // Enable TUN if configured
+                if config.general.tun_mode {
+                    if crate::services::tun::check_privileges() {
+                        let tproxy_port = config.inbound.socks_port.wrapping_add(100);
+                        if let Err(e) = crate::services::tun::enable_tun(tproxy_port, &profile.address) {
+                            self.set_error(&format!("Connected but TUN failed: {}", e));
+                        }
+                    }
+                }
+
                 let mut config = config;
                 config.general.active_server_id = Some(profile.id.clone());
                 let _ = storage::save_config(&config);
 
+                let tun_label = if config.general.tun_mode { " [TUN]" } else { "" };
                 self.set_info(&format!(
-                    "Connected to '{}' (PID: {})",
+                    "Connected to '{}' (PID: {}){}",
                     profile.label(),
-                    pid
+                    pid,
+                    tun_label
                 ));
             }
             Err(e) => {
@@ -634,6 +649,22 @@ impl App {
             return;
         }
 
+        // Disable TUN if it was on
+        let config = storage::load_config().unwrap_or_default();
+        if config.general.tun_mode {
+            if crate::services::tun::check_privileges() {
+                let _ = crate::services::tun::disable_tun();
+            }
+        }
+
+        // Disable system proxy if it was on
+        if config.general.system_proxy_enabled {
+            let _ = crate::services::system_proxy::unset_system_proxy();
+            let mut config = config;
+            config.general.system_proxy_enabled = false;
+            let _ = storage::save_config(&config);
+        }
+
         match process::stop_background() {
             Ok(()) => {
                 self.connected_server_id = None;
@@ -643,6 +674,55 @@ impl App {
             Err(e) => {
                 self.set_error(&format!("Disconnect failed: {}", e));
             }
+        }
+    }
+
+    fn toggle_tun_mode(&mut self) {
+        let mut config = match storage::load_config() {
+            Ok(c) => c,
+            Err(e) => {
+                self.set_error(&format!("Config error: {}", e));
+                return;
+            }
+        };
+
+        let new_state = !config.general.tun_mode;
+        config.general.tun_mode = new_state;
+
+        if let Err(e) = storage::save_config(&config) {
+            self.set_error(&format!("Failed to save: {}", e));
+            return;
+        }
+
+        if new_state {
+            // If currently connected, enable TUN now
+            if self.connected_pid.is_some() {
+                if !crate::services::tun::check_privileges() {
+                    self.set_error("TUN mode ON (requires restart with sudo to take effect)");
+                    return;
+                }
+                if let Some(ref server_id) = self.connected_server_id {
+                    if let Ok(Some(server)) = storage::find_server(server_id) {
+                        let tproxy_port = config.inbound.socks_port.wrapping_add(100);
+                        match crate::services::tun::enable_tun(tproxy_port, &server.address) {
+                            Ok(()) => {
+                                self.set_info("TUN mode ON — all traffic routed through proxy");
+                            }
+                            Err(e) => {
+                                self.set_error(&format!("TUN enable failed: {}", e));
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.set_info("TUN mode ON (will activate on next connect)");
+            }
+        } else {
+            // Disable TUN
+            if crate::services::tun::check_privileges() {
+                let _ = crate::services::tun::disable_tun();
+            }
+            self.set_info("TUN mode OFF — proxy on configured ports only");
         }
     }
 
@@ -1262,6 +1342,11 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 app.install_update();
             }
         }
+        KeyCode::Char('t') => {
+            if app.active_tab == Tab::Servers {
+                app.toggle_tun_mode();
+            }
+        }
         KeyCode::Char('x') => app.delete_selected(),
         KeyCode::Char('a') => app.open_add_form(),
         KeyCode::Char('e') => {
@@ -1486,7 +1571,7 @@ fn ui(f: &mut Frame, app: &App) {
             " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults"
         }
         Mode::Normal => match app.active_tab {
-            Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all  r:refresh",
+            Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  t:TUN  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all",
             Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  Ctrl+V:paste URL  r:refresh",
             Tab::Settings => " q:quit  Tab:switch  e:edit settings",
             Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
@@ -1635,6 +1720,8 @@ fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let config = storage::load_config().unwrap_or_default();
 
+    let tun_indicator = if config.general.tun_mode { " | TUN" } else { "" };
+
     let (status_text, style) = if let Some(pid) = app.connected_pid {
         let server_name = app
             .connected_server_id
@@ -1644,12 +1731,13 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
             .unwrap_or_else(|| "unknown".to_string());
 
         let text = format!(
-            " Connected: {} | PID: {} | SOCKS: 127.0.0.1:{} | HTTP: 127.0.0.1:{}",
-            server_name, pid, config.inbound.socks_port, config.inbound.http_port
+            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}",
+            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator
         );
         (text, Style::default().fg(Color::Green))
     } else {
-        (" Disconnected".to_string(), Style::default().fg(Color::Red))
+        let text = format!(" Disconnected{}", tun_indicator);
+        (text, Style::default().fg(Color::Red))
     };
 
     let (final_text, final_style) = match &app.status_message {
@@ -1825,6 +1913,11 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
             ]),
             ("General", vec![
                 ("System Proxy", config.general.system_proxy_enabled.to_string()),
+                ("TUN Mode", if config.general.tun_mode {
+                    "ON (all traffic through proxy)".to_string()
+                } else {
+                    "OFF (proxy on ports only)".to_string()
+                }),
             ]),
         ];
 
@@ -1938,7 +2031,7 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 break;
             }
             let is_active = i == form.active_field;
-            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 9 | 10);
+            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 9 | 10 | 11);
 
             let display_value = if is_dropdown && is_active {
                 format!("< {} >", form.fields[i])

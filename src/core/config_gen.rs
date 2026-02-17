@@ -79,7 +79,7 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
         None
     };
 
-    vec![
+    let mut inbounds = vec![
         InboundObject {
             tag: "socks".to_string(),
             port: config.inbound.socks_port,
@@ -97,9 +97,34 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
             listen: listen.to_string(),
             protocol: "http".to_string(),
             settings: serde_json::json!({}),
-            sniffing,
+            sniffing: sniffing.clone(),
         },
-    ]
+    ];
+
+    // TUN mode: add transparent proxy inbound (dokodemo-door)
+    if config.general.tun_mode {
+        let tproxy_port = config.inbound.socks_port.wrapping_add(100); // e.g. 10908
+        inbounds.push(InboundObject {
+            tag: "tproxy-in".to_string(),
+            port: tproxy_port,
+            listen: "127.0.0.1".to_string(),
+            protocol: "dokodemo-door".to_string(),
+            settings: serde_json::json!({
+                "network": "tcp,udp",
+                "followRedirect": true
+            }),
+            sniffing: Some(SniffingObject {
+                enabled: true,
+                dest_override: vec![
+                    "http".to_string(),
+                    "tls".to_string(),
+                    "quic".to_string(),
+                ],
+            }),
+        });
+    }
+
+    inbounds
 }
 
 fn build_proxy_outbound(profile: &ProfileItem) -> Result<OutboundObject> {

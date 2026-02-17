@@ -93,6 +93,8 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub system_proxy_enabled: bool,
     #[serde(default)]
+    pub tun_mode: bool,
+    #[serde(default)]
     pub output_format: OutputFormat,
 }
 
@@ -101,6 +103,7 @@ impl Default for GeneralConfig {
         Self {
             active_server_id: None,
             system_proxy_enabled: false,
+            tun_mode: false,
             output_format: OutputFormat::Table,
         }
     }
