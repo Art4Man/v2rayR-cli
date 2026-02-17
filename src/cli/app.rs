@@ -256,9 +256,9 @@ pub enum CoreCommands {
 
     /// Install xray-core
     Install {
-        /// Specific version tag
+        /// Specific version tag (e.g., v1.8.0)
         #[arg(long)]
-        version: Option<String>,
+        tag: Option<String>,
     },
 
     /// Show xray-core binary path
