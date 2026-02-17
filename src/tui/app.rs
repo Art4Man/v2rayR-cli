@@ -8,6 +8,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, Borders, Clear, Paragraph, Row, Table, Tabs, Wrap},
 };
+use std::collections::HashMap;
 use std::io;
 use std::sync::mpsc;
 
@@ -273,6 +274,10 @@ struct App {
     mode: Mode,
     server_form: Option<ServerForm>,
     sub_form: Option<SubForm>,
+    // Latency test state
+    latency_results: HashMap<String, String>, // server_id -> "123ms" or "timeout"
+    latency_testing: Option<String>,          // server_id currently being tested
+    latency_rx: Option<mpsc::Receiver<(String, String)>>,
     // Update tab state
     installed_version: Option<String>,
     latest_version: Option<String>,
@@ -309,6 +314,9 @@ impl App {
             mode: Mode::Normal,
             server_form: None,
             sub_form: None,
+            latency_results: HashMap::new(),
+            latency_testing: None,
+            latency_rx: None,
             installed_version,
             latest_version: None,
             update_checking: false,
@@ -660,6 +668,91 @@ impl App {
         self.status_message = None;
     }
 
+    fn test_selected_latency(&mut self) {
+        if self.servers.is_empty() || self.latency_testing.is_some() {
+            return;
+        }
+        let server = &self.servers[self.selected];
+        let id = server.id.clone();
+        let address = server.address.clone();
+        let port = server.port;
+
+        self.latency_testing = Some(id.clone());
+        self.latency_results.insert(id.clone(), "testing...".to_string());
+        self.set_info(&format!("Testing latency for {}...", server.label()));
+
+        let (tx, rx) = mpsc::channel();
+        self.latency_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            use crate::services::speed_test;
+            let result = match speed_test::tcp_ping_avg(&address, port, 3, 3000) {
+                Some(ms) => format!("{}ms", ms),
+                None => "timeout".to_string(),
+            };
+            let _ = tx.send((id, result));
+        });
+    }
+
+    fn test_all_latency(&mut self) {
+        if self.servers.is_empty() || self.latency_testing.is_some() {
+            return;
+        }
+
+        // Mark all as testing
+        let servers: Vec<(String, String, u16)> = self
+            .servers
+            .iter()
+            .map(|s| (s.id.clone(), s.address.clone(), s.port))
+            .collect();
+
+        for (id, _, _) in &servers {
+            self.latency_results.insert(id.clone(), "testing...".to_string());
+        }
+
+        // Use first server id as the "testing" sentinel
+        self.latency_testing = Some("__all__".to_string());
+        self.set_info(&format!("Testing latency for {} server(s)...", servers.len()));
+
+        let (tx, rx) = mpsc::channel();
+        self.latency_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            use crate::services::speed_test;
+            for (id, address, port) in servers {
+                let result = match speed_test::tcp_ping_avg(&address, port, 3, 3000) {
+                    Some(ms) => format!("{}ms", ms),
+                    None => "timeout".to_string(),
+                };
+                let _ = tx.send((id, result));
+            }
+        });
+    }
+
+    fn poll_latency_messages(&mut self) {
+        let rx = match self.latency_rx.take() {
+            Some(rx) => rx,
+            None => return,
+        };
+
+        let mut got_any = false;
+        while let Ok((id, result)) = rx.try_recv() {
+            self.latency_results.insert(id, result);
+            got_any = true;
+        }
+
+        // Check if there are still pending results
+        let still_testing = self.latency_results.values().any(|v| v == "testing...");
+        if still_testing {
+            self.latency_rx = Some(rx);
+        } else {
+            self.latency_testing = None;
+            if got_any {
+                self.set_info("Latency test complete");
+            }
+        }
+    }
+
     fn check_for_update(&mut self) {
         if self.update_checking || self.update_installing {
             return;
@@ -860,7 +953,8 @@ pub fn run() -> Result<()> {
     loop {
         terminal.draw(|f| ui(f, &app))?;
 
-        // Poll async update messages
+        // Poll async messages
+        app.poll_latency_messages();
         app.poll_update_messages();
 
         if event::poll(std::time::Duration::from_millis(100))? {
@@ -897,6 +991,22 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
             Tab::Servers => app.paste_servers_from_clipboard(),
             Tab::Subscriptions => app.paste_subscription_from_clipboard(),
             _ => {}
+        }
+        return;
+    }
+
+    // Handle Ctrl+R for latency test (selected server)
+    if key == KeyCode::Char('r') && modifiers.contains(KeyModifiers::CONTROL) {
+        if app.active_tab == Tab::Servers {
+            app.test_selected_latency();
+        }
+        return;
+    }
+
+    // Handle Ctrl+T for test all servers latency
+    if key == KeyCode::Char('t') && modifiers.contains(KeyModifiers::CONTROL) {
+        if app.active_tab == Tab::Servers {
+            app.test_all_latency();
         }
         return;
     }
@@ -1086,7 +1196,7 @@ fn ui(f: &mut Frame, app: &App) {
             " Esc:cancel  F2:save  Tab/↓:next field  Shift+Tab/↑:prev field  ←/→:cycle options"
         }
         Mode::Normal => match app.active_tab {
-            Tab::Servers => " q:quit  Tab:switch  j/k:move  Enter/c:connect  d:disconnect  a:add  e:edit  x:delete  Ctrl+V:paste  r:refresh",
+            Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all  r:refresh",
             Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  Ctrl+V:paste URL  r:refresh",
             Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
             Tab::Logs => " q:quit  Tab:switch  r:refresh",
@@ -1300,6 +1410,13 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
                 Style::default()
             };
 
+            let latency_str = app
+                .latency_results
+                .get(&s.id)
+                .cloned()
+                .or_else(|| s.latency.map(|l| format!("{}ms", l)))
+                .unwrap_or_else(|| "-".to_string());
+
             Row::new(vec![
                 indicator.to_string(),
                 format!("{}", i + 1),
@@ -1308,9 +1425,7 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
                 s.config_type.to_string(),
                 s.network.to_string(),
                 s.stream_security.to_string(),
-                s.latency
-                    .map(|l| format!("{}ms", l))
-                    .unwrap_or_else(|| "-".to_string()),
+                latency_str,
             ])
             .style(style)
         })
