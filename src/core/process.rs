@@ -60,13 +60,14 @@ pub fn start_background(config_path: &Path, xray_bin: &Path) -> Result<u32> {
     // Ensure log directory exists
     std::fs::create_dir_all(paths::log_dir())?;
 
-    let log_file = std::fs::File::create(paths::xray_log_file())
-        .context("Failed to create xray log file")?;
+    let log_file =
+        std::fs::File::create(paths::xray_log_file()).context("Failed to create xray log file")?;
     let log_err = log_file.try_clone()?;
 
     let child = std::process::Command::new(xray_bin)
         .args(["run", "-config"])
         .arg(config_path)
+        .env("XRAY_LOCATION_ASSET", paths::bin_dir())
         .stdin(Stdio::null())
         .stdout(log_file)
         .stderr(log_err)
@@ -76,8 +77,7 @@ pub fn start_background(config_path: &Path, xray_bin: &Path) -> Result<u32> {
     let pid = child.id();
 
     // Write PID file
-    std::fs::write(paths::pid_file(), pid.to_string())
-        .context("Failed to write PID file")?;
+    std::fs::write(paths::pid_file(), pid.to_string()).context("Failed to write PID file")?;
 
     // Detach - let xray run after CLI exits
     std::mem::forget(child);
@@ -104,8 +104,7 @@ pub fn stop_background() -> Result<()> {
         bail!("No running xray-core found (no PID file)");
     }
 
-    let pid_str = std::fs::read_to_string(&pid_path)
-        .context("Failed to read PID file")?;
+    let pid_str = std::fs::read_to_string(&pid_path).context("Failed to read PID file")?;
     let pid: i32 = pid_str.trim().parse().context("Invalid PID")?;
 
     // Send SIGTERM
