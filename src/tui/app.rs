@@ -285,16 +285,41 @@ impl SettingsForm {
         let fields = [
             config.inbound.socks_port.to_string(),
             config.inbound.http_port.to_string(),
-            if config.inbound.allow_lan { "true" } else { "false" }.to_string(),
-            if config.inbound.sniffing { "true" } else { "false" }.to_string(),
+            if config.inbound.allow_lan {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+            if config.inbound.sniffing {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
             config.core.log_level.clone(),
             config.core.xray_path.clone().unwrap_or_default(),
-            if config.core.enable_stats_api { "true" } else { "false" }.to_string(),
+            if config.core.enable_stats_api {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
             config.core.stats_api_port.to_string(),
             config.dns.servers.join(", "),
             config.routing.domain_strategy.clone(),
-            if config.general.system_proxy_enabled { "true" } else { "false" }.to_string(),
-            if config.general.tun_mode { "true" } else { "false" }.to_string(),
+            if config.general.system_proxy_enabled {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+            if config.general.tun_mode {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
         ];
         Self {
             fields,
@@ -371,7 +396,11 @@ impl SettingsForm {
 
         let xray_path = {
             let s = self.fields[5].trim();
-            if s.is_empty() { None } else { Some(s.to_string()) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
         };
 
         // Preserve active_server_id from existing config
@@ -619,7 +648,9 @@ impl App {
                 if config.general.tun_mode {
                     if crate::services::tun::check_privileges() {
                         let tproxy_port = config.inbound.socks_port.wrapping_add(100);
-                        if let Err(e) = crate::services::tun::enable_tun(tproxy_port, &profile.address) {
+                        if let Err(e) =
+                            crate::services::tun::enable_tun(tproxy_port, &profile.address)
+                        {
                             self.set_error(&format!("Connected but TUN failed: {}", e));
                         }
                     }
@@ -629,7 +660,11 @@ impl App {
                 config.general.active_server_id = Some(profile.id.clone());
                 let _ = storage::save_config(&config);
 
-                let tun_label = if config.general.tun_mode { " [TUN]" } else { "" };
+                let tun_label = if config.general.tun_mode {
+                    " [TUN]"
+                } else {
+                    ""
+                };
                 self.set_info(&format!(
                     "Connected to '{}' (PID: {}){}",
                     profile.label(),
@@ -931,18 +966,16 @@ impl App {
         };
 
         match form.to_config() {
-            Ok(config) => {
-                match storage::save_config(&config) {
-                    Ok(()) => {
-                        self.set_info("Settings saved");
-                    }
-                    Err(e) => {
-                        self.set_error(&format!("Save failed: {}", e));
-                        self.settings_form = Some(form);
-                        return;
-                    }
+            Ok(config) => match storage::save_config(&config) {
+                Ok(()) => {
+                    self.set_info("Settings saved");
                 }
-            }
+                Err(e) => {
+                    self.set_error(&format!("Save failed: {}", e));
+                    self.settings_form = Some(form);
+                    return;
+                }
+            },
             Err(e) => {
                 self.set_error(&format!("{}", e));
                 self.settings_form = Some(form);
@@ -981,7 +1014,8 @@ impl App {
         let port = server.port;
 
         self.latency_testing = Some(id.clone());
-        self.latency_results.insert(id.clone(), "testing...".to_string());
+        self.latency_results
+            .insert(id.clone(), "testing...".to_string());
         self.set_info(&format!("Testing latency for {}...", server.label()));
 
         let (tx, rx) = mpsc::channel();
@@ -1010,12 +1044,16 @@ impl App {
             .collect();
 
         for (id, _, _) in &servers {
-            self.latency_results.insert(id.clone(), "testing...".to_string());
+            self.latency_results
+                .insert(id.clone(), "testing...".to_string());
         }
 
         // Use first server id as the "testing" sentinel
         self.latency_testing = Some("__all__".to_string());
-        self.set_info(&format!("Testing latency for {} server(s)...", servers.len()));
+        self.set_info(&format!(
+            "Testing latency for {} server(s)...",
+            servers.len()
+        ));
 
         let (tx, rx) = mpsc::channel();
         self.latency_rx = Some(rx);
@@ -1270,8 +1308,8 @@ pub fn run() -> Result<()> {
 
                 match app.mode {
                     Mode::Normal => handle_normal_input(&mut app, key.code, modifiers),
-                    Mode::ServerForm => handle_server_form_input(&mut app, key.code),
-                    Mode::SubForm => handle_sub_form_input(&mut app, key.code),
+                    Mode::ServerForm => handle_server_form_input(&mut app, key.code, modifiers),
+                    Mode::SubForm => handle_sub_form_input(&mut app, key.code, modifiers),
                     Mode::Settings => handle_settings_input(&mut app, key.code),
                 }
             }
@@ -1378,7 +1416,15 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
     }
 }
 
-fn handle_server_form_input(app: &mut App, key: KeyCode) {
+fn handle_server_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    // Ctrl+S or Ctrl+Enter = save from any position
+    if modifiers.contains(KeyModifiers::CONTROL)
+        && (key == KeyCode::Char('s') || key == KeyCode::Enter)
+    {
+        app.save_server_form();
+        return;
+    }
+
     let form = match app.server_form.as_mut() {
         Some(f) => f,
         None => return,
@@ -1432,7 +1478,15 @@ fn handle_server_form_input(app: &mut App, key: KeyCode) {
     }
 }
 
-fn handle_sub_form_input(app: &mut App, key: KeyCode) {
+fn handle_sub_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    // Ctrl+S or Ctrl+Enter = save from any position
+    if modifiers.contains(KeyModifiers::CONTROL)
+        && (key == KeyCode::Char('s') || key == KeyCode::Enter)
+    {
+        app.save_sub_form();
+        return;
+    }
+
     let form = match app.sub_form.as_mut() {
         Some(f) => f,
         None => return,
@@ -1565,7 +1619,7 @@ fn ui(f: &mut Frame, app: &App) {
     // Help bar
     let help = match app.mode {
         Mode::ServerForm | Mode::SubForm => {
-            " Esc:cancel  F2:save  Tab/↓:next field  Shift+Tab/↑:prev field  ←/→:cycle options"
+            " Esc:cancel  Ctrl+S:save  Enter:next/save  Tab/↓:next  Shift+Tab/↑:prev  ←/→:cycle"
         }
         Mode::Settings => {
             " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults"
@@ -1720,7 +1774,11 @@ fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let config = storage::load_config().unwrap_or_default();
 
-    let tun_indicator = if config.general.tun_mode { " | TUN" } else { "" };
+    let tun_indicator = if config.general.tun_mode {
+        " | TUN"
+    } else {
+        ""
+    };
 
     let (status_text, style) = if let Some(pid) = app.connected_pid {
         let server_name = app
@@ -1892,33 +1950,56 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
         // Show read-only view when not editing
         let config = storage::load_config().unwrap_or_default();
         let sections = vec![
-            ("Inbound", vec![
-                ("SOCKS Port", config.inbound.socks_port.to_string()),
-                ("HTTP Port", config.inbound.http_port.to_string()),
-                ("Allow LAN", config.inbound.allow_lan.to_string()),
-                ("Sniffing", config.inbound.sniffing.to_string()),
-            ]),
-            ("Core", vec![
-                ("Log Level", config.core.log_level.clone()),
-                ("Xray Path", config.core.xray_path.clone().unwrap_or_else(|| "(auto-detect)".to_string())),
-                ("Stats API", config.core.enable_stats_api.to_string()),
-                ("Stats API Port", config.core.stats_api_port.to_string()),
-            ]),
-            ("DNS", vec![
-                ("Servers", config.dns.servers.join(", ")),
-            ]),
-            ("Routing", vec![
-                ("Domain Strategy", config.routing.domain_strategy.clone()),
-                ("Active Ruleset", config.routing.active_ruleset.clone()),
-            ]),
-            ("General", vec![
-                ("System Proxy", config.general.system_proxy_enabled.to_string()),
-                ("TUN Mode", if config.general.tun_mode {
-                    "ON (all traffic through proxy)".to_string()
-                } else {
-                    "OFF (proxy on ports only)".to_string()
-                }),
-            ]),
+            (
+                "Inbound",
+                vec![
+                    ("SOCKS Port", config.inbound.socks_port.to_string()),
+                    ("HTTP Port", config.inbound.http_port.to_string()),
+                    ("Allow LAN", config.inbound.allow_lan.to_string()),
+                    ("Sniffing", config.inbound.sniffing.to_string()),
+                ],
+            ),
+            (
+                "Core",
+                vec![
+                    ("Log Level", config.core.log_level.clone()),
+                    (
+                        "Xray Path",
+                        config
+                            .core
+                            .xray_path
+                            .clone()
+                            .unwrap_or_else(|| "(auto-detect)".to_string()),
+                    ),
+                    ("Stats API", config.core.enable_stats_api.to_string()),
+                    ("Stats API Port", config.core.stats_api_port.to_string()),
+                ],
+            ),
+            ("DNS", vec![("Servers", config.dns.servers.join(", "))]),
+            (
+                "Routing",
+                vec![
+                    ("Domain Strategy", config.routing.domain_strategy.clone()),
+                    ("Active Ruleset", config.routing.active_ruleset.clone()),
+                ],
+            ),
+            (
+                "General",
+                vec![
+                    (
+                        "System Proxy",
+                        config.general.system_proxy_enabled.to_string(),
+                    ),
+                    (
+                        "TUN Mode",
+                        if config.general.tun_mode {
+                            "ON (all traffic through proxy)".to_string()
+                        } else {
+                            "OFF (proxy on ports only)".to_string()
+                        },
+                    ),
+                ],
+            ),
         ];
 
         let mut lines: Vec<Line> = Vec::new();
@@ -1926,13 +2007,22 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
 
         for (section, fields) in &sections {
             lines.push(Line::from(vec![
-                Span::styled(format!("  ── {} ", section), Style::default().fg(Color::Cyan).bold()),
-                Span::styled("──────────────────────────────", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    format!("  ── {} ", section),
+                    Style::default().fg(Color::Cyan).bold(),
+                ),
+                Span::styled(
+                    "──────────────────────────────",
+                    Style::default().fg(Color::DarkGray),
+                ),
             ]));
 
             for (key, value) in fields {
                 lines.push(Line::from(vec![
-                    Span::styled(format!("    {:<18}", key), Style::default().fg(Color::White)),
+                    Span::styled(
+                        format!("    {:<18}", key),
+                        Style::default().fg(Color::White),
+                    ),
                     Span::styled(value.clone(), Style::default().fg(Color::Yellow)),
                 ]));
             }
@@ -1942,7 +2032,10 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
 
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled("Press 'e' to edit settings", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "Press 'e' to edit settings",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]));
 
         let paragraph = Paragraph::new(lines)
@@ -1995,10 +2088,21 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 if y_pos >= inner.height {
                     break;
                 }
-                let header_area = Rect::new(inner.x + 1, inner.y + y_pos, inner.width.saturating_sub(2), 1);
+                let header_area = Rect::new(
+                    inner.x + 1,
+                    inner.y + y_pos,
+                    inner.width.saturating_sub(2),
+                    1,
+                );
                 let header = Paragraph::new(Line::from(vec![
-                    Span::styled(format!("── {} ", section), Style::default().fg(Color::Cyan).bold()),
-                    Span::styled("──────────────────────", Style::default().fg(Color::DarkGray)),
+                    Span::styled(
+                        format!("── {} ", section),
+                        Style::default().fg(Color::Cyan).bold(),
+                    ),
+                    Span::styled(
+                        "──────────────────────",
+                        Style::default().fg(Color::DarkGray),
+                    ),
                 ]));
                 f.render_widget(header, header_area);
                 y_pos += 1;
@@ -2018,7 +2122,12 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 Style::default().fg(Color::DarkGray)
             };
-            let label_area = Rect::new(inner.x + 3, inner.y + y_pos, inner.width.saturating_sub(4), 1);
+            let label_area = Rect::new(
+                inner.x + 3,
+                inner.y + y_pos,
+                inner.width.saturating_sub(4),
+                1,
+            );
             let label = Paragraph::new(format!("{}:", SETTINGS_FIELD_NAMES[i])).style(label_style);
             f.render_widget(label, label_area);
             y_pos += 1;
@@ -2047,7 +2156,12 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::White)
             };
 
-            let value_area = Rect::new(inner.x + 3, inner.y + y_pos, inner.width.saturating_sub(4), 1);
+            let value_area = Rect::new(
+                inner.x + 3,
+                inner.y + y_pos,
+                inner.width.saturating_sub(4),
+                1,
+            );
             let val = Paragraph::new(display_value).style(value_style);
             f.render_widget(val, value_area);
             y_pos += 1;
