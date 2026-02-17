@@ -21,6 +21,7 @@ use crate::services::{core_updater, storage};
 enum Tab {
     Servers,
     Subscriptions,
+    Settings,
     Update,
     Logs,
 }
@@ -36,6 +37,7 @@ enum Mode {
     Normal,
     ServerForm,
     SubForm,
+    Settings,
 }
 
 // --- Server Form ---
@@ -250,6 +252,169 @@ impl SubForm {
     }
 }
 
+// --- Settings Form ---
+
+const SETTINGS_FIELD_NAMES: &[&str] = &[
+    // Inbound
+    "SOCKS Port",
+    "HTTP Port",
+    "Allow LAN",
+    "Sniffing",
+    // Core
+    "Log Level",
+    "Xray Path",
+    "Stats API",
+    "Stats API Port",
+    // DNS
+    "DNS Servers",
+    // Routing
+    "Domain Strategy",
+    // General
+    "System Proxy",
+];
+const SETTINGS_FIELD_COUNT: usize = 11;
+
+struct SettingsForm {
+    fields: [String; SETTINGS_FIELD_COUNT],
+    active_field: usize,
+}
+
+impl SettingsForm {
+    fn from_config(config: &crate::models::app_config::AppConfig) -> Self {
+        let fields = [
+            config.inbound.socks_port.to_string(),
+            config.inbound.http_port.to_string(),
+            if config.inbound.allow_lan { "true" } else { "false" }.to_string(),
+            if config.inbound.sniffing { "true" } else { "false" }.to_string(),
+            config.core.log_level.clone(),
+            config.core.xray_path.clone().unwrap_or_default(),
+            if config.core.enable_stats_api { "true" } else { "false" }.to_string(),
+            config.core.stats_api_port.to_string(),
+            config.dns.servers.join(", "),
+            config.routing.domain_strategy.clone(),
+            if config.general.system_proxy_enabled { "true" } else { "false" }.to_string(),
+        ];
+        Self {
+            fields,
+            active_field: 0,
+        }
+    }
+
+    fn is_dropdown_field(&self) -> bool {
+        matches!(self.active_field, 2 | 3 | 4 | 6 | 9 | 10)
+    }
+
+    fn cycle_dropdown(&mut self, forward: bool) {
+        match self.active_field {
+            2 | 3 | 6 | 10 => {
+                // Boolean toggles
+                let opts = ["false", "true"];
+                self.cycle_options(&opts, forward);
+            }
+            4 => {
+                // Log level
+                let opts = ["debug", "info", "warning", "error", "none"];
+                self.cycle_options(&opts, forward);
+            }
+            9 => {
+                // Domain strategy
+                let opts = ["AsIs", "IPIfNonMatch", "IPOnDemand"];
+                self.cycle_options(&opts, forward);
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_options(&mut self, opts: &[&str], forward: bool) {
+        let current = &self.fields[self.active_field];
+        let idx = opts.iter().position(|o| o == current).unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % opts.len()
+        } else {
+            idx.checked_sub(1).unwrap_or(opts.len() - 1)
+        };
+        self.fields[self.active_field] = opts[next].to_string();
+    }
+
+    fn to_config(&self) -> anyhow::Result<crate::models::app_config::AppConfig> {
+        use crate::models::app_config::*;
+
+        let socks_port: u16 = self.fields[0]
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid SOCKS port"))?;
+        let http_port: u16 = self.fields[1]
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid HTTP port"))?;
+
+        if socks_port == http_port {
+            anyhow::bail!("SOCKS and HTTP ports must be different");
+        }
+
+        let stats_port: u16 = self.fields[7]
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("Invalid Stats API port"))?;
+
+        let dns_servers: Vec<String> = self.fields[8]
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if dns_servers.is_empty() {
+            anyhow::bail!("At least one DNS server is required");
+        }
+
+        let xray_path = {
+            let s = self.fields[5].trim();
+            if s.is_empty() { None } else { Some(s.to_string()) }
+        };
+
+        // Preserve active_server_id from existing config
+        let existing = storage::load_config().unwrap_or_default();
+
+        Ok(AppConfig {
+            inbound: InboundConfig {
+                socks_port,
+                http_port,
+                allow_lan: self.fields[2] == "true",
+                sniffing: self.fields[3] == "true",
+            },
+            core: CoreConfig {
+                xray_path,
+                log_level: self.fields[4].clone(),
+                enable_stats_api: self.fields[6] == "true",
+                stats_api_port: stats_port,
+            },
+            dns: DnsConfig {
+                servers: dns_servers,
+            },
+            general: GeneralConfig {
+                active_server_id: existing.general.active_server_id,
+                system_proxy_enabled: self.fields[10] == "true",
+                output_format: existing.general.output_format,
+            },
+            routing: RoutingPrefs {
+                domain_strategy: self.fields[9].clone(),
+                active_ruleset: existing.routing.active_ruleset,
+            },
+        })
+    }
+
+    fn section_for_field(idx: usize) -> Option<&'static str> {
+        match idx {
+            0 => Some("Inbound"),
+            4 => Some("Core"),
+            8 => Some("DNS"),
+            9 => Some("Routing"),
+            10 => Some("General"),
+            _ => None,
+        }
+    }
+}
+
 // --- Update Tab Messages ---
 
 enum UpdateMsg {
@@ -274,6 +439,7 @@ struct App {
     mode: Mode,
     server_form: Option<ServerForm>,
     sub_form: Option<SubForm>,
+    settings_form: Option<SettingsForm>,
     // Latency test state
     latency_results: HashMap<String, String>, // server_id -> "123ms" or "timeout"
     latency_testing: Option<String>,          // server_id currently being tested
@@ -314,6 +480,7 @@ impl App {
             mode: Mode::Normal,
             server_form: None,
             sub_form: None,
+            settings_form: None,
             latency_results: HashMap::new(),
             latency_testing: None,
             latency_rx: None,
@@ -328,7 +495,8 @@ impl App {
     fn next_tab(&mut self) {
         self.active_tab = match self.active_tab {
             Tab::Servers => Tab::Subscriptions,
-            Tab::Subscriptions => Tab::Update,
+            Tab::Subscriptions => Tab::Settings,
+            Tab::Settings => Tab::Update,
             Tab::Update => Tab::Logs,
             Tab::Logs => Tab::Servers,
         };
@@ -339,7 +507,8 @@ impl App {
         self.active_tab = match self.active_tab {
             Tab::Servers => Tab::Logs,
             Tab::Subscriptions => Tab::Servers,
-            Tab::Update => Tab::Subscriptions,
+            Tab::Settings => Tab::Subscriptions,
+            Tab::Update => Tab::Settings,
             Tab::Logs => Tab::Update,
         };
         self.confirm_delete = false;
@@ -668,6 +837,60 @@ impl App {
         self.status_message = None;
     }
 
+    fn open_settings(&mut self) {
+        let config = storage::load_config().unwrap_or_default();
+        self.settings_form = Some(SettingsForm::from_config(&config));
+        self.mode = Mode::Settings;
+        self.status_message = None;
+    }
+
+    fn save_settings(&mut self) {
+        let form = match self.settings_form.take() {
+            Some(f) => f,
+            None => return,
+        };
+
+        match form.to_config() {
+            Ok(config) => {
+                match storage::save_config(&config) {
+                    Ok(()) => {
+                        self.set_info("Settings saved");
+                    }
+                    Err(e) => {
+                        self.set_error(&format!("Save failed: {}", e));
+                        self.settings_form = Some(form);
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                self.set_error(&format!("{}", e));
+                self.settings_form = Some(form);
+                return;
+            }
+        }
+        self.mode = Mode::Normal;
+    }
+
+    fn cancel_settings(&mut self) {
+        self.settings_form = None;
+        self.mode = Mode::Normal;
+        self.status_message = None;
+    }
+
+    fn reset_settings(&mut self) {
+        let config = crate::models::app_config::AppConfig::default();
+        match storage::save_config(&config) {
+            Ok(()) => {
+                self.settings_form = Some(SettingsForm::from_config(&config));
+                self.set_info("Settings reset to defaults");
+            }
+            Err(e) => {
+                self.set_error(&format!("Reset failed: {}", e));
+            }
+        }
+    }
+
     fn test_selected_latency(&mut self) {
         if self.servers.is_empty() || self.latency_testing.is_some() {
             return;
@@ -969,6 +1192,7 @@ pub fn run() -> Result<()> {
                     Mode::Normal => handle_normal_input(&mut app, key.code, modifiers),
                     Mode::ServerForm => handle_server_form_input(&mut app, key.code),
                     Mode::SubForm => handle_sub_form_input(&mut app, key.code),
+                    Mode::Settings => handle_settings_input(&mut app, key.code),
                 }
             }
         }
@@ -1040,7 +1264,13 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         }
         KeyCode::Char('x') => app.delete_selected(),
         KeyCode::Char('a') => app.open_add_form(),
-        KeyCode::Char('e') => app.open_edit_form(),
+        KeyCode::Char('e') => {
+            if app.active_tab == Tab::Settings {
+                app.open_settings();
+            } else {
+                app.open_edit_form();
+            }
+        }
         KeyCode::Char('g') | KeyCode::Home => {
             app.selected = 0;
             app.sub_selected = 0;
@@ -1152,6 +1382,61 @@ fn handle_sub_form_input(app: &mut App, key: KeyCode) {
     }
 }
 
+fn handle_settings_input(app: &mut App, key: KeyCode) {
+    let form = match app.settings_form.as_mut() {
+        Some(f) => f,
+        None => return,
+    };
+
+    match key {
+        KeyCode::Esc => app.cancel_settings(),
+        KeyCode::F(2) => app.save_settings(),
+        KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
+            form.active_field = (form.active_field + 1) % SETTINGS_FIELD_COUNT;
+        }
+        KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
+            form.active_field = form
+                .active_field
+                .checked_sub(1)
+                .unwrap_or(SETTINGS_FIELD_COUNT - 1);
+        }
+        KeyCode::Left => {
+            if form.is_dropdown_field() {
+                form.cycle_dropdown(false);
+            }
+        }
+        KeyCode::Right => {
+            if form.is_dropdown_field() {
+                form.cycle_dropdown(true);
+            }
+        }
+        KeyCode::Enter => {
+            if form.is_dropdown_field() {
+                form.cycle_dropdown(true);
+            } else if form.active_field == SETTINGS_FIELD_COUNT - 1 {
+                app.save_settings();
+            } else {
+                form.active_field = (form.active_field + 1) % SETTINGS_FIELD_COUNT;
+            }
+        }
+        KeyCode::Char('r') => {
+            // Reset to defaults
+            app.reset_settings();
+        }
+        KeyCode::Char(c) => {
+            if !form.is_dropdown_field() {
+                form.fields[form.active_field].push(c);
+            }
+        }
+        KeyCode::Backspace => {
+            if !form.is_dropdown_field() {
+                form.fields[form.active_field].pop();
+            }
+        }
+        _ => {}
+    }
+}
+
 // --- UI Rendering ---
 
 fn ui(f: &mut Frame, app: &App) {
@@ -1166,12 +1451,13 @@ fn ui(f: &mut Frame, app: &App) {
         .split(f.area());
 
     // Tab bar
-    let tab_titles = vec!["Servers", "Subscriptions", "Update", "Logs"];
+    let tab_titles = vec!["Servers", "Subscriptions", "Settings", "Update", "Logs"];
     let tab_index = match app.active_tab {
         Tab::Servers => 0,
         Tab::Subscriptions => 1,
-        Tab::Update => 2,
-        Tab::Logs => 3,
+        Tab::Settings => 2,
+        Tab::Update => 3,
+        Tab::Logs => 4,
     };
     let tabs = Tabs::new(tab_titles)
         .block(Block::default().borders(Borders::ALL).title(" v2rayR "))
@@ -1183,6 +1469,7 @@ fn ui(f: &mut Frame, app: &App) {
     match app.active_tab {
         Tab::Servers => render_servers(f, app, chunks[1]),
         Tab::Subscriptions => render_subscriptions(f, app, chunks[1]),
+        Tab::Settings => render_settings(f, app, chunks[1]),
         Tab::Update => render_update(f, app, chunks[1]),
         Tab::Logs => render_logs(f, chunks[1]),
     }
@@ -1195,9 +1482,13 @@ fn ui(f: &mut Frame, app: &App) {
         Mode::ServerForm | Mode::SubForm => {
             " Esc:cancel  F2:save  Tab/↓:next field  Shift+Tab/↑:prev field  ←/→:cycle options"
         }
+        Mode::Settings => {
+            " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults"
+        }
         Mode::Normal => match app.active_tab {
             Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all  r:refresh",
             Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  Ctrl+V:paste URL  r:refresh",
+            Tab::Settings => " q:quit  Tab:switch  e:edit settings",
             Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
             Tab::Logs => " q:quit  Tab:switch  r:refresh",
         },
@@ -1219,7 +1510,7 @@ fn ui(f: &mut Frame, app: &App) {
                 render_sub_form(f, form, f.area());
             }
         }
-        Mode::Normal => {}
+        Mode::Normal | Mode::Settings => {}
     }
 }
 
@@ -1506,6 +1797,170 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
     );
 
     f.render_widget(table, area);
+}
+
+fn render_settings(f: &mut Frame, app: &App, area: Rect) {
+    if app.mode != Mode::Settings {
+        // Show read-only view when not editing
+        let config = storage::load_config().unwrap_or_default();
+        let sections = vec![
+            ("Inbound", vec![
+                ("SOCKS Port", config.inbound.socks_port.to_string()),
+                ("HTTP Port", config.inbound.http_port.to_string()),
+                ("Allow LAN", config.inbound.allow_lan.to_string()),
+                ("Sniffing", config.inbound.sniffing.to_string()),
+            ]),
+            ("Core", vec![
+                ("Log Level", config.core.log_level.clone()),
+                ("Xray Path", config.core.xray_path.clone().unwrap_or_else(|| "(auto-detect)".to_string())),
+                ("Stats API", config.core.enable_stats_api.to_string()),
+                ("Stats API Port", config.core.stats_api_port.to_string()),
+            ]),
+            ("DNS", vec![
+                ("Servers", config.dns.servers.join(", ")),
+            ]),
+            ("Routing", vec![
+                ("Domain Strategy", config.routing.domain_strategy.clone()),
+                ("Active Ruleset", config.routing.active_ruleset.clone()),
+            ]),
+            ("General", vec![
+                ("System Proxy", config.general.system_proxy_enabled.to_string()),
+            ]),
+        ];
+
+        let mut lines: Vec<Line> = Vec::new();
+        lines.push(Line::from(""));
+
+        for (section, fields) in &sections {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  ── {} ", section), Style::default().fg(Color::Cyan).bold()),
+                Span::styled("──────────────────────────────", Style::default().fg(Color::DarkGray)),
+            ]));
+
+            for (key, value) in fields {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("    {:<18}", key), Style::default().fg(Color::White)),
+                    Span::styled(value.clone(), Style::default().fg(Color::Yellow)),
+                ]));
+            }
+
+            lines.push(Line::from(""));
+        }
+
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("Press 'e' to edit settings", Style::default().fg(Color::DarkGray)),
+        ]));
+
+        let paragraph = Paragraph::new(lines)
+            .block(Block::default().borders(Borders::ALL).title(" Settings "))
+            .wrap(Wrap { trim: false });
+        f.render_widget(paragraph, area);
+        return;
+    }
+
+    // Editing mode — inline form
+    let form = match app.settings_form.as_ref() {
+        Some(f) => f,
+        None => return,
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Settings (editing) ")
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let visible_lines = inner.height as usize;
+
+    // Calculate scroll offset based on active field
+    let mut active_line = 0;
+    for i in 0..form.active_field {
+        if SettingsForm::section_for_field(i).is_some() {
+            active_line += 1;
+        }
+        active_line += 2;
+    }
+    if SettingsForm::section_for_field(form.active_field).is_some() {
+        active_line += 1;
+    }
+
+    let scroll_offset = if active_line + 3 > visible_lines {
+        (active_line + 3).saturating_sub(visible_lines)
+    } else {
+        0
+    };
+
+    let mut current_line: usize = 0;
+    let mut y_pos: u16 = 0;
+
+    for i in 0..SETTINGS_FIELD_COUNT {
+        // Section header
+        if let Some(section) = SettingsForm::section_for_field(i) {
+            if current_line >= scroll_offset {
+                if y_pos >= inner.height {
+                    break;
+                }
+                let header_area = Rect::new(inner.x + 1, inner.y + y_pos, inner.width.saturating_sub(2), 1);
+                let header = Paragraph::new(Line::from(vec![
+                    Span::styled(format!("── {} ", section), Style::default().fg(Color::Cyan).bold()),
+                    Span::styled("──────────────────────", Style::default().fg(Color::DarkGray)),
+                ]));
+                f.render_widget(header, header_area);
+                y_pos += 1;
+            }
+            current_line += 1;
+        }
+
+        // Field label
+        if current_line >= scroll_offset {
+            if y_pos >= inner.height {
+                break;
+            }
+            let is_active = i == form.active_field;
+
+            let label_style = if is_active {
+                Style::default().fg(Color::Cyan).bold()
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            let label_area = Rect::new(inner.x + 3, inner.y + y_pos, inner.width.saturating_sub(4), 1);
+            let label = Paragraph::new(format!("{}:", SETTINGS_FIELD_NAMES[i])).style(label_style);
+            f.render_widget(label, label_area);
+            y_pos += 1;
+        }
+        current_line += 1;
+
+        // Field value
+        if current_line >= scroll_offset {
+            if y_pos >= inner.height {
+                break;
+            }
+            let is_active = i == form.active_field;
+            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 9 | 10);
+
+            let display_value = if is_dropdown && is_active {
+                format!("< {} >", form.fields[i])
+            } else if is_active {
+                format!("{}▏", form.fields[i])
+            } else {
+                form.fields[i].clone()
+            };
+
+            let value_style = if is_active {
+                Style::default().fg(Color::White).bg(Color::DarkGray)
+            } else {
+                Style::default().fg(Color::White)
+            };
+
+            let value_area = Rect::new(inner.x + 3, inner.y + y_pos, inner.width.saturating_sub(4), 1);
+            let val = Paragraph::new(display_value).style(value_style);
+            f.render_widget(val, value_area);
+            y_pos += 1;
+        }
+        current_line += 1;
+    }
 }
 
 fn render_update(f: &mut Frame, app: &App, area: Rect) {
