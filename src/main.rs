@@ -90,8 +90,8 @@ async fn main() -> anyhow::Result<()> {
                         Err(e) => eprintln!("{}", e),
                     }
                 }
-                cli::app::CoreCommands::Install { version } => {
-                    services::core_updater::install(version.as_deref()).await?;
+                cli::app::CoreCommands::Install { tag } => {
+                    services::core_updater::install(tag.as_deref()).await?;
                 }
             }
         }
