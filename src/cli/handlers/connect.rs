@@ -1,5 +1,5 @@
 use crate::core::{config_gen, process};
-use crate::services::{storage, system_proxy};
+use crate::services::{storage, system_proxy, tun};
 use anyhow::{bail, Result};
 
 pub fn handle_connect(
@@ -55,9 +55,25 @@ pub fn handle_connect(
         println!("System proxy enabled");
     }
 
+    // Enable TUN mode if configured
+    if config.general.tun_mode {
+        if !tun::check_privileges() {
+            eprintln!("Warning: TUN mode requires root privileges. Run with sudo.");
+        } else {
+            let tproxy_port = config.inbound.socks_port.wrapping_add(100);
+            match tun::enable_tun(tproxy_port, &profile.address) {
+                Ok(()) => println!("TUN mode enabled (all traffic routed through proxy)"),
+                Err(e) => eprintln!("Warning: TUN setup failed: {}", e),
+            }
+        }
+    }
+
     println!("Connected (PID: {})", pid);
     println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
     println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
+    if config.general.tun_mode {
+        println!("  TUN:   enabled");
+    }
 
     // Update active server in saved config (don't persist port overrides)
     let mut saved_config = storage::load_config()?;
@@ -72,6 +88,14 @@ pub fn handle_connect(
 
 pub fn handle_disconnect() -> Result<()> {
     let config = storage::load_config()?;
+
+    // Disable TUN mode if it was enabled
+    if config.general.tun_mode {
+        if tun::check_privileges() {
+            let _ = tun::disable_tun();
+            println!("TUN mode disabled");
+        }
+    }
 
     // Unset system proxy if it was enabled
     if config.general.system_proxy_enabled {

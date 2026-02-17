@@ -44,6 +44,12 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                 "routing.active_ruleset" => {
                     config.routing.active_ruleset = value;
                 }
+                "general.tun_mode" => {
+                    config.general.tun_mode = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                }
+                "general.system_proxy_enabled" => {
+                    config.general.system_proxy_enabled = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                }
                 _ => bail!("Unknown config key: {}", key),
             }
 
