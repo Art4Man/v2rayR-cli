@@ -922,9 +922,9 @@ impl App {
             Ok(sub) => {
                 let name = sub.remarks.clone();
                 let is_edit = form.editing_id.is_some();
+                let new_sub_id = if !is_edit { Some(sub.id.clone()) } else { None };
 
                 let result = if is_edit {
-                    // Update: remove old, add new (preserves ID)
                     let mut subs = storage::load_subscriptions().unwrap_or_default();
                     if let Some(existing) = subs.iter_mut().find(|s| s.id == sub.id) {
                         existing.remarks = sub.remarks;
@@ -937,9 +937,22 @@ impl App {
 
                 match result {
                     Ok(()) => {
-                        let action = if is_edit { "Updated" } else { "Added" };
-                        self.set_info(&format!("{} subscription '{}'", action, name));
-                        self.refresh();
+                        if is_edit {
+                            self.set_info(&format!("Updated subscription '{}'", name));
+                            self.refresh();
+                        } else if let Some(id) = new_sub_id {
+                            self.refresh();
+                            if let Some(index) = self.subscriptions.iter().position(|s| s.id == id)
+                            {
+                                self.sub_selected = index;
+                                self.set_info(&format!("Added '{}' — fetching servers...", name));
+                                if !self.sub_updating {
+                                    self.update_selected_sub(false);
+                                }
+                            } else {
+                                self.set_info(&format!("Added subscription '{}'", name));
+                            }
+                        }
                     }
                     Err(e) => {
                         self.set_error(&format!("Save failed: {}", e));
@@ -1222,7 +1235,12 @@ impl App {
         self.set_info(&format!("Updating '{}'{}...", sub.remarks, proxy_label));
 
         let proxy_port = if use_proxy {
-            Some(storage::load_config().unwrap_or_default().inbound.socks_port)
+            Some(
+                storage::load_config()
+                    .unwrap_or_default()
+                    .inbound
+                    .socks_port,
+            )
         } else {
             None
         };
@@ -1234,8 +1252,7 @@ impl App {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let mut sub = sub;
             let result = rt.block_on(crate::services::subscription::update_subscription(
-                &mut sub,
-                proxy_port,
+                &mut sub, proxy_port,
             ));
             match result {
                 Ok(count) => {
@@ -1280,7 +1297,12 @@ impl App {
         ));
 
         let proxy_port = if use_proxy {
-            Some(storage::load_config().unwrap_or_default().inbound.socks_port)
+            Some(
+                storage::load_config()
+                    .unwrap_or_default()
+                    .inbound
+                    .socks_port,
+            )
         } else {
             None
         };
@@ -1294,8 +1316,7 @@ impl App {
 
             for mut sub in subs {
                 let result = rt.block_on(crate::services::subscription::update_subscription(
-                    &mut sub,
-                    proxy_port,
+                    &mut sub, proxy_port,
                 ));
                 match result {
                     Ok(count) => {
