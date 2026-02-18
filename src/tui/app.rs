@@ -1504,6 +1504,14 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         return;
     }
 
+    // Handle Ctrl+U for update selected subscription with proxy
+    if key == KeyCode::Char('u') && modifiers.contains(KeyModifiers::CONTROL) {
+        if app.active_tab == Tab::Subscriptions {
+            app.update_selected_sub(true);
+        }
+        return;
+    }
+
     // Handle Ctrl+R for latency test (selected server)
     if key == KeyCode::Char('r') && modifiers.contains(KeyModifiers::CONTROL) {
         if app.active_tab == Tab::Servers {
@@ -1537,9 +1545,14 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 app.disconnect();
             }
         }
-        KeyCode::Char('u') => {
-            if app.active_tab == Tab::Update {
-                app.check_for_update();
+        KeyCode::Char('u') => match app.active_tab {
+            Tab::Update => app.check_for_update(),
+            Tab::Subscriptions => app.update_selected_sub(false),
+            _ => {}
+        },
+        KeyCode::Char('U') => {
+            if app.active_tab == Tab::Subscriptions {
+                app.update_all_subs(false);
             }
         }
         KeyCode::Char('i') => {
@@ -1793,7 +1806,7 @@ fn ui(f: &mut Frame, app: &App) {
         }
         Mode::Normal => match app.active_tab {
             Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  t:TUN  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all",
-            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:delete  Ctrl+V:paste URL  r:refresh",
+            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  u:update  U:update all  ^U:update(proxy)  ^V:paste  r:refresh",
             Tab::Settings => " q:quit  Tab:switch  e:edit settings",
             Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
             Tab::Logs => " q:quit  Tab:switch  r:refresh",
