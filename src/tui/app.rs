@@ -455,6 +455,13 @@ enum UpdateMsg {
     InstallComplete(Result<String, String>),
 }
 
+enum SubUpdateMsg {
+    /// Progress: (subscription_remarks, result)
+    Progress(String, Result<usize, String>),
+    /// All updates finished
+    Done,
+}
+
 // --- App ---
 
 struct App {
@@ -482,6 +489,9 @@ struct App {
     update_checking: bool,
     update_installing: bool,
     update_rx: Option<mpsc::Receiver<UpdateMsg>>,
+    // Subscription update state
+    sub_updating: bool,
+    sub_update_rx: Option<mpsc::Receiver<SubUpdateMsg>>,
 }
 
 impl App {
@@ -521,6 +531,8 @@ impl App {
             update_checking: false,
             update_installing: false,
             update_rx: None,
+            sub_updating: false,
+            sub_update_rx: None,
         })
     }
 
@@ -1196,6 +1208,160 @@ impl App {
         self.status_message = Some(StatusMessage::Error(msg.to_string()));
     }
 
+    fn update_selected_sub(&mut self, use_proxy: bool) {
+        if self.subscriptions.is_empty() || self.sub_updating {
+            return;
+        }
+        let sub = self.subscriptions[self.sub_selected].clone();
+        if !sub.enabled {
+            self.set_info("Subscription is disabled");
+            return;
+        }
+        self.sub_updating = true;
+        let proxy_label = if use_proxy { " (via proxy)" } else { "" };
+        self.set_info(&format!("Updating '{}'{}...", sub.remarks, proxy_label));
+
+        let proxy_port = if use_proxy {
+            Some(storage::load_config().unwrap_or_default().inbound.socks_port)
+        } else {
+            None
+        };
+
+        let (tx, rx) = mpsc::channel();
+        self.sub_update_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let mut sub = sub;
+            let result = rt.block_on(crate::services::subscription::update_subscription(
+                &mut sub,
+                proxy_port,
+            ));
+            match result {
+                Ok(count) => {
+                    // Save updated subscription metadata
+                    if let Ok(mut subs) = storage::load_subscriptions() {
+                        if let Some(existing) = subs.iter_mut().find(|s| s.id == sub.id) {
+                            existing.last_updated = sub.last_updated;
+                            existing.profile_count = sub.profile_count;
+                        }
+                        let _ = storage::save_subscriptions(&subs);
+                    }
+                    let _ = tx.send(SubUpdateMsg::Progress(sub.remarks, Ok(count)));
+                }
+                Err(e) => {
+                    let _ = tx.send(SubUpdateMsg::Progress(sub.remarks, Err(e.to_string())));
+                }
+            }
+            let _ = tx.send(SubUpdateMsg::Done);
+        });
+    }
+
+    fn update_all_subs(&mut self, use_proxy: bool) {
+        if self.subscriptions.is_empty() || self.sub_updating {
+            return;
+        }
+        let subs: Vec<SubItem> = self
+            .subscriptions
+            .iter()
+            .filter(|s| s.enabled)
+            .cloned()
+            .collect();
+        if subs.is_empty() {
+            self.set_info("No enabled subscriptions to update");
+            return;
+        }
+        self.sub_updating = true;
+        let proxy_label = if use_proxy { " (via proxy)" } else { "" };
+        self.set_info(&format!(
+            "Updating {} subscription(s){}...",
+            subs.len(),
+            proxy_label
+        ));
+
+        let proxy_port = if use_proxy {
+            Some(storage::load_config().unwrap_or_default().inbound.socks_port)
+        } else {
+            None
+        };
+
+        let (tx, rx) = mpsc::channel();
+        self.sub_update_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let mut all_subs_meta: Vec<(String, Option<i64>, usize)> = Vec::new();
+
+            for mut sub in subs {
+                let result = rt.block_on(crate::services::subscription::update_subscription(
+                    &mut sub,
+                    proxy_port,
+                ));
+                match result {
+                    Ok(count) => {
+                        all_subs_meta.push((sub.id.clone(), sub.last_updated, sub.profile_count));
+                        let _ = tx.send(SubUpdateMsg::Progress(sub.remarks, Ok(count)));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(SubUpdateMsg::Progress(sub.remarks, Err(e.to_string())));
+                    }
+                }
+            }
+
+            // Save all updated subscription metadata at once
+            if let Ok(mut stored_subs) = storage::load_subscriptions() {
+                for (id, last_updated, profile_count) in all_subs_meta {
+                    if let Some(existing) = stored_subs.iter_mut().find(|s| s.id == id) {
+                        existing.last_updated = last_updated;
+                        existing.profile_count = profile_count;
+                    }
+                }
+                let _ = storage::save_subscriptions(&stored_subs);
+            }
+
+            let _ = tx.send(SubUpdateMsg::Done);
+        });
+    }
+
+    fn poll_sub_update_messages(&mut self) {
+        let rx = match self.sub_update_rx.take() {
+            Some(rx) => rx,
+            None => return,
+        };
+
+        let mut last_msg: Option<String> = None;
+        let mut done = false;
+
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                SubUpdateMsg::Progress(name, result) => {
+                    last_msg = Some(match result {
+                        Ok(count) => format!("'{}': {} servers", name, count),
+                        Err(e) => format!("'{}': failed — {}", name, e),
+                    });
+                }
+                SubUpdateMsg::Done => {
+                    done = true;
+                }
+            }
+        }
+
+        if let Some(msg) = last_msg {
+            if done {
+                self.set_info(&format!("Update complete — {}", msg));
+            } else {
+                self.set_info(&format!("Updated {}", msg));
+            }
+        }
+
+        if done {
+            self.sub_updating = false;
+            self.refresh();
+        } else {
+            self.sub_update_rx = Some(rx);
+        }
+    }
+
     fn paste_servers_from_clipboard(&mut self) {
         use arboard::Clipboard;
 
@@ -1297,6 +1463,7 @@ pub fn run() -> Result<()> {
         // Poll async messages
         app.poll_latency_messages();
         app.poll_update_messages();
+        app.poll_sub_update_messages();
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
