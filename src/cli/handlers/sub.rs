@@ -52,7 +52,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                 }
                 for sub in &mut subs {
                     print!("Updating '{}'... ", sub.remarks);
-                    match subscription::update_subscription(sub).await {
+                    match subscription::update_subscription(sub, None).await {
                         Ok(count) => println!("{} servers", count),
                         Err(e) => println!("failed: {}", e),
                     }
@@ -67,7 +67,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("Subscription not found: {}", query))?;
 
                 print!("Updating '{}'... ", sub.remarks);
-                match subscription::update_subscription(sub).await {
+                match subscription::update_subscription(sub, None).await {
                     Ok(count) => println!("{} servers", count),
                     Err(e) => println!("failed: {}", e),
                 }

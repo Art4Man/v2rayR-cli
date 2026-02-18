@@ -5,14 +5,24 @@ use crate::utils::base64_util;
 use anyhow::{Context, Result};
 
 /// Fetch and parse servers from a subscription URL.
-pub async fn fetch_subscription(sub: &SubItem) -> Result<Vec<ProfileItem>> {
-    let client = reqwest::Client::builder()
-        .user_agent(
-            sub.user_agent
-                .as_deref()
-                .unwrap_or("v2rayr-cli/0.1.0"),
-        )
-        .build()?;
+/// If `proxy_port` is Some, route the request through a local SOCKS5 proxy.
+pub async fn fetch_subscription(
+    sub: &SubItem,
+    proxy_port: Option<u16>,
+) -> Result<Vec<ProfileItem>> {
+    let mut builder = reqwest::Client::builder().user_agent(
+        sub.user_agent
+            .as_deref()
+            .unwrap_or("v2rayr-cli/0.1.0"),
+    );
+
+    if let Some(port) = proxy_port {
+        let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", port))
+            .context("Failed to configure SOCKS5 proxy")?;
+        builder = builder.proxy(proxy);
+    }
+
+    let client = builder.build()?;
 
     let response = client
         .get(&sub.url)
@@ -67,8 +77,12 @@ pub fn parse_subscription_content(
 }
 
 /// Update subscription: fetch, parse, and upsert servers.
-pub async fn update_subscription(sub: &mut SubItem) -> Result<usize> {
-    let new_profiles = fetch_subscription(sub).await?;
+/// If `proxy_port` is Some, route through local SOCKS5 proxy.
+pub async fn update_subscription(
+    sub: &mut SubItem,
+    proxy_port: Option<u16>,
+) -> Result<usize> {
+    let new_profiles = fetch_subscription(sub, proxy_port).await?;
     let count = new_profiles.len();
 
     // Remove old servers from this subscription
