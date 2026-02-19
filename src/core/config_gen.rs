@@ -359,6 +359,7 @@ fn build_routing(ruleset: &RoutingRuleset, config: &AppConfig) -> RoutingObject 
             port: r.port.clone(),
             protocol: r.protocol.clone(),
             network: r.network.clone(),
+            inbound_tag: None,
         })
         .collect();
 
@@ -399,6 +400,7 @@ fn add_stats_api(xray: &mut XrayConfig, api_port: u16) {
                 port: None,
                 protocol: None,
                 network: None,
+                inbound_tag: Some(vec!["api-inbound".to_string()]),
             },
         );
     }
