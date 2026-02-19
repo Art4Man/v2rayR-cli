@@ -8,7 +8,7 @@ use ratatui::{
     prelude::*,
     widgets::{Block, Borders, Clear, Paragraph, Row, Table, Tabs, Wrap},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc;
 
@@ -38,6 +38,19 @@ enum Mode {
     ServerForm,
     SubForm,
     Settings,
+}
+
+#[derive(Debug, Clone)]
+enum TreeItem {
+    Sub {
+        index: usize,
+        id: String,
+    },
+    Server {
+        sub_index: usize,
+        server_index: usize,
+        server_id: String,
+    },
 }
 
 // --- Server Form ---
@@ -496,6 +509,8 @@ struct App {
     // Subscription update state
     sub_updating: bool,
     sub_update_rx: Option<mpsc::Receiver<SubUpdateMsg>>,
+    // Tree view state
+    expanded_subs: HashSet<String>,
     // Traffic stats state
     traffic_up: u64,
     traffic_down: u64,
@@ -541,6 +556,7 @@ impl App {
             update_rx: None,
             sub_updating: false,
             sub_update_rx: None,
+            expanded_subs: HashSet::new(),
             traffic_up: 0,
             traffic_down: 0,
             traffic_rx: None,
@@ -578,8 +594,9 @@ impl App {
                 }
             }
             Tab::Subscriptions => {
-                if !self.subscriptions.is_empty() {
-                    self.sub_selected = (self.sub_selected + 1) % self.subscriptions.len();
+                let tree = self.build_sub_tree();
+                if !tree.is_empty() {
+                    self.sub_selected = (self.sub_selected + 1) % tree.len();
                     self.confirm_delete = false;
                 }
             }
@@ -599,11 +616,9 @@ impl App {
                 }
             }
             Tab::Subscriptions => {
-                if !self.subscriptions.is_empty() {
-                    self.sub_selected = self
-                        .sub_selected
-                        .checked_sub(1)
-                        .unwrap_or(self.subscriptions.len() - 1);
+                let tree = self.build_sub_tree();
+                if !tree.is_empty() {
+                    self.sub_selected = self.sub_selected.checked_sub(1).unwrap_or(tree.len() - 1);
                     self.confirm_delete = false;
                 }
             }
@@ -621,8 +636,9 @@ impl App {
         if self.selected >= self.servers.len() && !self.servers.is_empty() {
             self.selected = self.servers.len() - 1;
         }
-        if self.sub_selected >= self.subscriptions.len() && !self.subscriptions.is_empty() {
-            self.sub_selected = self.subscriptions.len() - 1;
+        let tree_len = self.build_sub_tree().len();
+        if self.sub_selected >= tree_len && tree_len > 0 {
+            self.sub_selected = tree_len - 1;
         }
         self.set_info("Refreshed");
     }
@@ -845,40 +861,163 @@ impl App {
             return;
         }
 
-        let sub = &self.subscriptions[self.sub_selected];
-        let name = sub.remarks.clone();
-        let id = sub.id.clone();
+        let sub = match self.get_selected_tree_item() {
+            Some(TreeItem::Sub { index, .. }) => self.subscriptions.get(index),
+            Some(TreeItem::Server { sub_index, .. }) => self.subscriptions.get(sub_index),
+            None => None,
+        };
 
-        match storage::remove_subscription(&id) {
-            Ok(true) => {
-                self.set_info(&format!("Deleted subscription '{}' and its servers", name));
-                self.refresh();
+        if let Some(sub) = sub {
+            let name = sub.remarks.clone();
+            let id = sub.id.clone();
+
+            match storage::remove_subscription(&id) {
+                Ok(true) => {
+                    self.set_info(&format!("Deleted subscription '{}' and its servers", name));
+                    self.refresh();
+                }
+                Ok(false) => self.set_error("Subscription not found"),
+                Err(e) => self.set_error(&format!("Delete failed: {}", e)),
             }
-            Ok(false) => self.set_error("Subscription not found"),
-            Err(e) => self.set_error(&format!("Delete failed: {}", e)),
         }
         self.confirm_delete = false;
     }
 
     fn toggle_selected_sub_enabled(&mut self) {
+        let sub_id = match self.get_selected_tree_item() {
+            Some(TreeItem::Sub { id, .. }) => Some(id),
+            Some(TreeItem::Server { sub_index, .. }) => {
+                self.subscriptions.get(sub_index).map(|s| s.id.clone())
+            }
+            None => None,
+        };
+
+        let Some(sub_id) = sub_id else { return };
+
+        let mut subs = storage::load_subscriptions().unwrap_or_default();
+        if let Some(sub) = subs.iter_mut().find(|s| s.id == sub_id) {
+            let new_state = !sub.enabled;
+            sub.enabled = new_state;
+            let label = if new_state { "enabled" } else { "disabled" };
+            match storage::save_subscriptions(&subs) {
+                Ok(_) => {
+                    self.set_info(&format!("Subscription {}", label));
+                    self.refresh();
+                }
+                Err(e) => self.set_error(&format!("Save failed: {}", e)),
+            }
+        }
+    }
+
+    fn build_sub_tree(&self) -> Vec<TreeItem> {
+        let mut items = Vec::new();
+        for (i, sub) in self.subscriptions.iter().enumerate() {
+            items.push(TreeItem::Sub {
+                index: i,
+                id: sub.id.clone(),
+            });
+            if self.expanded_subs.contains(&sub.id) && sub.profile_count > 0 {
+                let servers: Vec<_> = self
+                    .servers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.subscription_id.as_deref() == Some(&sub.id))
+                    .collect();
+                for (server_index, server) in servers {
+                    items.push(TreeItem::Server {
+                        sub_index: i,
+                        server_index,
+                        server_id: server.id.clone(),
+                    });
+                }
+            }
+        }
+        items
+    }
+
+    fn toggle_sub_expansion(&mut self) {
         if self.subscriptions.is_empty() {
             return;
         }
-        let sub = &self.subscriptions[self.sub_selected];
-        let id = sub.id.clone();
-        let new_state = !sub.enabled;
-
-        let mut subs = storage::load_subscriptions().unwrap_or_default();
-        if let Some(s) = subs.iter_mut().find(|s| s.id == id) {
-            s.enabled = new_state;
-        }
-        match storage::save_subscriptions(&subs) {
-            Ok(_) => {
-                let label = if new_state { "enabled" } else { "disabled" };
-                self.set_info(&format!("Subscription {}", label));
-                self.refresh();
+        let tree = self.build_sub_tree();
+        if let Some(item) = tree.get(self.sub_selected) {
+            match item {
+                TreeItem::Sub { id, .. } => {
+                    let sub = self.subscriptions.iter().find(|s| &s.id == id);
+                    let has_servers = sub.map(|s| s.profile_count > 0).unwrap_or(false);
+                    if has_servers {
+                        if self.expanded_subs.contains(id) {
+                            self.expanded_subs.remove(id);
+                        } else {
+                            self.expanded_subs.insert(id.clone());
+                        }
+                    }
+                }
+                TreeItem::Server { .. } => {}
             }
-            Err(e) => self.set_error(&format!("Save failed: {}", e)),
+        }
+    }
+
+    fn get_selected_tree_item(&self) -> Option<TreeItem> {
+        let tree = self.build_sub_tree();
+        tree.get(self.sub_selected).cloned()
+    }
+
+    fn connect_selected_tree_server(&mut self) {
+        if let Some(TreeItem::Server { server_id, .. }) = self.get_selected_tree_item() {
+            if let Some(server) = self.servers.iter().find(|s| s.id == server_id) {
+                let profile = server.clone();
+
+                let config = match storage::load_config() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.set_error(&format!("Config error: {}", e));
+                        return;
+                    }
+                };
+
+                if self.connected_pid.is_some() {
+                    let _ = process::stop_background();
+                    self.traffic_rx = None;
+                }
+
+                let mut tui_config = config.clone();
+                tui_config.core.enable_stats_api = true;
+                let stats_api_port = tui_config.core.stats_api_port;
+
+                let config_path = match config_gen::generate_and_write(&profile, &tui_config) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.set_error(&format!("Config gen failed: {}", e));
+                        return;
+                    }
+                };
+
+                let xray_bin = match process::find_xray_binary(config.core.xray_path.as_deref()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.set_error(&format!("{}", e));
+                        return;
+                    }
+                };
+
+                match process::start_background(&config_path, &xray_bin) {
+                    Ok(pid) => {
+                        self.connected_server_id = Some(profile.id.clone());
+                        self.connected_pid = Some(pid);
+                        self.start_traffic_poller(stats_api_port);
+
+                        let mut config = config;
+                        config.general.active_server_id = Some(profile.id.clone());
+                        let _ = storage::save_config(&config);
+
+                        self.set_info(&format!("Connected to '{}'", profile.label()));
+                    }
+                    Err(e) => {
+                        self.set_error(&format!("Failed to start: {}", e));
+                    }
+                }
+            }
         }
     }
 
@@ -906,7 +1045,12 @@ impl App {
                 }
             }
             Tab::Subscriptions => {
-                if let Some(sub) = self.subscriptions.get(self.sub_selected) {
+                let sub = match self.get_selected_tree_item() {
+                    Some(TreeItem::Sub { index, .. }) => self.subscriptions.get(index),
+                    Some(TreeItem::Server { sub_index, .. }) => self.subscriptions.get(sub_index),
+                    None => None,
+                };
+                if let Some(sub) = sub {
                     self.sub_form = Some(SubForm::from_sub(sub));
                     self.mode = Mode::SubForm;
                 }
@@ -1268,7 +1412,15 @@ impl App {
         if self.subscriptions.is_empty() || self.sub_updating {
             return;
         }
-        let sub = self.subscriptions[self.sub_selected].clone();
+
+        let sub = match self.get_selected_tree_item() {
+            Some(TreeItem::Sub { index, .. }) => self.subscriptions.get(index).cloned(),
+            Some(TreeItem::Server { sub_index, .. }) => self.subscriptions.get(sub_index).cloned(),
+            None => None,
+        };
+
+        let Some(sub) = sub else { return };
+
         if !sub.enabled {
             self.set_info("Subscription is disabled");
             return;
@@ -1656,14 +1808,30 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Down | KeyCode::Char('j') => app.select_next(),
         KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
         KeyCode::Char('r') => app.refresh(),
-        KeyCode::Enter | KeyCode::Char('c') => {
+        KeyCode::Enter => {
             if app.active_tab == Tab::Servers {
                 app.connect_selected();
+            } else if app.active_tab == Tab::Subscriptions {
+                app.toggle_sub_expansion();
+            }
+        }
+        KeyCode::Char('c') => {
+            if app.active_tab == Tab::Servers {
+                app.connect_selected();
+            } else if app.active_tab == Tab::Subscriptions {
+                app.connect_selected_tree_server();
             }
         }
         KeyCode::Char('d') => {
             if app.active_tab == Tab::Servers {
                 app.disconnect();
+            }
+        }
+        KeyCode::Backspace => {
+            if app.active_tab == Tab::Subscriptions {
+                if let Some(TreeItem::Sub { id, .. }) = app.get_selected_tree_item() {
+                    app.expanded_subs.remove(&id);
+                }
             }
         }
         KeyCode::Char('u') => match app.active_tab {
@@ -2321,70 +2489,133 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let header = Row::new(vec!["", "E", "#", "Remarks", "URL", "Servers", "Updated"])
+    let tree = app.build_sub_tree();
+
+    let header = Row::new(vec!["", "E", "Name", "Address", "Type", "Latency"])
         .style(Style::default().bold())
         .bottom_margin(1);
 
-    let rows: Vec<Row> = app
-        .subscriptions
+    let rows: Vec<Row> = tree
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let is_selected = i == app.sub_selected;
+        .map(|(tree_idx, item)| {
+            let is_selected = tree_idx == app.sub_selected;
 
-            let sub_has_connected = app
-                .connected_server_id
-                .as_ref()
-                .and_then(|id| app.servers.iter().find(|srv| &srv.id == id))
-                .map(|srv| srv.subscription_id.as_deref() == Some(&s.id))
-                .unwrap_or(false);
+            match item {
+                TreeItem::Sub { index, id } => {
+                    let sub = &app.subscriptions[*index];
+                    let is_expanded = app.expanded_subs.contains(id);
+                    let has_servers = sub.profile_count > 0;
 
-            let style = if is_selected {
-                Style::default().fg(Color::Cyan).bold()
-            } else if sub_has_connected {
-                Style::default().fg(Color::Green)
-            } else {
-                Style::default()
-            };
+                    let sub_has_connected = app
+                        .connected_server_id
+                        .as_ref()
+                        .and_then(|cid| app.servers.iter().find(|s| &s.id == cid))
+                        .map(|s| s.subscription_id.as_deref() == Some(id))
+                        .unwrap_or(false);
 
-            let url_display = if s.url.len() > 35 {
-                format!("{}...", &s.url[..32])
-            } else {
-                s.url.clone()
-            };
+                    let style = if is_selected {
+                        Style::default().fg(Color::Cyan).bold()
+                    } else if sub_has_connected {
+                        Style::default().fg(Color::Green)
+                    } else {
+                        Style::default()
+                    };
 
-            let selector = if sub_has_connected {
-                "*"
-            } else if is_selected {
-                ">"
-            } else {
-                " "
-            };
+                    let selector = if sub_has_connected {
+                        "*"
+                    } else if is_selected {
+                        ">"
+                    } else {
+                        " "
+                    };
 
-            Row::new(vec![
-                selector.to_string(),
-                if s.enabled { "+" } else { "-" }.to_string(),
-                format!("{}", i + 1),
-                s.remarks.clone(),
-                url_display,
-                s.profile_count.to_string(),
-                s.last_updated
-                    .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                    .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-                    .unwrap_or_else(|| "never".to_string()),
-            ])
-            .style(style)
+                    let expand_indicator = if has_servers {
+                        if is_expanded {
+                            "v"
+                        } else {
+                            ">"
+                        }
+                    } else {
+                        " "
+                    };
+
+                    let url_display = if sub.url.len() > 30 {
+                        format!("{}...", &sub.url[..27])
+                    } else {
+                        sub.url.clone()
+                    };
+
+                    Row::new(vec![
+                        selector.to_string(),
+                        if sub.enabled { "+" } else { "-" }.to_string(),
+                        format!(
+                            "{} {} [{}]",
+                            expand_indicator, sub.remarks, sub.profile_count
+                        ),
+                        url_display,
+                        "".to_string(),
+                        sub.last_updated
+                            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                            .map(|dt| dt.format("%m-%d %H:%M").to_string())
+                            .unwrap_or_else(|| "never".to_string()),
+                    ])
+                    .style(style)
+                }
+                TreeItem::Server { server_id, .. } => {
+                    let server = app.servers.iter().find(|s| &s.id == server_id);
+                    if let Some(s) = server {
+                        let is_connected = app.connected_server_id.as_deref() == Some(server_id);
+
+                        let style = if is_selected && is_connected {
+                            Style::default().fg(Color::Green).bold()
+                        } else if is_selected {
+                            Style::default().fg(Color::Cyan).bold()
+                        } else if is_connected {
+                            Style::default().fg(Color::Green)
+                        } else {
+                            Style::default().fg(Color::DarkGray)
+                        };
+
+                        let selector = if is_connected {
+                            "*"
+                        } else if is_selected {
+                            ">"
+                        } else {
+                            " "
+                        };
+
+                        let latency_str = app
+                            .latency_results
+                            .get(server_id)
+                            .cloned()
+                            .or_else(|| s.latency.map(|l| format!("{}ms", l)))
+                            .unwrap_or_else(|| "-".to_string());
+
+                        Row::new(vec![
+                            selector.to_string(),
+                            " ".to_string(),
+                            format!("  └─ {}", s.label()),
+                            format!("{}:{}", s.address, s.port),
+                            s.config_type.to_string(),
+                            latency_str,
+                        ])
+                        .style(style)
+                    } else {
+                        Row::new(vec!["", "", "server not found", "", "", ""])
+                    }
+                }
+            }
         })
         .collect();
 
     let widths = [
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(3),
-        Constraint::Percentage(20),
-        Constraint::Percentage(40),
-        Constraint::Length(7),
-        Constraint::Length(16),
+        Constraint::Percentage(35),
+        Constraint::Percentage(30),
+        Constraint::Length(8),
+        Constraint::Length(12),
     ];
 
     let table = Table::new(rows, widths).header(header).block(
