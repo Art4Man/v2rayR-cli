@@ -1366,24 +1366,41 @@ impl App {
             None => return,
         };
 
-        let mut got_any = false;
+        let mut last_id = None;
+        let mut last_result = None;
+        let mut count = 0u32;
         while let Ok((id, result)) = rx.try_recv() {
+            last_id = Some(id.clone());
+            last_result = Some(result.clone());
             self.latency_results.insert(id, result);
-            got_any = true;
+            count += 1;
         }
 
         // Check if there are still pending results
         let still_testing = self.latency_results.values().any(|v| v == "testing...");
         if still_testing {
             self.latency_rx = Some(rx);
+        } else if count > 0 {
+            let testing_id = self.latency_testing.take();
+            // Single server test: show the actual latency
+            if testing_id.as_deref() != Some("__all__") {
+                if let (Some(id), Some(result)) = (last_id, last_result) {
+                    let name = self
+                        .servers
+                        .iter()
+                        .find(|s| s.id == id)
+                        .map(|s| s.label())
+                        .unwrap_or_else(|| "server".to_string());
+                    self.set_info_transient(
+                        &format!("{}: {}", name, result),
+                        std::time::Duration::from_secs(3),
+                    );
+                }
+            } else {
+                self.status_message = None;
+            }
         } else {
             self.latency_testing = None;
-            if got_any {
-                self.set_info_transient(
-                    "Latency test complete",
-                    std::time::Duration::from_secs(3),
-                );
-            }
         }
     }
 
