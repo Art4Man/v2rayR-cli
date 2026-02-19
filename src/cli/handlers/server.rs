@@ -7,12 +7,50 @@ use anyhow::{bail, Result};
 
 pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
-        ServerCommands::List => {
+        ServerCommands::List { sub } => {
             let servers = storage::load_servers()?;
-            if servers.is_empty() {
-                println!("No servers found. Add one with: v2rayr server add");
+
+            let filtered = if let Some(ref filter) = sub {
+                let filter_lower = filter.to_lowercase();
+                let filter_str = filter.as_str();
+
+                // Try to find subscription by ID or name (case-insensitive)
+                let sub_found = storage::load_subscriptions()?.into_iter().find(|s| {
+                    s.id == filter_str
+                        || s.id.starts_with(filter_str)
+                        || s.remarks.to_lowercase() == filter_lower
+                        || s.remarks.to_lowercase().contains(&filter_lower)
+                });
+
+                if let Some(subscription) = sub_found {
+                    // Filter servers by subscription_id
+                    servers
+                        .into_iter()
+                        .filter(|s| s.subscription_id.as_deref() == Some(&subscription.id))
+                        .collect::<Vec<_>>()
+                } else {
+                    // No subscription found, try server ID match
+                    servers
+                        .into_iter()
+                        .filter(|s| {
+                            s.id == filter_str
+                                || s.id.starts_with(filter_str)
+                                || s.remarks.to_lowercase().contains(&filter_lower)
+                        })
+                        .collect::<Vec<_>>()
+                }
             } else {
-                output::print_servers(&servers, format);
+                servers
+            };
+
+            if filtered.is_empty() {
+                if let Some(filter) = sub {
+                    println!("No servers found for: {}", filter);
+                } else {
+                    println!("No servers found. Add one with: v2rayr server add");
+                }
+            } else {
+                output::print_servers(&filtered, format);
             }
         }
 

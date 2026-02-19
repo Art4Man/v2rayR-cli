@@ -123,7 +123,11 @@ pub enum Commands {
 #[derive(Subcommand)]
 pub enum ServerCommands {
     /// List all servers
-    List,
+    List {
+        /// Filter by subscription ID/name or server ID
+        #[arg(long)]
+        sub: Option<String>,
+    },
 
     /// Add a new server
     Add {
