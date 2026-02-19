@@ -6,7 +6,7 @@ use crossterm::{
 };
 use ratatui::{
     prelude::*,
-    widgets::{Block, Borders, Clear, Paragraph, Row, Table, Tabs, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Row, Table, TableState, Tabs, Wrap},
 };
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -525,6 +525,9 @@ struct App {
     pending_action: Option<PendingAction>,
     // Periodic liveness check for connected process
     last_liveness_check: std::time::Instant,
+    // Table scroll state
+    servers_table_state: TableState,
+    subs_table_state: TableState,
 }
 
 impl App {
@@ -572,6 +575,8 @@ impl App {
             traffic_rx: None,
             pending_action: None,
             last_liveness_check: std::time::Instant::now(),
+            servers_table_state: TableState::default().with_selected(0),
+            subs_table_state: TableState::default().with_selected(0),
         })
     }
 
@@ -602,6 +607,7 @@ impl App {
             Tab::Servers => {
                 if !self.servers.is_empty() {
                     self.selected = (self.selected + 1) % self.servers.len();
+                    self.servers_table_state.select(Some(self.selected));
                     self.confirm_delete = false;
                 }
             }
@@ -609,6 +615,7 @@ impl App {
                 let tree = self.build_sub_tree();
                 if !tree.is_empty() {
                     self.sub_selected = (self.sub_selected + 1) % tree.len();
+                    self.subs_table_state.select(Some(self.sub_selected));
                     self.confirm_delete = false;
                 }
             }
@@ -624,6 +631,7 @@ impl App {
                         .selected
                         .checked_sub(1)
                         .unwrap_or(self.servers.len() - 1);
+                    self.servers_table_state.select(Some(self.selected));
                     self.confirm_delete = false;
                 }
             }
@@ -631,6 +639,7 @@ impl App {
                 let tree = self.build_sub_tree();
                 if !tree.is_empty() {
                     self.sub_selected = self.sub_selected.checked_sub(1).unwrap_or(tree.len() - 1);
+                    self.subs_table_state.select(Some(self.sub_selected));
                     self.confirm_delete = false;
                 }
             }
@@ -1743,7 +1752,7 @@ pub fn run() -> Result<()> {
     let mut app = App::new()?;
 
     loop {
-        terminal.draw(|f| ui(f, &app))?;
+        terminal.draw(|f| ui(f, &mut app))?;
 
         // Execute deferred blocking actions after draw so status message renders first
         app.execute_pending_action();
@@ -1883,14 +1892,19 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('g') | KeyCode::Home => {
             app.selected = 0;
             app.sub_selected = 0;
+            app.servers_table_state.select(Some(0));
+            app.subs_table_state.select(Some(0));
             app.confirm_delete = false;
         }
         KeyCode::Char('G') | KeyCode::End => {
             if !app.servers.is_empty() && app.active_tab == Tab::Servers {
                 app.selected = app.servers.len() - 1;
+                app.servers_table_state.select(Some(app.selected));
             }
             if !app.subscriptions.is_empty() && app.active_tab == Tab::Subscriptions {
-                app.sub_selected = app.subscriptions.len() - 1;
+                let tree = app.build_sub_tree();
+                app.sub_selected = tree.len().saturating_sub(1);
+                app.subs_table_state.select(Some(app.sub_selected));
             }
             app.confirm_delete = false;
         }
@@ -2069,7 +2083,7 @@ fn handle_settings_input(app: &mut App, key: KeyCode) {
 
 // --- UI Rendering ---
 
-fn ui(f: &mut Frame, app: &App) {
+fn ui(f: &mut Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -2415,7 +2429,7 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(info_panel, h_chunks[1]);
 }
 
-fn render_servers(f: &mut Frame, app: &App, area: Rect) {
+fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
     if app.servers.is_empty() {
         let msg = Paragraph::new("\n  No servers found.\n\n  Press 'a' to add a server, or use CLI:\n    v2rayr import \"vless://...\"\n    v2rayr sub add <url> --remarks \"My Sub\"")
             .block(Block::default().borders(Borders::ALL).title(" Servers (0) "))
@@ -2488,16 +2502,20 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(10),
     ];
 
-    let table = Table::new(rows, widths).header(header).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(format!(" Servers ({}) ", app.servers.len())),
-    );
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" Servers ({}) ", app.servers.len())),
+        )
+        .row_highlight_style(Style::default());
 
-    f.render_widget(table, area);
+    app.servers_table_state.select(Some(app.selected));
+    f.render_stateful_widget(table, area, &mut app.servers_table_state);
 }
 
-fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
+fn render_subscriptions(f: &mut Frame, app: &mut App, area: Rect) {
     if app.subscriptions.is_empty() {
         let msg = Paragraph::new("\n  No subscriptions.\n\n  Press 'a' to add a subscription, or use CLI:\n    v2rayr sub add <url> --remarks \"My Sub\"")
             .block(Block::default().borders(Borders::ALL).title(" Subscriptions (0) "))
@@ -2635,13 +2653,17 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(12),
     ];
 
-    let table = Table::new(rows, widths).header(header).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(format!(" Subscriptions ({}) ", app.subscriptions.len())),
-    );
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" Subscriptions ({}) ", app.subscriptions.len())),
+        )
+        .row_highlight_style(Style::default());
 
-    f.render_widget(table, area);
+    app.subs_table_state.select(Some(app.sub_selected));
+    f.render_stateful_widget(table, area, &mut app.subs_table_state);
 }
 
 fn render_settings(f: &mut Frame, app: &App, area: Rect) {
