@@ -2432,7 +2432,7 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
         Mode::Settings => " e:edit  r:reset",
         Mode::Normal => match app.active_tab {
             Tab::Servers => " c:connect  d:disconnect  t:TUN  ^V:paste  ^R:ping  ^T:ping all",
-            Tab::Subscriptions => " c:connect  d:disconnect  ^R:ping  ^T:ping sub  u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
+            Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
             Tab::Settings => " e:edit settings",
             Tab::Update => " u:check updates  i:install",
             Tab::Logs => " r:refresh",
