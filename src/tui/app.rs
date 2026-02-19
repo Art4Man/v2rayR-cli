@@ -2238,7 +2238,13 @@ fn render_servers(f: &mut Frame, app: &App, area: Rect) {
             let is_selected = i == app.selected;
             let is_connected = app.connected_server_id.as_deref() == Some(&s.id);
 
-            let indicator = if is_connected { ">" } else { " " };
+            let indicator = if is_connected {
+                "*"
+            } else if is_selected {
+                ">"
+            } else {
+                " "
+            };
 
             let style = if is_selected && is_connected {
                 Style::default().fg(Color::Green).bold()
@@ -2311,8 +2317,17 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
         .map(|(i, s)| {
             let is_selected = i == app.sub_selected;
 
+            let sub_has_connected = app
+                .connected_server_id
+                .as_ref()
+                .and_then(|id| app.servers.iter().find(|srv| &srv.id == id))
+                .map(|srv| srv.subscription_id.as_deref() == Some(&s.id))
+                .unwrap_or(false);
+
             let style = if is_selected {
                 Style::default().fg(Color::Cyan).bold()
+            } else if sub_has_connected {
+                Style::default().fg(Color::Green)
             } else {
                 Style::default()
             };
@@ -2323,9 +2338,17 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
                 s.url.clone()
             };
 
+            let selector = if sub_has_connected {
+                "*"
+            } else if is_selected {
+                ">"
+            } else {
+                " "
+            };
+
             Row::new(vec![
-                if is_selected { ">" } else { " " }.to_string(),
-                if s.enabled { "*" } else { " " }.to_string(),
+                selector.to_string(),
+                if s.enabled { "+" } else { "-" }.to_string(),
                 format!("{}", i + 1),
                 s.remarks.clone(),
                 url_display,
