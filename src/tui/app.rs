@@ -1889,6 +1889,7 @@ fn ui(f: &mut Frame, app: &App) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3), // Tab bar
+            Constraint::Length(3), // Context hints
             Constraint::Min(0),    // Content
             Constraint::Length(5), // Connection status (3 content rows)
             Constraint::Length(3), // Help bar
@@ -1910,38 +1911,33 @@ fn ui(f: &mut Frame, app: &App) {
         .highlight_style(Style::default().fg(Color::Cyan).bold());
     f.render_widget(tabs, chunks[0]);
 
+    // Context hints bar
+    render_context_hints(f, app, chunks[1]);
+
     // Content
     match app.active_tab {
-        Tab::Servers => render_servers(f, app, chunks[1]),
-        Tab::Subscriptions => render_subscriptions(f, app, chunks[1]),
-        Tab::Settings => render_settings(f, app, chunks[1]),
-        Tab::Update => render_update(f, app, chunks[1]),
-        Tab::Logs => render_logs(f, chunks[1]),
+        Tab::Servers => render_servers(f, app, chunks[2]),
+        Tab::Subscriptions => render_subscriptions(f, app, chunks[2]),
+        Tab::Settings => render_settings(f, app, chunks[2]),
+        Tab::Update => render_update(f, app, chunks[2]),
+        Tab::Logs => render_logs(f, chunks[2]),
     }
 
     // Connection status bar
-    render_status_bar(f, app, chunks[2]);
+    render_status_bar(f, app, chunks[3]);
 
-    // Help bar
+    // Help bar (simplified - common hints only)
     let help = match app.mode {
         Mode::ServerForm | Mode::SubForm => {
             " Esc:cancel  Ctrl+S:save  Enter:next/save  Tab/↓:next  Shift+Tab/↑:prev  ←/→:cycle"
         }
-        Mode::Settings => {
-            " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults"
-        }
-        Mode::Normal => match app.active_tab {
-            Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  t:TUN  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all",
-            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  Space:toggle  u:update  U:update all  ^U:update(proxy)  ^V:paste  r:refresh",
-            Tab::Settings => " q:quit  Tab:switch  e:edit settings",
-            Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
-            Tab::Logs => " q:quit  Tab:switch  r:refresh",
-        },
+        Mode::Settings => " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults",
+        Mode::Normal => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh",
     };
     let help_bar = Paragraph::new(help)
         .style(Style::default().fg(Color::DarkGray))
         .block(Block::default().borders(Borders::ALL));
-    f.render_widget(help_bar, chunks[3]);
+    f.render_widget(help_bar, chunks[4]);
 
     // Render form overlay
     match app.mode {
@@ -2119,6 +2115,25 @@ fn parse_traffic_stats(text: &str) -> (u64, u64) {
     }
 
     (up, down)
+}
+
+fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
+    let hints = match app.mode {
+        Mode::ServerForm | Mode::SubForm => "",
+        Mode::Settings => " e:edit  r:reset",
+        Mode::Normal => match app.active_tab {
+            Tab::Servers => " c:connect  d:disconnect  t:TUN  ^V:paste  ^R:ping  ^T:ping all",
+            Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
+            Tab::Settings => " e:edit settings",
+            Tab::Update => " u:check updates  i:install",
+            Tab::Logs => " r:refresh",
+        },
+    };
+
+    let para = Paragraph::new(hints)
+        .style(Style::default().fg(Color::Yellow))
+        .block(Block::default().borders(Borders::ALL).title(" Context "));
+    f.render_widget(para, area);
 }
 
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
