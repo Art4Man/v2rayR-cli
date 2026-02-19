@@ -1785,7 +1785,7 @@ fn ui(f: &mut Frame, app: &App) {
         .constraints([
             Constraint::Length(3), // Tab bar
             Constraint::Min(0),    // Content
-            Constraint::Length(3), // Connection status
+            Constraint::Length(4), // Connection status (2 content rows)
             Constraint::Length(3), // Help bar
         ])
         .split(f.area());
@@ -1975,6 +1975,13 @@ fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let config = storage::load_config().unwrap_or_default();
 
+    // Split horizontally: left = connection status, right = server info panel
+    let h_chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(65), Constraint::Percentage(35)])
+        .split(area);
+
+    // --- Left panel: connection status / info / error ---
     let tun_indicator = if config.general.tun_mode {
         " | TUN"
     } else {
@@ -2010,7 +2017,43 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let status_bar = Paragraph::new(final_text)
         .style(final_style)
         .block(Block::default().borders(Borders::ALL).title(" Status "));
-    f.render_widget(status_bar, area);
+    f.render_widget(status_bar, h_chunks[0]);
+
+    // --- Right panel: connected server info ---
+    let right_lines: Vec<Line> = if let Some(ref server_id) = app.connected_server_id {
+        if let Some(server) = app.servers.iter().find(|s| &s.id == server_id) {
+            let type_str = format!("{:?}", server.config_type).to_uppercase();
+            let line1 = format!(
+                " [{}] {}({}:{})",
+                type_str, server.remarks, server.address, server.port
+            );
+            let delay = app
+                .latency_results
+                .get(server_id)
+                .cloned()
+                .or_else(|| server.latency.map(|l| format!("{}ms", l)))
+                .unwrap_or_else(|| "untested".to_string());
+            let line2 = format!(" Delay: {}", delay);
+            vec![
+                Line::from(Span::styled(line1, Style::default().fg(Color::Cyan))),
+                Line::from(Span::styled(line2, Style::default().fg(Color::Green))),
+            ]
+        } else {
+            vec![Line::from(Span::styled(
+                " Not connected",
+                Style::default().fg(Color::DarkGray),
+            ))]
+        }
+    } else {
+        vec![Line::from(Span::styled(
+            " Not connected",
+            Style::default().fg(Color::DarkGray),
+        ))]
+    };
+
+    let info_panel = Paragraph::new(right_lines)
+        .block(Block::default().borders(Borders::ALL).title(" Server "));
+    f.render_widget(info_panel, h_chunks[1]);
 }
 
 fn render_servers(f: &mut Frame, app: &App, area: Rect) {
