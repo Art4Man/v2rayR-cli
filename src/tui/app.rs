@@ -53,6 +53,12 @@ enum TreeItem {
     },
 }
 
+#[derive(Debug, Clone)]
+enum PendingAction {
+    Connect(ProfileItem, crate::models::app_config::AppConfig),
+    Disconnect,
+}
+
 // --- Server Form ---
 
 const SERVER_FIELD_NAMES: &[&str] = &[
@@ -515,6 +521,8 @@ struct App {
     traffic_up: u64,
     traffic_down: u64,
     traffic_rx: Option<mpsc::Receiver<TrafficMsg>>,
+    // Deferred connect/disconnect action
+    pending_action: Option<PendingAction>,
 }
 
 impl App {
@@ -560,6 +568,7 @@ impl App {
             traffic_up: 0,
             traffic_down: 0,
             traffic_rx: None,
+            pending_action: None,
         })
     }
 
@@ -658,6 +667,11 @@ impl App {
             }
         };
 
+        self.pending_action = Some(PendingAction::Connect(profile, config));
+        self.set_info("Connecting...");
+    }
+
+    fn do_connect(&mut self, profile: ProfileItem, config: crate::models::app_config::AppConfig) {
         if self.connected_pid.is_some() {
             let _ = process::stop_background();
             self.traffic_rx = None; // drop old poller
@@ -730,6 +744,11 @@ impl App {
             return;
         }
 
+        self.pending_action = Some(PendingAction::Disconnect);
+        self.set_info("Disconnecting...");
+    }
+
+    fn do_disconnect(&mut self) {
         // Disable TUN if it was on
         let config = storage::load_config().unwrap_or_default();
         if config.general.tun_mode {
@@ -976,47 +995,8 @@ impl App {
                     }
                 };
 
-                if self.connected_pid.is_some() {
-                    let _ = process::stop_background();
-                    self.traffic_rx = None;
-                }
-
-                let mut tui_config = config.clone();
-                tui_config.core.enable_stats_api = true;
-                let stats_api_port = tui_config.core.stats_api_port;
-
-                let config_path = match config_gen::generate_and_write(&profile, &tui_config) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        self.set_error(&format!("Config gen failed: {}", e));
-                        return;
-                    }
-                };
-
-                let xray_bin = match process::find_xray_binary(config.core.xray_path.as_deref()) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        self.set_error(&format!("{}", e));
-                        return;
-                    }
-                };
-
-                match process::start_background(&config_path, &xray_bin) {
-                    Ok(pid) => {
-                        self.connected_server_id = Some(profile.id.clone());
-                        self.connected_pid = Some(pid);
-                        self.start_traffic_poller(stats_api_port);
-
-                        let mut config = config;
-                        config.general.active_server_id = Some(profile.id.clone());
-                        let _ = storage::save_config(&config);
-
-                        self.set_info(&format!("Connected to '{}'", profile.label()));
-                    }
-                    Err(e) => {
-                        self.set_error(&format!("Failed to start: {}", e));
-                    }
-                }
+                self.pending_action = Some(PendingAction::Connect(profile, config));
+                self.set_info("Connecting...");
             }
         }
     }
@@ -1634,6 +1614,17 @@ impl App {
         }
     }
 
+    fn execute_pending_action(&mut self) {
+        let action = match self.pending_action.take() {
+            Some(a) => a,
+            None => return,
+        };
+        match action {
+            PendingAction::Connect(profile, config) => self.do_connect(profile, config),
+            PendingAction::Disconnect => self.do_disconnect(),
+        }
+    }
+
     fn paste_servers_from_clipboard(&mut self) {
         use arboard::Clipboard;
 
@@ -1731,6 +1722,9 @@ pub fn run() -> Result<()> {
 
     loop {
         terminal.draw(|f| ui(f, &app))?;
+
+        // Execute deferred blocking actions after draw so status message renders first
+        app.execute_pending_action();
 
         // Poll async messages
         app.poll_latency_messages();
