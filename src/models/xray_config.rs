@@ -122,6 +122,21 @@ pub struct StreamSettingsObject {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "httpSettings")]
     pub h2_settings: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sockopt: Option<SockoptObject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SockoptObject {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fragment: Option<FragmentObject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FragmentObject {
+    pub packets: String,
+    pub length: String,
+    pub interval: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
