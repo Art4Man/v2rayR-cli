@@ -455,6 +455,10 @@ enum UpdateMsg {
     InstallComplete(Result<String, String>),
 }
 
+enum TrafficMsg {
+    Stats(u64, u64), // (uplink_bytes, downlink_bytes)
+}
+
 enum SubUpdateMsg {
     /// Progress: (subscription_remarks, result)
     Progress(String, Result<usize, String>),
@@ -492,6 +496,10 @@ struct App {
     // Subscription update state
     sub_updating: bool,
     sub_update_rx: Option<mpsc::Receiver<SubUpdateMsg>>,
+    // Traffic stats state
+    traffic_up: u64,
+    traffic_down: u64,
+    traffic_rx: Option<mpsc::Receiver<TrafficMsg>>,
 }
 
 impl App {
@@ -533,6 +541,9 @@ impl App {
             update_rx: None,
             sub_updating: false,
             sub_update_rx: None,
+            traffic_up: 0,
+            traffic_down: 0,
+            traffic_rx: None,
         })
     }
 
@@ -633,9 +644,15 @@ impl App {
 
         if self.connected_pid.is_some() {
             let _ = process::stop_background();
+            self.traffic_rx = None; // drop old poller
         }
 
-        let config_path = match config_gen::generate_and_write(&profile, &config) {
+        // Enable stats API for TUI without persisting to config.json
+        let mut tui_config = config.clone();
+        tui_config.core.enable_stats_api = true;
+        let stats_api_port = tui_config.core.stats_api_port;
+
+        let config_path = match config_gen::generate_and_write(&profile, &tui_config) {
             Ok(p) => p,
             Err(e) => {
                 self.set_error(&format!("Config gen failed: {}", e));
@@ -655,6 +672,7 @@ impl App {
             Ok(pid) => {
                 self.connected_server_id = Some(profile.id.clone());
                 self.connected_pid = Some(pid);
+                self.start_traffic_poller(stats_api_port);
 
                 // Enable TUN if configured
                 if config.general.tun_mode {
@@ -716,6 +734,9 @@ impl App {
             Ok(()) => {
                 self.connected_server_id = None;
                 self.connected_pid = None;
+                self.traffic_rx = None; // drop receiver → thread exits
+                self.traffic_up = 0;
+                self.traffic_down = 0;
                 self.set_info("Disconnected");
             }
             Err(e) => {
@@ -1383,6 +1404,62 @@ impl App {
         }
     }
 
+    fn start_traffic_poller(&mut self, stats_api_port: u16) {
+        let xray_bin = match process::find_xray_binary(
+            storage::load_config()
+                .ok()
+                .as_ref()
+                .and_then(|c| c.core.xray_path.as_deref()),
+        ) {
+            Ok(p) => p,
+            Err(_) => return, // no binary found, traffic display stays at "--"
+        };
+        self.traffic_up = 0;
+        self.traffic_down = 0;
+        let (tx, rx) = mpsc::channel::<TrafficMsg>();
+        self.traffic_rx = Some(rx);
+
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let Ok(out) = std::process::Command::new(&xray_bin)
+                .args([
+                    "api",
+                    "statsquery",
+                    &format!("--server=127.0.0.1:{}", stats_api_port),
+                ])
+                .output()
+            else {
+                break;
+            };
+            let text = String::from_utf8_lossy(&out.stdout);
+            let (up, down) = parse_traffic_stats(&text);
+            if tx.send(TrafficMsg::Stats(up, down)).is_err() {
+                break; // receiver dropped (disconnected)
+            }
+        });
+    }
+
+    fn poll_traffic_messages(&mut self) {
+        let rx = match self.traffic_rx.take() {
+            Some(rx) => rx,
+            None => return,
+        };
+
+        let mut latest: Option<(u64, u64)> = None;
+        while let Ok(TrafficMsg::Stats(up, down)) = rx.try_recv() {
+            latest = Some((up, down));
+        }
+        if let Some((up, down)) = latest {
+            self.traffic_up = up;
+            self.traffic_down = down;
+        }
+
+        // Keep receiver alive only while connected
+        if self.connected_pid.is_some() {
+            self.traffic_rx = Some(rx);
+        }
+    }
+
     fn paste_servers_from_clipboard(&mut self) {
         use arboard::Clipboard;
 
@@ -1485,6 +1562,7 @@ pub fn run() -> Result<()> {
         app.poll_latency_messages();
         app.poll_update_messages();
         app.poll_sub_update_messages();
+        app.poll_traffic_messages();
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
@@ -1785,7 +1863,7 @@ fn ui(f: &mut Frame, app: &App) {
         .constraints([
             Constraint::Length(3), // Tab bar
             Constraint::Min(0),    // Content
-            Constraint::Length(4), // Connection status (2 content rows)
+            Constraint::Length(5), // Connection status (3 content rows)
             Constraint::Length(3), // Help bar
         ])
         .split(f.area());
@@ -1972,6 +2050,50 @@ fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
     );
 }
 
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_073_741_824 {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1_024 {
+        format!("{:.1} KB", bytes as f64 / 1_024.0)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+fn parse_traffic_stats(text: &str) -> (u64, u64) {
+    let mut up: u64 = 0;
+    let mut down: u64 = 0;
+    let mut capture: Option<bool> = None; // Some(true)=uplink, Some(false)=downlink
+
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("name:") {
+            if t.contains("outbound>>>proxy>>>traffic>>>uplink") {
+                capture = Some(true);
+            } else if t.contains("outbound>>>proxy>>>traffic>>>downlink") {
+                capture = Some(false);
+            } else {
+                capture = None;
+            }
+        } else if t.starts_with("value:") {
+            if let Some(is_up) = capture.take() {
+                let num = t.trim_start_matches("value:").trim().trim_matches('"');
+                if let Ok(v) = num.parse::<u64>() {
+                    if is_up {
+                        up = v;
+                    } else {
+                        down = v;
+                    }
+                }
+            }
+        }
+    }
+
+    (up, down)
+}
+
 fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let config = storage::load_config().unwrap_or_default();
 
@@ -2034,9 +2156,19 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
                 .or_else(|| server.latency.map(|l| format!("{}ms", l)))
                 .unwrap_or_else(|| "untested".to_string());
             let line2 = format!(" Delay: {}", delay);
+            let traffic = if app.traffic_up > 0 || app.traffic_down > 0 {
+                format!(
+                    " ↑ {}  ↓ {}",
+                    format_bytes(app.traffic_up),
+                    format_bytes(app.traffic_down)
+                )
+            } else {
+                " ↑ --  ↓ --".to_string()
+            };
             vec![
                 Line::from(Span::styled(line1, Style::default().fg(Color::Cyan))),
                 Line::from(Span::styled(line2, Style::default().fg(Color::Green))),
+                Line::from(Span::styled(traffic, Style::default().fg(Color::Magenta))),
             ]
         } else {
             vec![Line::from(Span::styled(
