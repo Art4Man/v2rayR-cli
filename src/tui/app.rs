@@ -2418,7 +2418,7 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let para = Paragraph::new(hints)
-        .style(Style::default().fg(Color::Yellow))
+        .style(Style::default().fg(Color::DarkGray))
         .block(Block::default().borders(Borders::ALL).title(" Context "));
     f.render_widget(para, area);
 }
