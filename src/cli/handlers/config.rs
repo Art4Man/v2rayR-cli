@@ -35,8 +35,20 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                 "core.enable_stats_api" => {
                     config.core.enable_stats_api = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
-                "dns.servers" => {
-                    config.dns.servers = value.split(',').map(|s| s.trim().to_string()).collect();
+                "dns.remote_dns" => {
+                    config.dns.remote_dns = value;
+                }
+                "dns.direct_dns" => {
+                    config.dns.direct_dns = value;
+                }
+                "dns.bootstrap_dns" => {
+                    config.dns.bootstrap_dns = if value.is_empty() { None } else { Some(value) };
+                }
+                "dns.fake_ip" => {
+                    config.dns.fake_ip = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                }
+                "dns.query_strategy" => {
+                    config.dns.query_strategy = value;
                 }
                 "routing.domain_strategy" => {
                     config.routing.domain_strategy = value;
