@@ -2210,8 +2210,8 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         ))]
     };
 
-    let info_panel = Paragraph::new(right_lines)
-        .block(Block::default().borders(Borders::ALL).title(" Server "));
+    let info_panel =
+        Paragraph::new(right_lines).block(Block::default().borders(Borders::ALL).title(" Server "));
     f.render_widget(info_panel, h_chunks[1]);
 }
 
@@ -2300,7 +2300,7 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    let header = Row::new(vec!["", "#", "Remarks", "Servers", "Last Updated"])
+    let header = Row::new(vec!["", "E", "#", "Remarks", "URL", "Servers", "Updated"])
         .style(Style::default().bold())
         .bottom_margin(1);
 
@@ -2317,10 +2317,18 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
                 Style::default()
             };
 
+            let url_display = if s.url.len() > 35 {
+                format!("{}...", &s.url[..32])
+            } else {
+                s.url.clone()
+            };
+
             Row::new(vec![
                 if is_selected { ">" } else { " " }.to_string(),
+                if s.enabled { "*" } else { " " }.to_string(),
                 format!("{}", i + 1),
                 s.remarks.clone(),
+                url_display,
                 s.profile_count.to_string(),
                 s.last_updated
                     .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
@@ -2333,10 +2341,12 @@ fn render_subscriptions(f: &mut Frame, app: &App, area: Rect) {
 
     let widths = [
         Constraint::Length(1),
-        Constraint::Length(4),
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Percentage(20),
         Constraint::Percentage(40),
-        Constraint::Length(10),
-        Constraint::Length(18),
+        Constraint::Length(7),
+        Constraint::Length(16),
     ];
 
     let table = Table::new(rows, widths).header(header).block(
