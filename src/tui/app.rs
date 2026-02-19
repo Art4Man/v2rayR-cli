@@ -1274,6 +1274,90 @@ impl App {
         });
     }
 
+    fn test_tree_server_latency(&mut self) {
+        if self.latency_testing.is_some() {
+            return;
+        }
+        let server_id = match self.get_selected_tree_item() {
+            Some(TreeItem::Server { server_id, .. }) => server_id,
+            _ => return,
+        };
+        let server = match self.servers.iter().find(|s| s.id == server_id) {
+            Some(s) => s,
+            None => return,
+        };
+        let id = server.id.clone();
+        let address = server.address.clone();
+        let port = server.port;
+
+        self.latency_testing = Some(id.clone());
+        self.latency_results
+            .insert(id.clone(), "testing...".to_string());
+        self.set_info(&format!("Testing latency for {}...", server.label()));
+
+        let (tx, rx) = mpsc::channel();
+        self.latency_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            use crate::services::speed_test;
+            let result = match speed_test::tcp_ping_avg(&address, port, 3, 3000) {
+                Some(ms) => format!("{}ms", ms),
+                None => "timeout".to_string(),
+            };
+            let _ = tx.send((id, result));
+        });
+    }
+
+    fn test_sub_servers_latency(&mut self) {
+        if self.latency_testing.is_some() {
+            return;
+        }
+        // Get the subscription ID from the selected tree item
+        let sub_id = match self.get_selected_tree_item() {
+            Some(TreeItem::Sub { id, .. }) => id,
+            Some(TreeItem::Server { sub_index, .. }) => {
+                self.subscriptions.get(sub_index).map(|s| s.id.clone()).unwrap_or_default()
+            }
+            None => return,
+        };
+
+        let servers: Vec<(String, String, u16)> = self
+            .servers
+            .iter()
+            .filter(|s| s.subscription_id.as_deref() == Some(&sub_id))
+            .map(|s| (s.id.clone(), s.address.clone(), s.port))
+            .collect();
+
+        if servers.is_empty() {
+            return;
+        }
+
+        for (id, _, _) in &servers {
+            self.latency_results
+                .insert(id.clone(), "testing...".to_string());
+        }
+
+        self.latency_testing = Some("__all__".to_string());
+        self.set_info(&format!(
+            "Testing latency for {} server(s)...",
+            servers.len()
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        self.latency_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            use crate::services::speed_test;
+            for (id, address, port) in servers {
+                let result = match speed_test::tcp_ping_avg(&address, port, 3, 3000) {
+                    Some(ms) => format!("{}ms", ms),
+                    None => "timeout".to_string(),
+                };
+                let _ = tx.send((id, result));
+            }
+        });
+    }
+
     fn poll_latency_messages(&mut self) {
         let rx = match self.latency_rx.take() {
             Some(rx) => rx,
@@ -1813,16 +1897,20 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
 
     // Handle Ctrl+R for latency test (selected server)
     if key == KeyCode::Char('r') && modifiers.contains(KeyModifiers::CONTROL) {
-        if app.active_tab == Tab::Servers {
-            app.test_selected_latency();
+        match app.active_tab {
+            Tab::Servers => app.test_selected_latency(),
+            Tab::Subscriptions => app.test_tree_server_latency(),
+            _ => {}
         }
         return;
     }
 
     // Handle Ctrl+T for test all servers latency
     if key == KeyCode::Char('t') && modifiers.contains(KeyModifiers::CONTROL) {
-        if app.active_tab == Tab::Servers {
-            app.test_all_latency();
+        match app.active_tab {
+            Tab::Servers => app.test_all_latency(),
+            Tab::Subscriptions => app.test_sub_servers_latency(),
+            _ => {}
         }
         return;
     }
@@ -1849,7 +1937,7 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
             }
         }
         KeyCode::Char('d') => {
-            if app.active_tab == Tab::Servers {
+            if app.active_tab == Tab::Servers || app.active_tab == Tab::Subscriptions {
                 app.disconnect();
             }
         }
@@ -2322,7 +2410,7 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
         Mode::Settings => " e:edit  r:reset",
         Mode::Normal => match app.active_tab {
             Tab::Servers => " c:connect  d:disconnect  t:TUN  ^V:paste  ^R:ping  ^T:ping all",
-            Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
+            Tab::Subscriptions => " c:connect  d:disconnect  ^R:ping  ^T:ping sub  u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
             Tab::Settings => " e:edit settings",
             Tab::Update => " u:check updates  i:install",
             Tab::Logs => " r:refresh",
