@@ -43,7 +43,14 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             }
         }
 
-        SubCommands::Update { sub: query, all } => {
+        SubCommands::Update { sub: query, all, proxy } => {
+            let proxy_port = if proxy {
+                let config = storage::load_config().unwrap_or_default();
+                Some(config.inbound.socks_port)
+            } else {
+                None
+            };
+
             if all || query.is_none() {
                 let mut subs = storage::load_subscriptions()?;
                 if subs.is_empty() {
@@ -52,7 +59,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                 }
                 for sub in &mut subs {
                     print!("Updating '{}'... ", sub.remarks);
-                    match subscription::update_subscription(sub, None).await {
+                    match subscription::update_subscription(sub, proxy_port).await {
                         Ok(count) => println!("{} servers", count),
                         Err(e) => println!("failed: {}", e),
                     }
@@ -67,7 +74,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("Subscription not found: {}", query))?;
 
                 print!("Updating '{}'... ", sub.remarks);
-                match subscription::update_subscription(sub, None).await {
+                match subscription::update_subscription(sub, proxy_port).await {
                     Ok(count) => println!("{} servers", count),
                     Err(e) => println!("failed: {}", e),
                 }
