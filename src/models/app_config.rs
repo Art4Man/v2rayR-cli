@@ -77,14 +77,26 @@ impl Default for CoreConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsConfig {
-    #[serde(default = "default_dns_servers")]
-    pub servers: Vec<String>,
+    #[serde(default = "default_remote_dns")]
+    pub remote_dns: String,
+    #[serde(default = "default_direct_dns")]
+    pub direct_dns: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bootstrap_dns: Option<String>,
+    #[serde(default)]
+    pub fake_ip: bool,
+    #[serde(default = "default_query_strategy")]
+    pub query_strategy: String,
 }
 
 impl Default for DnsConfig {
     fn default() -> Self {
         Self {
-            servers: default_dns_servers(),
+            remote_dns: "https://cloudflare-dns.com/dns-query".to_string(),
+            direct_dns: "223.5.5.5".to_string(),
+            bootstrap_dns: None,
+            fake_ip: false,
+            query_strategy: "UseIP".to_string(),
         }
     }
 }
@@ -186,8 +198,14 @@ fn default_log_level() -> String {
 fn default_stats_port() -> u16 {
     10085
 }
-fn default_dns_servers() -> Vec<String> {
-    vec!["1.1.1.1".to_string(), "8.8.8.8".to_string()]
+fn default_remote_dns() -> String {
+    "https://cloudflare-dns.com/dns-query".to_string()
+}
+fn default_direct_dns() -> String {
+    "223.5.5.5".to_string()
+}
+fn default_query_strategy() -> String {
+    "UseIP".to_string()
 }
 fn default_domain_strategy() -> String {
     "AsIs".to_string()

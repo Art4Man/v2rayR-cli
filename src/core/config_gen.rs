@@ -53,13 +53,49 @@ fn build_log(config: &AppConfig) -> LogConfig {
 }
 
 fn build_dns(config: &AppConfig) -> DnsObject {
+    let mut servers: Vec<serde_json::Value> = Vec::new();
+
+    // Remote DNS — for proxy-routed domains
+    if !config.dns.remote_dns.is_empty() {
+        servers.push(serde_json::json!({
+            "address": config.dns.remote_dns,
+            "domains": ["geosite:geolocation-!cn"]
+        }));
+    }
+
+    // Direct DNS — for direct-routed domains (e.g., Chinese sites)
+    if !config.dns.direct_dns.is_empty() {
+        servers.push(serde_json::json!({
+            "address": config.dns.direct_dns,
+            "domains": ["geosite:cn"],
+            "expectIPs": ["geoip:cn"]
+        }));
+    }
+
+    // Bootstrap DNS — plain IP fallback for resolving DoH hostnames
+    if let Some(ref bootstrap) = config.dns.bootstrap_dns {
+        if !bootstrap.is_empty() {
+            servers.push(serde_json::Value::String(bootstrap.clone()));
+        }
+    }
+
+    // Fallback: if no servers configured, use basic defaults
+    if servers.is_empty() {
+        servers.push(serde_json::Value::String("1.1.1.1".to_string()));
+        servers.push(serde_json::Value::String("8.8.8.8".to_string()));
+    }
+
+    // FakeIP — add fakedns as first server when enabled
+    if config.dns.fake_ip {
+        servers.insert(0, serde_json::json!({
+            "address": "fakedns"
+        }));
+    }
+
     DnsObject {
-        servers: config
-            .dns
-            .servers
-            .iter()
-            .map(|s| serde_json::Value::String(s.clone()))
-            .collect(),
+        servers,
+        query_strategy: Some(config.dns.query_strategy.clone()),
+        hosts: None,
     }
 }
 
@@ -663,5 +699,35 @@ mod tests {
         let outbound = build_proxy_outbound(&profile, &config).unwrap();
         let stream = outbound.stream_settings.unwrap();
         assert!(stream.sockopt.is_none());
+    }
+
+    #[test]
+    fn test_dns_split_config() {
+        let config = AppConfig::default();
+        let dns = build_dns(&config);
+
+        // Should have remote + direct servers
+        assert!(dns.servers.len() >= 2);
+        assert_eq!(dns.query_strategy, Some("UseIP".to_string()));
+
+        // Remote DNS should target non-CN domains
+        let remote = &dns.servers[0];
+        assert_eq!(remote["address"], "https://cloudflare-dns.com/dns-query");
+        assert!(remote["domains"][0].as_str().unwrap().contains("geolocation-!cn"));
+
+        // Direct DNS should target CN domains
+        let direct = &dns.servers[1];
+        assert_eq!(direct["address"], "223.5.5.5");
+        assert!(direct["domains"][0].as_str().unwrap().contains("cn"));
+    }
+
+    #[test]
+    fn test_dns_with_fakeip() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+
+        let dns = build_dns(&config);
+        // FakeIP should be first server
+        assert_eq!(dns.servers[0]["address"], "fakedns");
     }
 }

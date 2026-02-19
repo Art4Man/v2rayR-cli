@@ -275,29 +275,33 @@ impl SubForm {
 
 const SETTINGS_FIELD_NAMES: &[&str] = &[
     // Inbound
-    "SOCKS Port",       // 0
-    "HTTP Port",        // 1
-    "Allow LAN",        // 2
-    "Sniffing",         // 3
+    "SOCKS Port",        // 0
+    "HTTP Port",         // 1
+    "Allow LAN",         // 2
+    "Sniffing",          // 3
     // Core
-    "Log Level",        // 4
-    "Xray Path",        // 5
-    "Stats API",        // 6
-    "Stats API Port",   // 7
+    "Log Level",         // 4
+    "Xray Path",         // 5
+    "Stats API",         // 6
+    "Stats API Port",    // 7
     // DNS
-    "DNS Servers",      // 8
+    "Remote DNS",        // 8
+    "Direct DNS",        // 9
+    "Bootstrap DNS",     // 10
+    "FakeIP",            // 11
+    "Query Strategy",    // 12
     // Routing
-    "Domain Strategy",  // 9
+    "Domain Strategy",   // 13
     // Fragment
-    "Fragment",         // 10
-    "Fragment Packets",  // 11
-    "Fragment Length",   // 12
-    "Fragment Interval", // 13
+    "Fragment",          // 14
+    "Fragment Packets",  // 15
+    "Fragment Length",    // 16
+    "Fragment Interval",  // 17
     // General
-    "System Proxy",     // 14
-    "TUN Mode",         // 15
+    "System Proxy",      // 18
+    "TUN Mode",          // 19
 ];
-const SETTINGS_FIELD_COUNT: usize = 16;
+const SETTINGS_FIELD_COUNT: usize = 20;
 
 struct SettingsForm {
     fields: [String; SETTINGS_FIELD_COUNT],
@@ -306,53 +310,28 @@ struct SettingsForm {
 
 impl SettingsForm {
     fn from_config(config: &crate::models::app_config::AppConfig) -> Self {
+        let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
         let fields = [
-            config.inbound.socks_port.to_string(),
-            config.inbound.http_port.to_string(),
-            if config.inbound.allow_lan {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-            if config.inbound.sniffing {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-            config.core.log_level.clone(),
-            config.core.xray_path.clone().unwrap_or_default(),
-            if config.core.enable_stats_api {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-            config.core.stats_api_port.to_string(),
-            config.dns.servers.join(", "),
-            config.routing.domain_strategy.clone(),
-            if config.fragment.enabled {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-            config.fragment.packets.clone(),
-            config.fragment.length.clone(),
-            config.fragment.interval.clone(),
-            if config.general.system_proxy_enabled {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-            if config.general.tun_mode {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
+            config.inbound.socks_port.to_string(),          // 0
+            config.inbound.http_port.to_string(),            // 1
+            bool_str(config.inbound.allow_lan),              // 2
+            bool_str(config.inbound.sniffing),               // 3
+            config.core.log_level.clone(),                   // 4
+            config.core.xray_path.clone().unwrap_or_default(), // 5
+            bool_str(config.core.enable_stats_api),          // 6
+            config.core.stats_api_port.to_string(),          // 7
+            config.dns.remote_dns.clone(),                   // 8
+            config.dns.direct_dns.clone(),                   // 9
+            config.dns.bootstrap_dns.clone().unwrap_or_default(), // 10
+            bool_str(config.dns.fake_ip),                    // 11
+            config.dns.query_strategy.clone(),               // 12
+            config.routing.domain_strategy.clone(),          // 13
+            bool_str(config.fragment.enabled),               // 14
+            config.fragment.packets.clone(),                 // 15
+            config.fragment.length.clone(),                  // 16
+            config.fragment.interval.clone(),                // 17
+            bool_str(config.general.system_proxy_enabled),   // 18
+            bool_str(config.general.tun_mode),               // 19
         ];
         Self {
             fields,
@@ -361,12 +340,12 @@ impl SettingsForm {
     }
 
     fn is_dropdown_field(&self) -> bool {
-        matches!(self.active_field, 2 | 3 | 4 | 6 | 9 | 10 | 14 | 15)
+        matches!(self.active_field, 2 | 3 | 4 | 6 | 11 | 12 | 13 | 14 | 18 | 19)
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
         match self.active_field {
-            2 | 3 | 6 | 10 | 14 | 15 => {
+            2 | 3 | 6 | 11 | 14 | 18 | 19 => {
                 // Boolean toggles
                 let opts = ["false", "true"];
                 self.cycle_options(&opts, forward);
@@ -376,8 +355,13 @@ impl SettingsForm {
                 let opts = ["debug", "info", "warning", "error", "none"];
                 self.cycle_options(&opts, forward);
             }
-            9 => {
-                // Domain strategy
+            12 => {
+                // DNS query strategy
+                let opts = ["UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4"];
+                self.cycle_options(&opts, forward);
+            }
+            13 => {
+                // Routing domain strategy
                 let opts = ["AsIs", "IPIfNonMatch", "IPOnDemand"];
                 self.cycle_options(&opts, forward);
             }
@@ -417,16 +401,6 @@ impl SettingsForm {
             .parse()
             .map_err(|_| anyhow::anyhow!("Invalid Stats API port"))?;
 
-        let dns_servers: Vec<String> = self.fields[8]
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        if dns_servers.is_empty() {
-            anyhow::bail!("At least one DNS server is required");
-        }
-
         let xray_path = {
             let s = self.fields[5].trim();
             if s.is_empty() {
@@ -434,6 +408,11 @@ impl SettingsForm {
             } else {
                 Some(s.to_string())
             }
+        };
+
+        let bootstrap_dns = {
+            let s = self.fields[10].trim();
+            if s.is_empty() { None } else { Some(s.to_string()) }
         };
 
         // Preserve active_server_id from existing config
@@ -453,23 +432,27 @@ impl SettingsForm {
                 stats_api_port: stats_port,
             },
             dns: DnsConfig {
-                servers: dns_servers,
+                remote_dns: self.fields[8].clone(),
+                direct_dns: self.fields[9].clone(),
+                bootstrap_dns,
+                fake_ip: self.fields[11] == "true",
+                query_strategy: self.fields[12].clone(),
             },
             general: GeneralConfig {
                 active_server_id: existing.general.active_server_id,
-                system_proxy_enabled: self.fields[14] == "true",
-                tun_mode: self.fields[15] == "true",
+                system_proxy_enabled: self.fields[18] == "true",
+                tun_mode: self.fields[19] == "true",
                 output_format: existing.general.output_format,
             },
             routing: RoutingPrefs {
-                domain_strategy: self.fields[9].clone(),
+                domain_strategy: self.fields[13].clone(),
                 active_ruleset: existing.routing.active_ruleset,
             },
             fragment: FragmentConfig {
-                enabled: self.fields[10] == "true",
-                packets: self.fields[11].clone(),
-                length: self.fields[12].clone(),
-                interval: self.fields[13].clone(),
+                enabled: self.fields[14] == "true",
+                packets: self.fields[15].clone(),
+                length: self.fields[16].clone(),
+                interval: self.fields[17].clone(),
             },
         })
     }
@@ -479,9 +462,9 @@ impl SettingsForm {
             0 => Some("Inbound"),
             4 => Some("Core"),
             8 => Some("DNS"),
-            9 => Some("Routing"),
-            10 => Some("Fragment"),
-            14 => Some("General"),
+            13 => Some("Routing"),
+            14 => Some("Fragment"),
+            18 => Some("General"),
             _ => None,
         }
     }
@@ -2844,7 +2827,30 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                     ("Stats API Port", config.core.stats_api_port.to_string()),
                 ],
             ),
-            ("DNS", vec![("Servers", config.dns.servers.join(", "))]),
+            (
+                "DNS",
+                vec![
+                    ("Remote DNS", config.dns.remote_dns.clone()),
+                    ("Direct DNS", config.dns.direct_dns.clone()),
+                    (
+                        "Bootstrap DNS",
+                        config
+                            .dns
+                            .bootstrap_dns
+                            .clone()
+                            .unwrap_or_else(|| "(none)".to_string()),
+                    ),
+                    (
+                        "FakeIP",
+                        if config.dns.fake_ip {
+                            "ON".to_string()
+                        } else {
+                            "OFF".to_string()
+                        },
+                    ),
+                    ("Query Strategy", config.dns.query_strategy.clone()),
+                ],
+            ),
             (
                 "Routing",
                 vec![
@@ -3025,7 +3031,7 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 break;
             }
             let is_active = i == form.active_field;
-            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 9 | 10 | 14 | 15);
+            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 11 | 12 | 13 | 14 | 18 | 19);
 
             let display_value = if is_dropdown && is_active {
                 format!("< {} >", form.fields[i])
