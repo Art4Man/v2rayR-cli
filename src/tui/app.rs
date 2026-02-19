@@ -523,6 +523,8 @@ struct App {
     traffic_rx: Option<mpsc::Receiver<TrafficMsg>>,
     // Deferred connect/disconnect action
     pending_action: Option<PendingAction>,
+    // Periodic liveness check for connected process
+    last_liveness_check: std::time::Instant,
 }
 
 impl App {
@@ -569,6 +571,7 @@ impl App {
             traffic_down: 0,
             traffic_rx: None,
             pending_action: None,
+            last_liveness_check: std::time::Instant::now(),
         })
     }
 
@@ -1625,6 +1628,25 @@ impl App {
         }
     }
 
+    fn check_connection_liveness(&mut self) {
+        if self.connected_pid.is_none() {
+            return;
+        }
+        if self.last_liveness_check.elapsed() < std::time::Duration::from_secs(3) {
+            return;
+        }
+        self.last_liveness_check = std::time::Instant::now();
+
+        if process::get_running_pid().is_none() {
+            self.connected_server_id = None;
+            self.connected_pid = None;
+            self.traffic_rx = None;
+            self.traffic_up = 0;
+            self.traffic_down = 0;
+            self.set_error("Connection lost: xray-core process exited");
+        }
+    }
+
     fn paste_servers_from_clipboard(&mut self) {
         use arboard::Clipboard;
 
@@ -1731,6 +1753,7 @@ pub fn run() -> Result<()> {
         app.poll_update_messages();
         app.poll_sub_update_messages();
         app.poll_traffic_messages();
+        app.check_connection_liveness();
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {

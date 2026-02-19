@@ -42,10 +42,10 @@ pub fn get_running_pid() -> Option<u32> {
     let pid_str = std::fs::read_to_string(&pid_path).ok()?;
     let pid: u32 = pid_str.trim().parse().ok()?;
 
-    if is_process_alive(pid) {
+    if is_xray_process(pid) {
         Some(pid)
     } else {
-        // Stale PID file, clean up
+        // Stale PID file or PID reused by another process, clean up
         let _ = std::fs::remove_file(&pid_path);
         None
     }
@@ -107,6 +107,12 @@ pub fn stop_background() -> Result<()> {
     let pid_str = std::fs::read_to_string(&pid_path).context("Failed to read PID file")?;
     let pid: i32 = pid_str.trim().parse().context("Invalid PID")?;
 
+    // Verify this is actually xray before killing
+    if !is_xray_process(pid as u32) {
+        let _ = std::fs::remove_file(&pid_path);
+        bail!("Stale PID file (process {} is not xray-core). Cleaned up.", pid);
+    }
+
     // Send SIGTERM
     unsafe {
         libc::kill(pid, libc::SIGTERM);
@@ -134,6 +140,43 @@ pub fn stop_background() -> Result<()> {
 /// Check if a process with the given PID is alive.
 fn is_process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+/// Check if a process with the given PID is alive AND is an xray process.
+/// Guards against PID reuse where a different process inherits the same PID.
+fn is_xray_process(pid: u32) -> bool {
+    if !is_process_alive(pid) {
+        return false;
+    }
+    is_process_named_xray(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn is_process_named_xray(pid: u32) -> bool {
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output();
+    match output {
+        Ok(out) => {
+            let name = String::from_utf8_lossy(&out.stdout);
+            let name = name.trim();
+            name == "xray" || name.ends_with("/xray")
+        }
+        Err(_) => true, // if ps fails, fall back to trusting kill(pid, 0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_process_named_xray(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{}/comm", pid)) {
+        Ok(name) => name.trim() == "xray",
+        Err(_) => true, // if /proc read fails, fall back to trusting kill(pid, 0)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn is_process_named_xray(_pid: u32) -> bool {
+    true // on other platforms, trust kill(pid, 0)
 }
 
 /// Get status info about the running xray-core.
