@@ -497,6 +497,7 @@ struct App {
     connected_server_id: Option<String>,
     connected_pid: Option<u32>,
     status_message: Option<StatusMessage>,
+    status_expires_at: Option<std::time::Instant>,
     confirm_delete: bool,
     mode: Mode,
     server_form: Option<ServerForm>,
@@ -554,6 +555,7 @@ impl App {
             connected_server_id: connected_id,
             connected_pid: pid,
             status_message: None,
+            status_expires_at: None,
             confirm_delete: false,
             mode: Mode::Normal,
             server_form: None,
@@ -1377,7 +1379,10 @@ impl App {
         } else {
             self.latency_testing = None;
             if got_any {
-                self.set_info("Latency test complete");
+                self.set_info_transient(
+                    "Latency test complete",
+                    std::time::Duration::from_secs(3),
+                );
             }
         }
     }
@@ -1478,10 +1483,26 @@ impl App {
 
     fn set_info(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Info(msg.to_string()));
+        self.status_expires_at = None;
+    }
+
+    fn set_info_transient(&mut self, msg: &str, duration: std::time::Duration) {
+        self.status_message = Some(StatusMessage::Info(msg.to_string()));
+        self.status_expires_at = Some(std::time::Instant::now() + duration);
     }
 
     fn set_error(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Error(msg.to_string()));
+        self.status_expires_at = None;
+    }
+
+    fn check_status_expiry(&mut self) {
+        if let Some(expires_at) = self.status_expires_at {
+            if std::time::Instant::now() >= expires_at {
+                self.status_message = None;
+                self.status_expires_at = None;
+            }
+        }
     }
 
     fn update_selected_sub(&mut self, use_proxy: bool) {
@@ -1847,6 +1868,7 @@ pub fn run() -> Result<()> {
         app.poll_sub_update_messages();
         app.poll_traffic_messages();
         app.check_connection_liveness();
+        app.check_status_expiry();
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
