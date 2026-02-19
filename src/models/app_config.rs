@@ -12,6 +12,8 @@ pub struct AppConfig {
     pub general: GeneralConfig,
     #[serde(default)]
     pub routing: RoutingPrefs,
+    #[serde(default)]
+    pub fragment: FragmentConfig,
 }
 
 impl Default for AppConfig {
@@ -22,6 +24,7 @@ impl Default for AppConfig {
             dns: DnsConfig::default(),
             general: GeneralConfig::default(),
             routing: RoutingPrefs::default(),
+            fragment: FragmentConfig::default(),
         }
     }
 }
@@ -133,6 +136,39 @@ impl Default for RoutingPrefs {
             active_ruleset: "default-bypass-cn".to_string(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FragmentConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_fragment_packets")]
+    pub packets: String,
+    #[serde(default = "default_fragment_length")]
+    pub length: String,
+    #[serde(default = "default_fragment_interval")]
+    pub interval: String,
+}
+
+impl Default for FragmentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            packets: "tlshello".to_string(),
+            length: "100-200".to_string(),
+            interval: "10-20".to_string(),
+        }
+    }
+}
+
+fn default_fragment_packets() -> String {
+    "tlshello".to_string()
+}
+fn default_fragment_length() -> String {
+    "100-200".to_string()
+}
+fn default_fragment_interval() -> String {
+    "10-20".to_string()
 }
 
 fn default_socks_port() -> u16 {

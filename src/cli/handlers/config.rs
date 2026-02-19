@@ -50,6 +50,18 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                 "general.system_proxy_enabled" => {
                     config.general.system_proxy_enabled = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
+                "fragment.enabled" => {
+                    config.fragment.enabled = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                }
+                "fragment.packets" => {
+                    config.fragment.packets = value;
+                }
+                "fragment.length" => {
+                    config.fragment.length = value;
+                }
+                "fragment.interval" => {
+                    config.fragment.interval = value;
+                }
                 _ => bail!("Unknown config key: {}", key),
             }
 

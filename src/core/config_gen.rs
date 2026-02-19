@@ -20,7 +20,7 @@ pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig>
     xray.dns = Some(build_dns(config));
     xray.inbounds = build_inbounds(config);
 
-    let proxy_outbound = build_proxy_outbound(profile)?;
+    let proxy_outbound = build_proxy_outbound(profile, config)?;
     xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
 
     xray.routing = Some(build_routing(&active_ruleset, config));
@@ -127,7 +127,7 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
     inbounds
 }
 
-fn build_proxy_outbound(profile: &ProfileItem) -> Result<OutboundObject> {
+fn build_proxy_outbound(profile: &ProfileItem, config: &AppConfig) -> Result<OutboundObject> {
     let settings = match profile.config_type {
         ConfigType::VMess => build_vmess_settings(profile),
         ConfigType::VLESS => build_vless_settings(profile),
@@ -137,7 +137,7 @@ fn build_proxy_outbound(profile: &ProfileItem) -> Result<OutboundObject> {
         ConfigType::Http => build_http_outbound(profile),
     };
 
-    let stream = build_stream_settings(profile);
+    let stream = build_stream_settings(profile, config);
     let mux = Some(MuxObject {
         enabled: profile.mux_enabled,
         concurrency: if profile.mux_enabled {
@@ -233,7 +233,7 @@ fn build_http_outbound(profile: &ProfileItem) -> serde_json::Value {
     serde_json::json!({ "servers": [server] })
 }
 
-fn build_stream_settings(profile: &ProfileItem) -> StreamSettingsObject {
+fn build_stream_settings(profile: &ProfileItem, config: &AppConfig) -> StreamSettingsObject {
     let mut stream = StreamSettingsObject {
         network: profile.network.to_string(),
         security: profile.stream_security.to_string(),
@@ -319,6 +319,17 @@ fn build_stream_settings(profile: &ProfileItem) -> StreamSettingsObject {
             });
         }
         StreamSecurity::None => {}
+    }
+
+    // Fragment (TLS ClientHello splitting for DPI bypass)
+    if config.fragment.enabled {
+        stream.sockopt = Some(SockoptObject {
+            fragment: Some(FragmentObject {
+                packets: config.fragment.packets.clone(),
+                length: config.fragment.length.clone(),
+                interval: config.fragment.interval.clone(),
+            }),
+        });
     }
 
     stream
@@ -429,7 +440,7 @@ mod tests {
         profile.path = Some("/ws".to_string());
         profile.host = Some("example.com".to_string());
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         assert_eq!(outbound.protocol, "vless");
         assert_eq!(outbound.tag, "proxy");
 
@@ -454,7 +465,7 @@ mod tests {
         profile.password = "vmess-uuid".to_string();
         profile.network = Network::Tcp;
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         assert_eq!(outbound.protocol, "vmess");
 
         let vnext = &outbound.settings["vnext"][0];
@@ -470,7 +481,7 @@ mod tests {
         profile.username = Some("aes-256-gcm".to_string());
         profile.password = "sspass".to_string();
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         assert_eq!(outbound.protocol, "shadowsocks");
 
         let server = &outbound.settings["servers"][0];
@@ -485,7 +496,7 @@ mod tests {
         profile.stream_security = StreamSecurity::Tls;
         profile.sni = Some("trojan.example.com".to_string());
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         assert_eq!(outbound.protocol, "trojan");
         assert_eq!(outbound.settings["servers"][0]["password"], "trojan-pass");
 
@@ -504,7 +515,7 @@ mod tests {
         profile.public_key = Some("pubkey123".to_string());
         profile.short_id = Some("ab01".to_string());
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         let stream = outbound.stream_settings.unwrap();
         assert_eq!(stream.security, "reality");
         assert!(stream.reality_settings.is_some());
@@ -523,7 +534,7 @@ mod tests {
         profile.network = Network::Grpc;
         profile.path = Some("mygrpcservice".to_string());
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         let stream = outbound.stream_settings.unwrap();
         assert_eq!(stream.network, "grpc");
 
@@ -561,7 +572,7 @@ mod tests {
         profile.mux_enabled = true;
         profile.mux_concurrency = Some(4);
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         let mux = outbound.mux.unwrap();
         assert!(mux.enabled);
         assert_eq!(mux.concurrency, 4);
@@ -572,7 +583,7 @@ mod tests {
         let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
         profile.password = "uuid".to_string();
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         let mux = outbound.mux.unwrap();
         assert!(!mux.enabled);
         assert_eq!(mux.concurrency, -1);
@@ -599,7 +610,7 @@ mod tests {
 
         let config = AppConfig::default();
 
-        let outbound = build_proxy_outbound(&profile).unwrap();
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
         let xray = XrayConfig {
             log: Some(build_log(&config)),
             dns: Some(build_dns(&config)),
@@ -617,5 +628,40 @@ mod tests {
         assert!(json.contains("\"protocol\": \"http\""));
         assert!(json.contains("\"protocol\": \"freedom\""));
         assert!(json.contains("\"protocol\": \"blackhole\""));
+    }
+
+    #[test]
+    fn test_fragment_enabled() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.stream_security = StreamSecurity::Tls;
+        profile.sni = Some("example.com".to_string());
+
+        let mut config = AppConfig::default();
+        config.fragment.enabled = true;
+        config.fragment.packets = "tlshello".to_string();
+        config.fragment.length = "100-200".to_string();
+        config.fragment.interval = "10-20".to_string();
+
+        let outbound = build_proxy_outbound(&profile, &config).unwrap();
+        let stream = outbound.stream_settings.unwrap();
+        assert!(stream.sockopt.is_some());
+
+        let sockopt = stream.sockopt.unwrap();
+        let fragment = sockopt.fragment.unwrap();
+        assert_eq!(fragment.packets, "tlshello");
+        assert_eq!(fragment.length, "100-200");
+        assert_eq!(fragment.interval, "10-20");
+    }
+
+    #[test]
+    fn test_fragment_disabled() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+
+        let config = AppConfig::default();
+        let outbound = build_proxy_outbound(&profile, &config).unwrap();
+        let stream = outbound.stream_settings.unwrap();
+        assert!(stream.sockopt.is_none());
     }
 }

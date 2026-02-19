@@ -275,24 +275,29 @@ impl SubForm {
 
 const SETTINGS_FIELD_NAMES: &[&str] = &[
     // Inbound
-    "SOCKS Port",
-    "HTTP Port",
-    "Allow LAN",
-    "Sniffing",
+    "SOCKS Port",       // 0
+    "HTTP Port",        // 1
+    "Allow LAN",        // 2
+    "Sniffing",         // 3
     // Core
-    "Log Level",
-    "Xray Path",
-    "Stats API",
-    "Stats API Port",
+    "Log Level",        // 4
+    "Xray Path",        // 5
+    "Stats API",        // 6
+    "Stats API Port",   // 7
     // DNS
-    "DNS Servers",
+    "DNS Servers",      // 8
     // Routing
-    "Domain Strategy",
+    "Domain Strategy",  // 9
+    // Fragment
+    "Fragment",         // 10
+    "Fragment Packets",  // 11
+    "Fragment Length",   // 12
+    "Fragment Interval", // 13
     // General
-    "System Proxy",
-    "TUN Mode",
+    "System Proxy",     // 14
+    "TUN Mode",         // 15
 ];
-const SETTINGS_FIELD_COUNT: usize = 12;
+const SETTINGS_FIELD_COUNT: usize = 16;
 
 struct SettingsForm {
     fields: [String; SETTINGS_FIELD_COUNT],
@@ -327,6 +332,15 @@ impl SettingsForm {
             config.core.stats_api_port.to_string(),
             config.dns.servers.join(", "),
             config.routing.domain_strategy.clone(),
+            if config.fragment.enabled {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+            config.fragment.packets.clone(),
+            config.fragment.length.clone(),
+            config.fragment.interval.clone(),
             if config.general.system_proxy_enabled {
                 "true"
             } else {
@@ -347,12 +361,12 @@ impl SettingsForm {
     }
 
     fn is_dropdown_field(&self) -> bool {
-        matches!(self.active_field, 2 | 3 | 4 | 6 | 9 | 10 | 11)
+        matches!(self.active_field, 2 | 3 | 4 | 6 | 9 | 10 | 14 | 15)
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
         match self.active_field {
-            2 | 3 | 6 | 10 | 11 => {
+            2 | 3 | 6 | 10 | 14 | 15 => {
                 // Boolean toggles
                 let opts = ["false", "true"];
                 self.cycle_options(&opts, forward);
@@ -443,13 +457,19 @@ impl SettingsForm {
             },
             general: GeneralConfig {
                 active_server_id: existing.general.active_server_id,
-                system_proxy_enabled: self.fields[10] == "true",
-                tun_mode: self.fields[11] == "true",
+                system_proxy_enabled: self.fields[14] == "true",
+                tun_mode: self.fields[15] == "true",
                 output_format: existing.general.output_format,
             },
             routing: RoutingPrefs {
                 domain_strategy: self.fields[9].clone(),
                 active_ruleset: existing.routing.active_ruleset,
+            },
+            fragment: FragmentConfig {
+                enabled: self.fields[10] == "true",
+                packets: self.fields[11].clone(),
+                length: self.fields[12].clone(),
+                interval: self.fields[13].clone(),
             },
         })
     }
@@ -460,7 +480,8 @@ impl SettingsForm {
             4 => Some("Core"),
             8 => Some("DNS"),
             9 => Some("Routing"),
-            10 => Some("General"),
+            10 => Some("Fragment"),
+            14 => Some("General"),
             _ => None,
         }
     }
@@ -2832,6 +2853,22 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 ],
             ),
             (
+                "Fragment",
+                vec![
+                    (
+                        "Enabled",
+                        if config.fragment.enabled {
+                            "ON (TLS splitting for DPI bypass)".to_string()
+                        } else {
+                            "OFF".to_string()
+                        },
+                    ),
+                    ("Packets", config.fragment.packets.clone()),
+                    ("Length", config.fragment.length.clone()),
+                    ("Interval", config.fragment.interval.clone()),
+                ],
+            ),
+            (
                 "General",
                 vec![
                     (
@@ -2988,7 +3025,7 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 break;
             }
             let is_active = i == form.active_field;
-            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 9 | 10 | 11);
+            let is_dropdown = matches!(i, 2 | 3 | 4 | 6 | 9 | 10 | 14 | 15);
 
             let display_value = if is_dropdown && is_active {
                 format!("< {} >", form.fields[i])
