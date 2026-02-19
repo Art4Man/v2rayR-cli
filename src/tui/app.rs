@@ -860,6 +860,28 @@ impl App {
         self.confirm_delete = false;
     }
 
+    fn toggle_selected_sub_enabled(&mut self) {
+        if self.subscriptions.is_empty() {
+            return;
+        }
+        let sub = &self.subscriptions[self.sub_selected];
+        let id = sub.id.clone();
+        let new_state = !sub.enabled;
+
+        let mut subs = storage::load_subscriptions().unwrap_or_default();
+        if let Some(s) = subs.iter_mut().find(|s| s.id == id) {
+            s.enabled = new_state;
+        }
+        match storage::save_subscriptions(&subs) {
+            Ok(_) => {
+                let label = if new_state { "enabled" } else { "disabled" };
+                self.set_info(&format!("Subscription {}", label));
+                self.refresh();
+            }
+            Err(e) => self.set_error(&format!("Save failed: {}", e)),
+        }
+    }
+
     fn open_add_form(&mut self) {
         match self.active_tab {
             Tab::Servers => {
@@ -1687,6 +1709,11 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
             }
             app.confirm_delete = false;
         }
+        KeyCode::Char(' ') => {
+            if app.active_tab == Tab::Subscriptions {
+                app.toggle_selected_sub_enabled();
+            }
+        }
         KeyCode::Esc => {
             app.confirm_delete = false;
             app.status_message = None;
@@ -1905,7 +1932,7 @@ fn ui(f: &mut Frame, app: &App) {
         }
         Mode::Normal => match app.active_tab {
             Tab::Servers => " q:quit  Tab:switch  j/k:move  c:connect  d:disconnect  t:TUN  a:add  e:edit  x:del  ^V:paste  ^R:ping  ^T:ping all",
-            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  u:update  U:update all  ^U:update(proxy)  ^V:paste  r:refresh",
+            Tab::Subscriptions => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  Space:toggle  u:update  U:update all  ^U:update(proxy)  ^V:paste  r:refresh",
             Tab::Settings => " q:quit  Tab:switch  e:edit settings",
             Tab::Update => " q:quit  Tab:switch  u:check for updates  i:install/update",
             Tab::Logs => " q:quit  Tab:switch  r:refresh",
