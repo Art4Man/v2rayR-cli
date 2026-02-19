@@ -240,6 +240,10 @@ pub enum SubCommands {
         /// Update all subscriptions
         #[arg(long)]
         all: bool,
+
+        /// Route request through local SOCKS proxy
+        #[arg(long)]
+        proxy: bool,
     },
 
     /// Show subscription details
