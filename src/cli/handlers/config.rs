@@ -26,6 +26,16 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                 "inbound.sniffing" => {
                     config.inbound.sniffing = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
+                "inbound.dest_override" => {
+                    let items: Vec<String> = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                    let valid = ["http", "tls", "quic", "fakedns"];
+                    for item in &items {
+                        if !valid.contains(&item.as_str()) {
+                            bail!("Invalid dest_override protocol: {}. Valid: http, tls, quic, fakedns", item);
+                        }
+                    }
+                    config.inbound.dest_override = items;
+                }
                 "core.log_level" => {
                     config.core.log_level = value;
                 }

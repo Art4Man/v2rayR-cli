@@ -39,6 +39,8 @@ pub struct InboundConfig {
     pub allow_lan: bool,
     #[serde(default = "default_true")]
     pub sniffing: bool,
+    #[serde(default = "default_dest_override")]
+    pub dest_override: Vec<String>,
 }
 
 impl Default for InboundConfig {
@@ -48,6 +50,7 @@ impl Default for InboundConfig {
             http_port: 10809,
             allow_lan: false,
             sniffing: true,
+            dest_override: default_dest_override(),
         }
     }
 }
@@ -212,4 +215,7 @@ fn default_domain_strategy() -> String {
 }
 fn default_active_ruleset() -> String {
     "default-bypass-cn".to_string()
+}
+fn default_dest_override() -> Vec<String> {
+    vec!["http".to_string(), "tls".to_string()]
 }
