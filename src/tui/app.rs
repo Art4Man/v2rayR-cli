@@ -1958,6 +1958,13 @@ pub fn run() -> Result<()> {
 
     let mut app = App::new()?;
 
+    // Start traffic poller if already connected on startup
+    if app.connected_pid.is_some() {
+        let config = storage::load_config().unwrap_or_default();
+        let stats_api_port = config.core.stats_api_port;
+        app.start_traffic_poller(stats_api_port);
+    }
+
     loop {
         terminal.draw(|f| ui(f, &mut app))?;
 
