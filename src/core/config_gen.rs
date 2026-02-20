@@ -109,7 +109,7 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
     let sniffing = if config.inbound.sniffing {
         Some(SniffingObject {
             enabled: true,
-            dest_override: vec!["http".to_string(), "tls".to_string()],
+            dest_override: config.inbound.dest_override.clone(),
         })
     } else {
         None
@@ -151,11 +151,13 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
             }),
             sniffing: Some(SniffingObject {
                 enabled: true,
-                dest_override: vec![
-                    "http".to_string(),
-                    "tls".to_string(),
-                    "quic".to_string(),
-                ],
+                dest_override: {
+                    let mut overrides = config.inbound.dest_override.clone();
+                    if !overrides.contains(&"quic".to_string()) {
+                        overrides.push("quic".to_string());
+                    }
+                    overrides
+                },
             }),
         });
     }
@@ -729,5 +731,32 @@ mod tests {
         let dns = build_dns(&config);
         // FakeIP should be first server
         assert_eq!(dns.servers[0]["address"], "fakedns");
+    }
+
+    #[test]
+    fn test_sniffing_dest_override_custom() {
+        let mut config = AppConfig::default();
+        config.inbound.dest_override = vec![
+            "http".to_string(),
+            "tls".to_string(),
+            "quic".to_string(),
+            "fakedns".to_string(),
+        ];
+
+        let inbounds = build_inbounds(&config);
+        let sniff = inbounds[0].sniffing.as_ref().unwrap();
+        assert_eq!(
+            sniff.dest_override,
+            vec!["http", "tls", "quic", "fakedns"]
+        );
+    }
+
+    #[test]
+    fn test_sniffing_disabled() {
+        let mut config = AppConfig::default();
+        config.inbound.sniffing = false;
+
+        let inbounds = build_inbounds(&config);
+        assert!(inbounds[0].sniffing.is_none());
     }
 }
