@@ -542,6 +542,12 @@ struct App {
     traffic_up: u64,
     traffic_down: u64,
     traffic_rx: Option<mpsc::Receiver<TrafficMsg>>,
+    // Animated traffic display
+    display_traffic_up: u64,
+    display_traffic_down: u64,
+    traffic_animation_start: Option<std::time::Instant>,
+    traffic_animation_from_up: u64,
+    traffic_animation_from_down: u64,
     // Deferred connect/disconnect action
     pending_action: Option<PendingAction>,
     // Periodic liveness check for connected process
@@ -595,6 +601,11 @@ impl App {
             traffic_up: 0,
             traffic_down: 0,
             traffic_rx: None,
+            display_traffic_up: 0,
+            display_traffic_down: 0,
+            traffic_animation_start: None,
+            traffic_animation_from_up: 0,
+            traffic_animation_from_down: 0,
             pending_action: None,
             last_liveness_check: std::time::Instant::now(),
             servers_table_state: TableState::default().with_selected(0),
@@ -806,6 +817,9 @@ impl App {
                 self.traffic_rx = None; // drop receiver → thread exits
                 self.traffic_up = 0;
                 self.traffic_down = 0;
+                self.display_traffic_up = 0;
+                self.display_traffic_down = 0;
+                self.traffic_animation_start = None;
                 self.set_info("Disconnected");
             }
             Err(e) => {
@@ -1759,7 +1773,19 @@ impl App {
         while let Ok(TrafficMsg::Stats(up, down)) = rx.try_recv() {
             latest = Some((up, down));
         }
+
         if let Some((up, down)) = latest {
+            // Check if change exceeds threshold (100 bytes)
+            let up_diff = (up as i64 - self.traffic_up as i64).unsigned_abs();
+            let down_diff = (down as i64 - self.traffic_down as i64).unsigned_abs();
+
+            if up_diff > 100 || down_diff > 100 {
+                // Start animation from current display values
+                self.traffic_animation_from_up = self.display_traffic_up;
+                self.traffic_animation_from_down = self.display_traffic_down;
+                self.traffic_animation_start = Some(std::time::Instant::now());
+            }
+
             self.traffic_up = up;
             self.traffic_down = down;
         }
@@ -1768,6 +1794,43 @@ impl App {
         if self.connected_pid.is_some() {
             self.traffic_rx = Some(rx);
         }
+    }
+
+    fn update_traffic_animation(&mut self) {
+        // If no animation in progress, display values match target
+        let start = match self.traffic_animation_start {
+            Some(s) => s,
+            None => {
+                self.display_traffic_up = self.traffic_up;
+                self.display_traffic_down = self.traffic_down;
+                return;
+            }
+        };
+
+        let elapsed = start.elapsed().as_millis() as u64;
+        const ANIMATION_DURATION_MS: u64 = 500;
+
+        if elapsed >= ANIMATION_DURATION_MS {
+            // Animation complete - snap to target
+            self.display_traffic_up = self.traffic_up;
+            self.display_traffic_down = self.traffic_down;
+            self.traffic_animation_start = None;
+            return;
+        }
+
+        // Ease-out cubic: fast start, slow end
+        let progress = elapsed as f64 / ANIMATION_DURATION_MS as f64;
+        let eased = 1.0 - (1.0 - progress).powi(3);
+
+        // Interpolate from start values to target
+        let from_up = self.traffic_animation_from_up as i64;
+        let from_down = self.traffic_animation_from_down as i64;
+        let target_up = self.traffic_up as i64;
+        let target_down = self.traffic_down as i64;
+
+        self.display_traffic_up = (from_up + ((target_up - from_up) as f64 * eased) as i64) as u64;
+        self.display_traffic_down =
+            (from_down + ((target_down - from_down) as f64 * eased) as i64) as u64;
     }
 
     fn execute_pending_action(&mut self) {
@@ -1906,6 +1969,7 @@ pub fn run() -> Result<()> {
         app.poll_update_messages();
         app.poll_sub_update_messages();
         app.poll_traffic_messages();
+        app.update_traffic_animation();
         app.check_connection_liveness();
         app.check_status_expiry();
 
@@ -2537,11 +2601,11 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
                 .or_else(|| server.latency.map(|l| format!("{}ms", l)))
                 .unwrap_or_else(|| "untested".to_string());
             let line2 = format!(" Delay: {}", delay);
-            let traffic = if app.traffic_up > 0 || app.traffic_down > 0 {
+            let traffic = if app.display_traffic_up > 0 || app.display_traffic_down > 0 {
                 format!(
                     " ↑ {}  ↓ {}",
-                    format_bytes(app.traffic_up),
-                    format_bytes(app.traffic_down)
+                    format_bytes(app.display_traffic_up),
+                    format_bytes(app.display_traffic_down)
                 )
             } else {
                 " ↑ --  ↓ --".to_string()
