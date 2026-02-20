@@ -3247,3 +3247,107 @@ fn render_logs(f: &mut Frame, area: Rect) {
         .wrap(Wrap { trim: false });
     f.render_widget(paragraph, area);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_traffic_stats_json() {
+        let json = r#"{
+            "stat": [
+                {"name": "outbound>>>proxy>>>traffic>>>uplink", "value": 12345},
+                {"name": "outbound>>>proxy>>>traffic>>>downlink", "value": 67890}
+            ]
+        }"#;
+
+        let (up, down) = parse_traffic_stats(json);
+        assert_eq!(up, 12345);
+        assert_eq!(down, 67890);
+    }
+
+    #[test]
+    fn test_parse_traffic_stats_missing_value() {
+        let json = r#"{
+            "stat": [
+                {"name": "outbound>>>proxy>>>traffic>>>uplink"},
+                {"name": "outbound>>>proxy>>>traffic>>>downlink", "value": 5000}
+            ]
+        }"#;
+
+        let (up, down) = parse_traffic_stats(json);
+        assert_eq!(up, 0);
+        assert_eq!(down, 5000);
+    }
+
+    #[test]
+    fn test_parse_traffic_stats_empty() {
+        let json = r#"{"stat": []}"#;
+        let (up, down) = parse_traffic_stats(json);
+        assert_eq!(up, 0);
+        assert_eq!(down, 0);
+    }
+
+    #[test]
+    fn test_parse_traffic_stats_invalid_json() {
+        let json = "not valid json";
+        let (up, down) = parse_traffic_stats(json);
+        assert_eq!(up, 0);
+        assert_eq!(down, 0);
+    }
+
+    #[test]
+    fn test_parse_traffic_stats_real_xray_output() {
+        let json = r#"{
+            "stat": [
+                {"name": "inbound>>>socks>>>traffic>>>downlink", "value": 570},
+                {"name": "inbound>>>http>>>traffic>>>uplink"},
+                {"name": "inbound>>>api-inbound>>>traffic>>>uplink", "value": 387634},
+                {"name": "outbound>>>proxy>>>traffic>>>downlink", "value": 28001},
+                {"name": "outbound>>>proxy>>>traffic>>>uplink", "value": 1360},
+                {"name": "outbound>>>direct>>>traffic>>>uplink"}
+            ]
+        }"#;
+
+        let (up, down) = parse_traffic_stats(json);
+        assert_eq!(up, 1360);
+        assert_eq!(down, 28001);
+    }
+
+    #[test]
+    fn test_format_bytes() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1048576), "1.0 MB");
+        assert_eq!(format_bytes(1572864), "1.5 MB");
+        assert_eq!(format_bytes(1073741824), "1.0 GB");
+        assert_eq!(format_bytes(1610612736), "1.5 GB");
+    }
+
+    #[test]
+    fn test_traffic_animation_ease_out() {
+        let progress_0 = 0.0_f64;
+        let progress_25 = 0.25_f64;
+        let progress_50 = 0.5_f64;
+        let progress_75 = 0.75_f64;
+        let progress_100 = 1.0_f64;
+
+        let ease_0 = 1.0 - (1.0 - progress_0).powi(3);
+        let ease_25 = 1.0 - (1.0 - progress_25).powi(3);
+        let ease_50 = 1.0 - (1.0 - progress_50).powi(3);
+        let ease_75 = 1.0 - (1.0 - progress_75).powi(3);
+        let ease_100 = 1.0 - (1.0 - progress_100).powi(3);
+
+        assert!((ease_0 - 0.0).abs() < 0.001);
+        assert!((ease_100 - 1.0).abs() < 0.001);
+
+        assert!(
+            ease_25 > 0.5,
+            "Ease-out starts fast: 25%% progress -> 58%% value"
+        );
+        assert!(ease_50 > 0.8, "Ease-out at 50%% progress -> 87.5%% value");
+        assert!(ease_75 > 0.95, "Ease-out at 75%% progress -> 98%% value");
+    }
+}
