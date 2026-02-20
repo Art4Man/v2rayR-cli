@@ -275,32 +275,32 @@ impl SubForm {
 
 const SETTINGS_FIELD_NAMES: &[&str] = &[
     // Inbound
-    "SOCKS Port",        // 0
-    "HTTP Port",         // 1
-    "Allow LAN",         // 2
-    "Sniffing",          // 3
-    "Dest Override",     // 4
+    "SOCKS Port",    // 0
+    "HTTP Port",     // 1
+    "Allow LAN",     // 2
+    "Sniffing",      // 3
+    "Dest Override", // 4
     // Core
-    "Log Level",         // 5
-    "Xray Path",         // 6
-    "Stats API",         // 7
-    "Stats API Port",    // 8
+    "Log Level",      // 5
+    "Xray Path",      // 6
+    "Stats API",      // 7
+    "Stats API Port", // 8
     // DNS
-    "Remote DNS",        // 9
-    "Direct DNS",        // 10
-    "Bootstrap DNS",     // 11
-    "FakeIP",            // 12
-    "Query Strategy",    // 13
+    "Remote DNS",     // 9
+    "Direct DNS",     // 10
+    "Bootstrap DNS",  // 11
+    "FakeIP",         // 12
+    "Query Strategy", // 13
     // Routing
-    "Domain Strategy",   // 14
+    "Domain Strategy", // 14
     // Fragment
     "Fragment",          // 15
     "Fragment Packets",  // 16
-    "Fragment Length",    // 17
-    "Fragment Interval",  // 18
+    "Fragment Length",   // 17
+    "Fragment Interval", // 18
     // General
-    "System Proxy",      // 19
-    "TUN Mode",          // 20
+    "System Proxy", // 19
+    "TUN Mode",     // 20
 ];
 const SETTINGS_FIELD_COUNT: usize = 21;
 
@@ -313,27 +313,27 @@ impl SettingsForm {
     fn from_config(config: &crate::models::app_config::AppConfig) -> Self {
         let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
         let fields = [
-            config.inbound.socks_port.to_string(),          // 0
-            config.inbound.http_port.to_string(),            // 1
-            bool_str(config.inbound.allow_lan),              // 2
-            bool_str(config.inbound.sniffing),               // 3
-            config.inbound.dest_override.join(","),          // 4
-            config.core.log_level.clone(),                   // 5
-            config.core.xray_path.clone().unwrap_or_default(), // 6
-            bool_str(config.core.enable_stats_api),          // 7
-            config.core.stats_api_port.to_string(),          // 8
-            config.dns.remote_dns.clone(),                   // 9
-            config.dns.direct_dns.clone(),                   // 10
+            config.inbound.socks_port.to_string(),                // 0
+            config.inbound.http_port.to_string(),                 // 1
+            bool_str(config.inbound.allow_lan),                   // 2
+            bool_str(config.inbound.sniffing),                    // 3
+            config.inbound.dest_override.join(","),               // 4
+            config.core.log_level.clone(),                        // 5
+            config.core.xray_path.clone().unwrap_or_default(),    // 6
+            bool_str(config.core.enable_stats_api),               // 7
+            config.core.stats_api_port.to_string(),               // 8
+            config.dns.remote_dns.clone(),                        // 9
+            config.dns.direct_dns.clone(),                        // 10
             config.dns.bootstrap_dns.clone().unwrap_or_default(), // 11
-            bool_str(config.dns.fake_ip),                    // 12
-            config.dns.query_strategy.clone(),               // 13
-            config.routing.domain_strategy.clone(),          // 14
-            bool_str(config.fragment.enabled),               // 15
-            config.fragment.packets.clone(),                 // 16
-            config.fragment.length.clone(),                  // 17
-            config.fragment.interval.clone(),                // 18
-            bool_str(config.general.system_proxy_enabled),   // 19
-            bool_str(config.general.tun_mode),               // 20
+            bool_str(config.dns.fake_ip),                         // 12
+            config.dns.query_strategy.clone(),                    // 13
+            config.routing.domain_strategy.clone(),               // 14
+            bool_str(config.fragment.enabled),                    // 15
+            config.fragment.packets.clone(),                      // 16
+            config.fragment.length.clone(),                       // 17
+            config.fragment.interval.clone(),                     // 18
+            bool_str(config.general.system_proxy_enabled),        // 19
+            bool_str(config.general.tun_mode),                    // 20
         ];
         Self {
             fields,
@@ -342,7 +342,10 @@ impl SettingsForm {
     }
 
     fn is_dropdown_field(&self) -> bool {
-        matches!(self.active_field, 2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20)
+        matches!(
+            self.active_field,
+            2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20
+        )
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
@@ -414,7 +417,11 @@ impl SettingsForm {
 
         let bootstrap_dns = {
             let s = self.fields[11].trim();
-            if s.is_empty() { None } else { Some(s.to_string()) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
         };
 
         let dest_override: Vec<String> = self.fields[4]
@@ -1330,9 +1337,11 @@ impl App {
         // Get the subscription ID from the selected tree item
         let sub_id = match self.get_selected_tree_item() {
             Some(TreeItem::Sub { id, .. }) => id,
-            Some(TreeItem::Server { sub_index, .. }) => {
-                self.subscriptions.get(sub_index).map(|s| s.id.clone()).unwrap_or_default()
-            }
+            Some(TreeItem::Server { sub_index, .. }) => self
+                .subscriptions
+                .get(sub_index)
+                .map(|s| s.id.clone())
+                .unwrap_or_default(),
             None => return,
         };
 
@@ -2427,27 +2436,18 @@ fn format_bytes(bytes: u64) -> String {
 fn parse_traffic_stats(text: &str) -> (u64, u64) {
     let mut up: u64 = 0;
     let mut down: u64 = 0;
-    let mut capture: Option<bool> = None; // Some(true)=uplink, Some(false)=downlink
 
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("name:") {
-            if t.contains("outbound>>>proxy>>>traffic>>>uplink") {
-                capture = Some(true);
-            } else if t.contains("outbound>>>proxy>>>traffic>>>downlink") {
-                capture = Some(false);
-            } else {
-                capture = None;
-            }
-        } else if t.starts_with("value:") {
-            if let Some(is_up) = capture.take() {
-                let num = t.trim_start_matches("value:").trim().trim_matches('"');
-                if let Ok(v) = num.parse::<u64>() {
-                    if is_up {
-                        up = v;
-                    } else {
-                        down = v;
-                    }
+    // Parse JSON format from xray api statsquery
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
+        if let Some(stats) = json.get("stat").and_then(|s| s.as_array()) {
+            for stat in stats {
+                let name = stat.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                let value = stat.get("value").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                if name == "outbound>>>proxy>>>traffic>>>uplink" {
+                    up = value;
+                } else if name == "outbound>>>proxy>>>traffic>>>downlink" {
+                    down = value;
                 }
             }
         }
