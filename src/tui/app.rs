@@ -223,8 +223,8 @@ impl ServerForm {
 
 // --- Subscription Form ---
 
-const SUB_FIELD_NAMES: &[&str] = &["Remarks", "URL"];
-const SUB_FIELD_COUNT: usize = 2;
+const SUB_FIELD_NAMES: &[&str] = &["Remarks", "URL", "Filter (regex)"];
+const SUB_FIELD_COUNT: usize = 3;
 
 struct SubForm {
     fields: [String; SUB_FIELD_COUNT],
@@ -243,7 +243,11 @@ impl SubForm {
 
     fn from_sub(sub: &SubItem) -> Self {
         Self {
-            fields: [sub.remarks.clone(), sub.url.clone()],
+            fields: [
+                sub.remarks.clone(),
+                sub.url.clone(),
+                sub.filter.clone().unwrap_or_default(),
+            ],
             active_field: 0,
             editing_id: Some(sub.id.clone()),
         }
@@ -261,13 +265,27 @@ impl SubForm {
             remarks
         };
 
-        if let Some(ref id) = self.editing_id {
-            let mut sub = SubItem::new(url, remarks);
-            sub.id = id.clone();
-            Ok(sub)
+        let filter = {
+            let s = self.fields[2].trim();
+            if s.is_empty() {
+                None
+            } else {
+                // Validate regex
+                regex::Regex::new(s)
+                    .map_err(|e| anyhow::anyhow!("Invalid filter regex: {}", e))?;
+                Some(s.to_string())
+            }
+        };
+
+        let mut sub = if let Some(ref id) = self.editing_id {
+            let mut s = SubItem::new(url, remarks);
+            s.id = id.clone();
+            s
         } else {
-            Ok(SubItem::new(url, remarks))
-        }
+            SubItem::new(url, remarks)
+        };
+        sub.filter = filter;
+        Ok(sub)
     }
 }
 
@@ -1144,6 +1162,7 @@ impl App {
                     if let Some(existing) = subs.iter_mut().find(|s| s.id == sub.id) {
                         existing.remarks = sub.remarks;
                         existing.url = sub.url;
+                        existing.filter = sub.filter;
                     }
                     storage::save_subscriptions(&subs)
                 } else {
