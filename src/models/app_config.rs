@@ -136,12 +136,45 @@ pub enum OutputFormat {
     Plain,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutingMode {
+    #[default]
+    Rule,
+    Global,
+    Direct,
+}
+
+impl std::fmt::Display for RoutingMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RoutingMode::Rule => write!(f, "rule"),
+            RoutingMode::Global => write!(f, "global"),
+            RoutingMode::Direct => write!(f, "direct"),
+        }
+    }
+}
+
+impl std::str::FromStr for RoutingMode {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "rule" => Ok(RoutingMode::Rule),
+            "global" => Ok(RoutingMode::Global),
+            "direct" => Ok(RoutingMode::Direct),
+            _ => Err(anyhow::anyhow!("Invalid routing mode: {}. Valid: rule, global, direct", s)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutingPrefs {
     #[serde(default = "default_domain_strategy")]
     pub domain_strategy: String,
     #[serde(default = "default_active_ruleset")]
     pub active_ruleset: String,
+    #[serde(default)]
+    pub routing_mode: RoutingMode,
 }
 
 impl Default for RoutingPrefs {
@@ -149,6 +182,7 @@ impl Default for RoutingPrefs {
         Self {
             domain_strategy: "AsIs".to_string(),
             active_ruleset: "default-bypass-cn".to_string(),
+            routing_mode: RoutingMode::Rule,
         }
     }
 }
