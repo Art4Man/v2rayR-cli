@@ -38,6 +38,36 @@ enum Mode {
     ServerForm,
     SubForm,
     Settings,
+    Search,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum SortMode {
+    #[default]
+    Default,
+    Name,
+    Latency,
+    Protocol,
+}
+
+impl SortMode {
+    fn next(self) -> Self {
+        match self {
+            SortMode::Default => SortMode::Name,
+            SortMode::Name => SortMode::Latency,
+            SortMode::Latency => SortMode::Protocol,
+            SortMode::Protocol => SortMode::Default,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SortMode::Default => "Default",
+            SortMode::Name => "Name",
+            SortMode::Latency => "Latency",
+            SortMode::Protocol => "Protocol",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -223,8 +253,8 @@ impl ServerForm {
 
 // --- Subscription Form ---
 
-const SUB_FIELD_NAMES: &[&str] = &["Remarks", "URL"];
-const SUB_FIELD_COUNT: usize = 2;
+const SUB_FIELD_NAMES: &[&str] = &["Remarks", "URL", "Filter (regex)"];
+const SUB_FIELD_COUNT: usize = 3;
 
 struct SubForm {
     fields: [String; SUB_FIELD_COUNT],
@@ -243,7 +273,11 @@ impl SubForm {
 
     fn from_sub(sub: &SubItem) -> Self {
         Self {
-            fields: [sub.remarks.clone(), sub.url.clone()],
+            fields: [
+                sub.remarks.clone(),
+                sub.url.clone(),
+                sub.filter.clone().unwrap_or_default(),
+            ],
             active_field: 0,
             editing_id: Some(sub.id.clone()),
         }
@@ -261,13 +295,27 @@ impl SubForm {
             remarks
         };
 
-        if let Some(ref id) = self.editing_id {
-            let mut sub = SubItem::new(url, remarks);
-            sub.id = id.clone();
-            Ok(sub)
+        let filter = {
+            let s = self.fields[2].trim();
+            if s.is_empty() {
+                None
+            } else {
+                // Validate regex
+                regex::Regex::new(s)
+                    .map_err(|e| anyhow::anyhow!("Invalid filter regex: {}", e))?;
+                Some(s.to_string())
+            }
+        };
+
+        let mut sub = if let Some(ref id) = self.editing_id {
+            let mut s = SubItem::new(url, remarks);
+            s.id = id.clone();
+            s
         } else {
-            Ok(SubItem::new(url, remarks))
-        }
+            SubItem::new(url, remarks)
+        };
+        sub.filter = filter;
+        Ok(sub)
     }
 }
 
@@ -463,6 +511,7 @@ impl SettingsForm {
             routing: RoutingPrefs {
                 domain_strategy: self.fields[14].clone(),
                 active_ruleset: existing.routing.active_ruleset,
+                routing_mode: existing.routing.routing_mode,
             },
             fragment: FragmentConfig {
                 enabled: self.fields[15] == "true",
@@ -555,6 +604,10 @@ struct App {
     // Table scroll state
     servers_table_state: TableState,
     subs_table_state: TableState,
+    // Search & sort
+    search_query: String,
+    display_indices: Vec<usize>,
+    sort_mode: SortMode,
 }
 
 impl App {
@@ -570,6 +623,7 @@ impl App {
         };
 
         let installed_version = core_updater::get_installed_version();
+        let server_count = servers.len();
 
         Ok(Self {
             active_tab: Tab::Servers,
@@ -610,6 +664,9 @@ impl App {
             last_liveness_check: std::time::Instant::now(),
             servers_table_state: TableState::default().with_selected(0),
             subs_table_state: TableState::default().with_selected(0),
+            search_query: String::new(),
+            display_indices: (0..server_count).collect(),
+            sort_mode: SortMode::Default,
         })
     }
 
@@ -638,8 +695,8 @@ impl App {
     fn select_next(&mut self) {
         match self.active_tab {
             Tab::Servers => {
-                if !self.servers.is_empty() {
-                    self.selected = (self.selected + 1) % self.servers.len();
+                if !self.display_indices.is_empty() {
+                    self.selected = (self.selected + 1) % self.display_indices.len();
                     self.servers_table_state.select(Some(self.selected));
                     self.confirm_delete = false;
                 }
@@ -659,11 +716,11 @@ impl App {
     fn select_prev(&mut self) {
         match self.active_tab {
             Tab::Servers => {
-                if !self.servers.is_empty() {
+                if !self.display_indices.is_empty() {
                     self.selected = self
                         .selected
                         .checked_sub(1)
-                        .unwrap_or(self.servers.len() - 1);
+                        .unwrap_or(self.display_indices.len() - 1);
                     self.servers_table_state.select(Some(self.selected));
                     self.confirm_delete = false;
                 }
@@ -680,6 +737,77 @@ impl App {
         }
     }
 
+    fn compute_display_indices(&mut self) {
+        let mut indices: Vec<usize> = (0..self.servers.len()).collect();
+
+        // Filter by search query
+        if !self.search_query.is_empty() {
+            let q = self.search_query.to_lowercase();
+            indices.retain(|&i| {
+                let s = &self.servers[i];
+                s.remarks.to_lowercase().contains(&q)
+                    || s.address.to_lowercase().contains(&q)
+                    || s.config_type.to_string().to_lowercase().contains(&q)
+                    || s.network.to_string().to_lowercase().contains(&q)
+            });
+        }
+
+        // Sort
+        match self.sort_mode {
+            SortMode::Default => {}
+            SortMode::Name => {
+                indices.sort_by(|&a, &b| {
+                    self.servers[a]
+                        .remarks
+                        .to_lowercase()
+                        .cmp(&self.servers[b].remarks.to_lowercase())
+                });
+            }
+            SortMode::Latency => {
+                indices.sort_by(|&a, &b| {
+                    let lat_a = self.parse_latency_ms(&self.servers[a].id);
+                    let lat_b = self.parse_latency_ms(&self.servers[b].id);
+                    lat_a.cmp(&lat_b)
+                });
+            }
+            SortMode::Protocol => {
+                indices.sort_by(|&a, &b| {
+                    self.servers[a]
+                        .config_type
+                        .to_string()
+                        .cmp(&self.servers[b].config_type.to_string())
+                });
+            }
+        }
+
+        self.display_indices = indices;
+
+        // Clamp selected
+        if self.display_indices.is_empty() {
+            self.selected = 0;
+        } else if self.selected >= self.display_indices.len() {
+            self.selected = self.display_indices.len() - 1;
+        }
+        self.servers_table_state.select(Some(self.selected));
+    }
+
+    fn parse_latency_ms(&self, server_id: &str) -> u32 {
+        self.latency_results
+            .get(server_id)
+            .and_then(|s| s.trim_end_matches("ms").parse::<u32>().ok())
+            .or_else(|| {
+                self.servers
+                    .iter()
+                    .find(|s| s.id == server_id)
+                    .and_then(|s| s.latency)
+            })
+            .unwrap_or(u32::MAX)
+    }
+
+    fn actual_server_index(&self) -> Option<usize> {
+        self.display_indices.get(self.selected).copied()
+    }
+
     fn refresh(&mut self) {
         self.servers = storage::load_servers().unwrap_or_default();
         self.subscriptions = storage::load_subscriptions().unwrap_or_default();
@@ -687,9 +815,7 @@ impl App {
         if self.connected_pid.is_none() {
             self.connected_server_id = None;
         }
-        if self.selected >= self.servers.len() && !self.servers.is_empty() {
-            self.selected = self.servers.len() - 1;
-        }
+        self.compute_display_indices();
         let tree_len = self.build_sub_tree().len();
         if self.sub_selected >= tree_len && tree_len > 0 {
             self.sub_selected = tree_len - 1;
@@ -698,12 +824,15 @@ impl App {
     }
 
     fn connect_selected(&mut self) {
-        if self.servers.is_empty() {
-            self.set_error("No servers available");
-            return;
-        }
+        let idx = match self.actual_server_index() {
+            Some(i) => i,
+            None => {
+                self.set_error("No servers available");
+                return;
+            }
+        };
 
-        let profile = self.servers[self.selected].clone();
+        let profile = self.servers[idx].clone();
         let config = match storage::load_config() {
             Ok(c) => c,
             Err(e) => {
@@ -877,6 +1006,43 @@ impl App {
         }
     }
 
+    fn set_routing_mode(&mut self, mode: crate::models::app_config::RoutingMode) {
+        let mut config = match storage::load_config() {
+            Ok(c) => c,
+            Err(e) => {
+                self.set_error(&format!("Config error: {}", e));
+                return;
+            }
+        };
+
+        if config.routing.routing_mode == mode {
+            return;
+        }
+
+        config.routing.routing_mode = mode;
+
+        if let Err(e) = storage::save_config(&config) {
+            self.set_error(&format!("Failed to save: {}", e));
+            return;
+        }
+
+        let label = format!("{}", mode).to_uppercase();
+
+        // If connected, trigger reconnect with new routing
+        if self.connected_pid.is_some() {
+            if let Some(ref server_id) = self.connected_server_id.clone() {
+                if let Some(server) = self.servers.iter().find(|s| &s.id == server_id) {
+                    let profile = server.clone();
+                    self.pending_action = Some(PendingAction::Connect(profile, config));
+                    self.set_info(&format!("Routing: {} — reconnecting...", label));
+                    return;
+                }
+            }
+        }
+
+        self.set_info(&format!("Routing: {}", label));
+    }
+
     fn delete_selected(&mut self) {
         match self.active_tab {
             Tab::Servers => self.delete_selected_server(),
@@ -886,9 +1052,10 @@ impl App {
     }
 
     fn delete_selected_server(&mut self) {
-        if self.servers.is_empty() {
-            return;
-        }
+        let idx = match self.actual_server_index() {
+            Some(i) => i,
+            None => return,
+        };
 
         if !self.confirm_delete {
             self.confirm_delete = true;
@@ -896,7 +1063,7 @@ impl App {
             return;
         }
 
-        let server = &self.servers[self.selected];
+        let server = &self.servers[idx];
         let label = server.label();
         let id = server.id.clone();
 
@@ -1067,9 +1234,11 @@ impl App {
     fn open_edit_form(&mut self) {
         match self.active_tab {
             Tab::Servers => {
-                if let Some(server) = self.servers.get(self.selected) {
-                    self.server_form = Some(ServerForm::from_profile(server));
-                    self.mode = Mode::ServerForm;
+                if let Some(&idx) = self.display_indices.get(self.selected) {
+                    if let Some(server) = self.servers.get(idx) {
+                        self.server_form = Some(ServerForm::from_profile(server));
+                        self.mode = Mode::ServerForm;
+                    }
                 }
             }
             Tab::Subscriptions => {
@@ -1144,6 +1313,7 @@ impl App {
                     if let Some(existing) = subs.iter_mut().find(|s| s.id == sub.id) {
                         existing.remarks = sub.remarks;
                         existing.url = sub.url;
+                        existing.filter = sub.filter;
                     }
                     storage::save_subscriptions(&subs)
                 } else {
@@ -1245,10 +1415,14 @@ impl App {
     }
 
     fn test_selected_latency(&mut self) {
-        if self.servers.is_empty() || self.latency_testing.is_some() {
+        if self.latency_testing.is_some() {
             return;
         }
-        let server = &self.servers[self.selected];
+        let idx = match self.actual_server_index() {
+            Some(i) => i,
+            None => return,
+        };
+        let server = &self.servers[idx];
         let id = server.id.clone();
         let address = server.address.clone();
         let port = server.port;
@@ -1993,6 +2167,7 @@ pub fn run() -> Result<()> {
                     Mode::ServerForm => handle_server_form_input(&mut app, key.code, modifiers),
                     Mode::SubForm => handle_sub_form_input(&mut app, key.code, modifiers),
                     Mode::Settings => handle_settings_input(&mut app, key.code),
+                    Mode::Search => handle_search_input(&mut app, key.code),
                 }
             }
         }
@@ -2100,6 +2275,21 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 app.toggle_tun_mode();
             }
         }
+        KeyCode::Char('1') => {
+            if app.active_tab == Tab::Servers {
+                app.set_routing_mode(crate::models::app_config::RoutingMode::Rule);
+            }
+        }
+        KeyCode::Char('2') => {
+            if app.active_tab == Tab::Servers {
+                app.set_routing_mode(crate::models::app_config::RoutingMode::Global);
+            }
+        }
+        KeyCode::Char('3') => {
+            if app.active_tab == Tab::Servers {
+                app.set_routing_mode(crate::models::app_config::RoutingMode::Direct);
+            }
+        }
         KeyCode::Char('x') => app.delete_selected(),
         KeyCode::Char('a') => app.open_add_form(),
         KeyCode::Char('e') => {
@@ -2117,8 +2307,8 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
             app.confirm_delete = false;
         }
         KeyCode::Char('G') | KeyCode::End => {
-            if !app.servers.is_empty() && app.active_tab == Tab::Servers {
-                app.selected = app.servers.len() - 1;
+            if !app.display_indices.is_empty() && app.active_tab == Tab::Servers {
+                app.selected = app.display_indices.len() - 1;
                 app.servers_table_state.select(Some(app.selected));
             }
             if !app.subscriptions.is_empty() && app.active_tab == Tab::Subscriptions {
@@ -2131,6 +2321,23 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char(' ') => {
             if app.active_tab == Tab::Subscriptions {
                 app.toggle_selected_sub_enabled();
+            }
+        }
+        KeyCode::Char('/') => {
+            if app.active_tab == Tab::Servers {
+                app.search_query.clear();
+                app.compute_display_indices();
+                app.mode = Mode::Search;
+            }
+        }
+        KeyCode::Char('s') => {
+            if app.active_tab == Tab::Servers {
+                app.sort_mode = app.sort_mode.next();
+                app.compute_display_indices();
+                app.set_info_transient(
+                    &format!("Sort: {}", app.sort_mode.label()),
+                    std::time::Duration::from_secs(2),
+                );
             }
         }
         KeyCode::Esc => {
@@ -2301,6 +2508,43 @@ fn handle_settings_input(app: &mut App, key: KeyCode) {
     }
 }
 
+fn handle_search_input(app: &mut App, key: KeyCode) {
+    match key {
+        KeyCode::Esc => {
+            app.search_query.clear();
+            app.compute_display_indices();
+            app.mode = Mode::Normal;
+        }
+        KeyCode::Enter => {
+            app.mode = Mode::Normal;
+        }
+        KeyCode::Backspace => {
+            app.search_query.pop();
+            app.compute_display_indices();
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            if !app.display_indices.is_empty() {
+                app.selected = (app.selected + 1) % app.display_indices.len();
+                app.servers_table_state.select(Some(app.selected));
+            }
+        }
+        KeyCode::Up | KeyCode::BackTab => {
+            if !app.display_indices.is_empty() {
+                app.selected = app
+                    .selected
+                    .checked_sub(1)
+                    .unwrap_or(app.display_indices.len() - 1);
+                app.servers_table_state.select(Some(app.selected));
+            }
+        }
+        KeyCode::Char(c) => {
+            app.search_query.push(c);
+            app.compute_display_indices();
+        }
+        _ => {}
+    }
+}
+
 // --- UI Rendering ---
 
 fn ui(f: &mut Frame, app: &mut App) {
@@ -2351,6 +2595,7 @@ fn ui(f: &mut Frame, app: &mut App) {
             " Esc:cancel  Ctrl+S:save  Enter:next/save  Tab/↓:next  Shift+Tab/↑:prev  ←/→:cycle"
         }
         Mode::Settings => " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults",
+        Mode::Search => " Esc:clear  Enter:keep filter  ↑↓:navigate  Type to search...",
         Mode::Normal => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh",
     };
     let help_bar = Paragraph::new(help)
@@ -2370,7 +2615,7 @@ fn ui(f: &mut Frame, app: &mut App) {
                 render_sub_form(f, form, f.area());
             }
         }
-        Mode::Normal | Mode::Settings => {}
+        Mode::Normal | Mode::Settings | Mode::Search => {}
     }
 }
 
@@ -2531,8 +2776,9 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
     let hints = match app.mode {
         Mode::ServerForm | Mode::SubForm => "",
         Mode::Settings => " e:edit  r:reset",
+        Mode::Search => " Type to filter  Enter:keep  Esc:clear  ↑↓:navigate",
         Mode::Normal => match app.active_tab {
-            Tab::Servers => " c:connect  d:disconnect  t:TUN  ^V:paste  ^R:ping  ^T:ping all",
+            Tab::Servers => " c:connect  d:disconnect  t:TUN  1/2/3:route  /:search  s:sort  ^R:ping  ^T:ping all",
             Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
             Tab::Settings => " e:edit settings",
             Tab::Update => " u:check updates  i:install",
@@ -2562,6 +2808,12 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         ""
     };
 
+    let routing_indicator = match config.routing.routing_mode {
+        crate::models::app_config::RoutingMode::Global => " | GLOBAL",
+        crate::models::app_config::RoutingMode::Direct => " | DIRECT",
+        crate::models::app_config::RoutingMode::Rule => "",
+    };
+
     let (status_text, style) = if let Some(pid) = app.connected_pid {
         let server_name = app
             .connected_server_id
@@ -2571,12 +2823,12 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
             .unwrap_or_else(|| "unknown".to_string());
 
         let text = format!(
-            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}",
-            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator
+            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}{}",
+            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator, routing_indicator
         );
         (text, Style::default().fg(Color::Green))
     } else {
-        let text = format!(" Disconnected{}", tun_indicator);
+        let text = format!(" Disconnected{}{}", tun_indicator, routing_indicator);
         (text, Style::default().fg(Color::Red))
     };
 
@@ -2656,11 +2908,12 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
     .bottom_margin(1);
 
     let rows: Vec<Row> = app
-        .servers
+        .display_indices
         .iter()
         .enumerate()
-        .map(|(i, s)| {
-            let is_selected = i == app.selected;
+        .map(|(display_idx, &real_idx)| {
+            let s = &app.servers[real_idx];
+            let is_selected = display_idx == app.selected;
             let is_connected = app.connected_server_id.as_deref() == Some(&s.id);
 
             let indicator = if is_connected {
@@ -2690,7 +2943,7 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
 
             Row::new(vec![
                 indicator.to_string(),
-                format!("{}", i + 1),
+                format!("{}", real_idx + 1),
                 s.label(),
                 format!("{}:{}", s.address, s.port),
                 s.config_type.to_string(),
@@ -2713,13 +2966,27 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(10),
     ];
 
+    // Build title with filter/sort info
+    let title = {
+        let total = app.servers.len();
+        let shown = app.display_indices.len();
+        let mut t = if shown < total {
+            format!(" Servers ({}/{}) ", shown, total)
+        } else {
+            format!(" Servers ({}) ", total)
+        };
+        if !app.search_query.is_empty() {
+            t.push_str(&format!("[/{}] ", app.search_query));
+        }
+        if app.sort_mode != SortMode::Default {
+            t.push_str(&format!("[{}] ", app.sort_mode.label()));
+        }
+        t
+    };
+
     let table = Table::new(rows, widths)
         .header(header)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Servers ({}) ", app.servers.len())),
-        )
+        .block(Block::default().borders(Borders::ALL).title(title))
         .row_highlight_style(Style::default());
 
     app.servers_table_state.select(Some(app.selected));

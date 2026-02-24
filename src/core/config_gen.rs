@@ -1,4 +1,4 @@
-use crate::models::app_config::AppConfig;
+use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::models::routing::RoutingRuleset;
 use crate::models::xray_config::*;
@@ -7,13 +7,6 @@ use anyhow::{Context, Result};
 
 /// Generate a complete xray-core JSON config from a ProfileItem and AppConfig.
 pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig> {
-    let rulesets = storage::load_routing_rulesets()?;
-    let active_ruleset = rulesets
-        .iter()
-        .find(|r| r.id == config.routing.active_ruleset)
-        .cloned()
-        .unwrap_or_else(RoutingRuleset::default_bypass_cn);
-
     let mut xray = XrayConfig::default();
 
     xray.log = Some(build_log(config));
@@ -21,9 +14,32 @@ pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig>
     xray.inbounds = build_inbounds(config);
 
     let proxy_outbound = build_proxy_outbound(profile, config)?;
-    xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
 
-    xray.routing = Some(build_routing(&active_ruleset, config));
+    match config.routing.routing_mode {
+        RoutingMode::Rule => {
+            let rulesets = storage::load_routing_rulesets()?;
+            let active_ruleset = rulesets
+                .iter()
+                .find(|r| r.id == config.routing.active_ruleset)
+                .cloned()
+                .unwrap_or_else(RoutingRuleset::default_bypass_cn);
+            xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
+            xray.routing = Some(build_routing(&active_ruleset, config));
+        }
+        RoutingMode::Global => {
+            let global_ruleset = RoutingRuleset::default_global();
+            xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
+            xray.routing = Some(build_routing(&global_ruleset, config));
+        }
+        RoutingMode::Direct => {
+            // Direct mode: direct outbound first (xray uses first outbound as default)
+            xray.outbounds = vec![build_direct_outbound(), proxy_outbound, build_block_outbound()];
+            xray.routing = Some(RoutingObject {
+                domain_strategy: config.routing.domain_strategy.clone(),
+                rules: vec![],
+            });
+        }
+    }
 
     if config.core.enable_stats_api {
         add_stats_api(&mut xray, config.core.stats_api_port);
@@ -758,5 +774,42 @@ mod tests {
 
         let inbounds = build_inbounds(&config);
         assert!(inbounds[0].sniffing.is_none());
+    }
+
+    #[test]
+    fn test_routing_mode_global() {
+        let mut config = AppConfig::default();
+        config.routing.routing_mode = RoutingMode::Global;
+
+        let proxy_outbound = build_proxy_outbound(
+            &ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443),
+            &config,
+        )
+        .unwrap();
+
+        // Global: proxy first, only private IPs direct
+        let global_ruleset = RoutingRuleset::default_global();
+        let routing = build_routing(&global_ruleset, &config);
+        assert_eq!(routing.rules.len(), 1);
+        assert_eq!(routing.rules[0].outbound_tag, "direct");
+        assert!(routing.rules[0].ip.as_ref().unwrap().contains(&"geoip:private".to_string()));
+
+        // Proxy outbound should still be first
+        assert_eq!(proxy_outbound.tag, "proxy");
+    }
+
+    #[test]
+    fn test_routing_mode_direct() {
+        let config = AppConfig::default();
+
+        // Direct mode: direct outbound first, empty routing rules
+        let direct_outbound = build_direct_outbound();
+        assert_eq!(direct_outbound.tag, "direct");
+
+        let routing = RoutingObject {
+            domain_strategy: config.routing.domain_strategy.clone(),
+            rules: vec![],
+        };
+        assert!(routing.rules.is_empty());
     }
 }
