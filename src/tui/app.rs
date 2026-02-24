@@ -481,6 +481,7 @@ impl SettingsForm {
             routing: RoutingPrefs {
                 domain_strategy: self.fields[14].clone(),
                 active_ruleset: existing.routing.active_ruleset,
+                routing_mode: existing.routing.routing_mode,
             },
             fragment: FragmentConfig {
                 enabled: self.fields[15] == "true",
@@ -893,6 +894,43 @@ impl App {
             }
             self.set_info("TUN mode OFF — proxy on configured ports only");
         }
+    }
+
+    fn set_routing_mode(&mut self, mode: crate::models::app_config::RoutingMode) {
+        let mut config = match storage::load_config() {
+            Ok(c) => c,
+            Err(e) => {
+                self.set_error(&format!("Config error: {}", e));
+                return;
+            }
+        };
+
+        if config.routing.routing_mode == mode {
+            return;
+        }
+
+        config.routing.routing_mode = mode;
+
+        if let Err(e) = storage::save_config(&config) {
+            self.set_error(&format!("Failed to save: {}", e));
+            return;
+        }
+
+        let label = format!("{}", mode).to_uppercase();
+
+        // If connected, trigger reconnect with new routing
+        if self.connected_pid.is_some() {
+            if let Some(ref server_id) = self.connected_server_id.clone() {
+                if let Some(server) = self.servers.iter().find(|s| &s.id == server_id) {
+                    let profile = server.clone();
+                    self.pending_action = Some(PendingAction::Connect(profile, config));
+                    self.set_info(&format!("Routing: {} — reconnecting...", label));
+                    return;
+                }
+            }
+        }
+
+        self.set_info(&format!("Routing: {}", label));
     }
 
     fn delete_selected(&mut self) {
@@ -2119,6 +2157,21 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 app.toggle_tun_mode();
             }
         }
+        KeyCode::Char('1') => {
+            if app.active_tab == Tab::Servers {
+                app.set_routing_mode(crate::models::app_config::RoutingMode::Rule);
+            }
+        }
+        KeyCode::Char('2') => {
+            if app.active_tab == Tab::Servers {
+                app.set_routing_mode(crate::models::app_config::RoutingMode::Global);
+            }
+        }
+        KeyCode::Char('3') => {
+            if app.active_tab == Tab::Servers {
+                app.set_routing_mode(crate::models::app_config::RoutingMode::Direct);
+            }
+        }
         KeyCode::Char('x') => app.delete_selected(),
         KeyCode::Char('a') => app.open_add_form(),
         KeyCode::Char('e') => {
@@ -2551,7 +2604,7 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
         Mode::ServerForm | Mode::SubForm => "",
         Mode::Settings => " e:edit  r:reset",
         Mode::Normal => match app.active_tab {
-            Tab::Servers => " c:connect  d:disconnect  t:TUN  ^V:paste  ^R:ping  ^T:ping all",
+            Tab::Servers => " c:connect  d:disconnect  t:TUN  1/2/3:route  ^V:paste  ^R:ping  ^T:ping all",
             Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
             Tab::Settings => " e:edit settings",
             Tab::Update => " u:check updates  i:install",
@@ -2581,6 +2634,12 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         ""
     };
 
+    let routing_indicator = match config.routing.routing_mode {
+        crate::models::app_config::RoutingMode::Global => " | GLOBAL",
+        crate::models::app_config::RoutingMode::Direct => " | DIRECT",
+        crate::models::app_config::RoutingMode::Rule => "",
+    };
+
     let (status_text, style) = if let Some(pid) = app.connected_pid {
         let server_name = app
             .connected_server_id
@@ -2590,12 +2649,12 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
             .unwrap_or_else(|| "unknown".to_string());
 
         let text = format!(
-            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}",
-            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator
+            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}{}",
+            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator, routing_indicator
         );
         (text, Style::default().fg(Color::Green))
     } else {
-        let text = format!(" Disconnected{}", tun_indicator);
+        let text = format!(" Disconnected{}{}", tun_indicator, routing_indicator);
         (text, Style::default().fg(Color::Red))
     };
 

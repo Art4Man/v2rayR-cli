@@ -66,6 +66,9 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                 "routing.active_ruleset" => {
                     config.routing.active_ruleset = value;
                 }
+                "routing.mode" => {
+                    config.routing.routing_mode = value.parse().map_err(|e: anyhow::Error| anyhow::anyhow!("{}", e))?;
+                }
                 "general.tun_mode" => {
                     config.general.tun_mode = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
