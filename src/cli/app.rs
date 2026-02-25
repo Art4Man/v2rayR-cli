@@ -271,6 +271,9 @@ pub enum CoreCommands {
 
     /// Show xray-core binary path
     Path,
+
+    /// Update geo data files (geoip.dat and geosite.dat)
+    UpdateGeo,
 }
 
 #[derive(Subcommand)]
