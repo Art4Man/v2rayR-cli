@@ -130,15 +130,48 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
 
 pub fn load_routing_rulesets() -> Result<Vec<RoutingRuleset>> {
     let path = paths::config_dir().join("routing_rulesets.json");
-    let rulesets: Vec<RoutingRuleset> = read_json_file(&path)?;
+    let mut rulesets: Vec<RoutingRuleset> = read_json_file(&path)?;
+
     if rulesets.is_empty() {
         let defaults = vec![
             RoutingRuleset::default_bypass_cn(),
+            RoutingRuleset::default_bypass_iran(),
+            RoutingRuleset::default_bypass_russia(),
             RoutingRuleset::default_global(),
         ];
         write_json_file(&path, &defaults)?;
         return Ok(defaults);
     }
+
+    // Migration: ensure all default presets exist
+    let required_ids = vec![
+        "default-bypass-cn",
+        "default-bypass-iran",
+        "default-bypass-russia",
+        "default-global",
+    ];
+
+    let mut modified = false;
+    for required_id in required_ids {
+        if !rulesets.iter().any(|r| r.id == required_id) {
+            match required_id {
+                "default-bypass-iran" => {
+                    rulesets.push(RoutingRuleset::default_bypass_iran());
+                    modified = true;
+                }
+                "default-bypass-russia" => {
+                    rulesets.push(RoutingRuleset::default_bypass_russia());
+                    modified = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if modified {
+        write_json_file(&path, &rulesets)?;
+    }
+
     Ok(rulesets)
 }
 
