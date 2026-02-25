@@ -34,9 +34,22 @@ pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig>
         RoutingMode::Direct => {
             // Direct mode: direct outbound first (xray uses first outbound as default)
             xray.outbounds = vec![build_direct_outbound(), proxy_outbound, build_block_outbound()];
+            let mut rules = vec![];
+            if config.dns.fake_ip {
+                rules.push(RoutingRuleObject {
+                    rule_type: "field".to_string(),
+                    outbound_tag: "proxy".to_string(),
+                    domain: None,
+                    ip: Some(vec!["198.18.0.0/15".to_string()]),
+                    port: None,
+                    protocol: None,
+                    network: None,
+                    inbound_tag: None,
+                });
+            }
             xray.routing = Some(RoutingObject {
                 domain_strategy: config.routing.domain_strategy.clone(),
-                rules: vec![],
+                rules,
             });
         }
     }
@@ -123,9 +136,19 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
     };
 
     let sniffing = if config.inbound.sniffing {
+        let mut dest_override = config.inbound.dest_override.clone();
+        let route_only = if config.dns.fake_ip {
+            if !dest_override.contains(&"fakedns".to_string()) {
+                dest_override.insert(0, "fakedns".to_string());
+            }
+            Some(true)
+        } else {
+            None
+        };
         Some(SniffingObject {
             enabled: true,
-            dest_override: config.inbound.dest_override.clone(),
+            dest_override,
+            route_only,
         })
     } else {
         None
@@ -172,8 +195,12 @@ fn build_inbounds(config: &AppConfig) -> Vec<InboundObject> {
                     if !overrides.contains(&"quic".to_string()) {
                         overrides.push("quic".to_string());
                     }
+                    if config.dns.fake_ip && !overrides.contains(&"fakedns".to_string()) {
+                        overrides.insert(0, "fakedns".to_string());
+                    }
                     overrides
                 },
+                route_only: if config.dns.fake_ip { Some(true) } else { None },
             }),
         });
     }
@@ -412,7 +439,7 @@ fn build_block_outbound() -> OutboundObject {
 }
 
 fn build_routing(ruleset: &RoutingRuleset, config: &AppConfig) -> RoutingObject {
-    let rules = ruleset
+    let mut rules: Vec<RoutingRuleObject> = ruleset
         .rules
         .iter()
         .filter(|r| r.enabled)
@@ -427,6 +454,19 @@ fn build_routing(ruleset: &RoutingRuleset, config: &AppConfig) -> RoutingObject 
             inbound_tag: None,
         })
         .collect();
+
+    if config.dns.fake_ip {
+        rules.insert(0, RoutingRuleObject {
+            rule_type: "field".to_string(),
+            outbound_tag: "proxy".to_string(),
+            domain: None,
+            ip: Some(vec!["198.18.0.0/15".to_string()]),
+            port: None,
+            protocol: None,
+            network: None,
+            inbound_tag: None,
+        });
+    }
 
     RoutingObject {
         domain_strategy: config.routing.domain_strategy.clone(),
@@ -811,5 +851,117 @@ mod tests {
             rules: vec![],
         };
         assert!(routing.rules.is_empty());
+    }
+
+    #[test]
+    fn test_fakeip_sets_route_only_on_sniffing() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+        config.inbound.sniffing = true;
+
+        let inbounds = build_inbounds(&config);
+        let sniff = inbounds[0].sniffing.as_ref().unwrap();
+        assert_eq!(sniff.route_only, Some(true));
+    }
+
+    #[test]
+    fn test_fakeip_prepends_fakedns_to_dest_override() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+        config.inbound.sniffing = true;
+        config.inbound.dest_override = vec!["http".to_string(), "tls".to_string()];
+
+        let inbounds = build_inbounds(&config);
+        let sniff = inbounds[0].sniffing.as_ref().unwrap();
+        assert_eq!(sniff.dest_override[0], "fakedns");
+        assert!(sniff.dest_override.contains(&"http".to_string()));
+        assert!(sniff.dest_override.contains(&"tls".to_string()));
+    }
+
+    #[test]
+    fn test_fakeip_no_duplicate_fakedns() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+        config.inbound.sniffing = true;
+        config.inbound.dest_override = vec!["fakedns".to_string(), "http".to_string()];
+
+        let inbounds = build_inbounds(&config);
+        let sniff = inbounds[0].sniffing.as_ref().unwrap();
+        let fakedns_count = sniff.dest_override.iter().filter(|&x| x == "fakedns").count();
+        assert_eq!(fakedns_count, 1);
+    }
+
+    #[test]
+    fn test_no_fakeip_no_route_only() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = false;
+        config.inbound.sniffing = true;
+
+        let inbounds = build_inbounds(&config);
+        let sniff = inbounds[0].sniffing.as_ref().unwrap();
+        assert_eq!(sniff.route_only, None);
+    }
+
+    #[test]
+    fn test_fakeip_routing_rule_injected() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+        config.routing.routing_mode = RoutingMode::Rule;
+
+        let proxy_outbound = build_proxy_outbound(
+            &ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443),
+            &config,
+        )
+        .unwrap();
+
+        let ruleset = RoutingRuleset::default_bypass_cn();
+        let routing = build_routing(&ruleset, &config);
+
+        // First rule should be the FakeIP rule
+        assert_eq!(routing.rules[0].rule_type, "field");
+        assert_eq!(routing.rules[0].outbound_tag, "proxy");
+        assert_eq!(
+            routing.rules[0].ip,
+            Some(vec!["198.18.0.0/15".to_string()])
+        );
+    }
+
+    #[test]
+    fn test_no_fakeip_no_routing_rule() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = false;
+        config.routing.routing_mode = RoutingMode::Rule;
+
+        let ruleset = RoutingRuleset::default_bypass_cn();
+        let routing = build_routing(&ruleset, &config);
+
+        // First rule should NOT be the FakeIP rule
+        let has_fakeip_rule = routing
+            .rules
+            .iter()
+            .any(|r| r.ip.as_ref().map_or(false, |ips| ips.contains(&"198.18.0.0/15".to_string())));
+        assert!(!has_fakeip_rule);
+    }
+
+    #[test]
+    fn test_fakeip_route_only_serializes_correctly() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+        config.inbound.sniffing = true;
+
+        let inbounds = build_inbounds(&config);
+        let json = serde_json::to_string(&inbounds[0]).unwrap();
+        assert!(json.contains("\"routeOnly\":true"));
+    }
+
+    #[test]
+    fn test_no_route_only_omitted_from_json() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = false;
+        config.inbound.sniffing = true;
+
+        let inbounds = build_inbounds(&config);
+        let json = serde_json::to_string(&inbounds[0]).unwrap();
+        assert!(!json.contains("routeOnly"));
     }
 }
