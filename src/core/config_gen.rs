@@ -964,4 +964,25 @@ mod tests {
         let json = serde_json::to_string(&inbounds[0]).unwrap();
         assert!(!json.contains("routeOnly"));
     }
+
+    #[test]
+    fn test_full_config_with_fakeip() {
+        let mut config = AppConfig::default();
+        config.dns.fake_ip = true;
+        config.inbound.sniffing = true;
+
+        let profile = ProfileItem::new(ConfigType::VLESS, "example.com".to_string(), 443);
+        let xray = generate(&profile, &config).unwrap();
+
+        let json = serde_json::to_string_pretty(&xray).unwrap();
+
+        // Print the full config for manual inspection
+        println!("\n=== FULL CONFIG WITH FAKEIP ENABLED ===\n{}\n", json);
+
+        // Verify critical parts are present
+        assert!(json.contains("\"routeOnly\": true"), "Missing routeOnly in sniffing");
+        assert!(json.contains("\"fakedns\""), "Missing fakedns in destOverride");
+        assert!(json.contains("\"198.18.0.0/15\""), "Missing FakeIP routing rule");
+        assert!(json.contains("\"outboundTag\": \"proxy\""), "Missing proxy outbound tag in FakeIP rule");
+    }
 }
