@@ -612,6 +612,8 @@ struct App {
     // Ruleset selector state
     ruleset_list: Vec<(String, String)>,  // (id, remarks)
     ruleset_selected: usize,
+    // Ruleset cache for status bar (avoid disk I/O every frame)
+    ruleset_cache: HashMap<String, String>,  // id -> remarks
 }
 
 impl App {
@@ -629,7 +631,7 @@ impl App {
         let installed_version = core_updater::get_installed_version();
         let server_count = servers.len();
 
-        Ok(Self {
+        let mut app = Self {
             active_tab: Tab::Servers,
             servers,
             subscriptions,
@@ -673,7 +675,13 @@ impl App {
             sort_mode: SortMode::Default,
             ruleset_list: Vec::new(),
             ruleset_selected: 0,
-        })
+            ruleset_cache: HashMap::new(),
+        };
+
+        // Initialize ruleset cache on startup (no disk I/O in render loop)
+        app.cache_rulesets();
+
+        Ok(app)
     }
 
     fn next_tab(&mut self) {
@@ -1729,6 +1737,21 @@ impl App {
         self.status_expires_at = None;
     }
 
+    fn cache_rulesets(&mut self) {
+        match storage::load_routing_rulesets() {
+            Ok(rulesets) => {
+                self.ruleset_cache = rulesets
+                    .into_iter()
+                    .map(|r| (r.id, r.remarks))
+                    .collect();
+            }
+            Err(_) => {
+                // Cache remains as-is on error; status bar uses empty string fallback
+                self.ruleset_cache.clear();
+            }
+        }
+    }
+
     fn open_ruleset_selector(&mut self) {
         match storage::load_routing_rulesets() {
             Ok(rulesets) => {
@@ -2595,7 +2618,7 @@ fn handle_ruleset_selector_input(app: &mut App, key: KeyCode) {
             }
         }
         KeyCode::Enter => {
-            if let Some((id, remarks)) = app.ruleset_list.get(app.ruleset_selected) {
+            if let Some((id, remarks)) = app.ruleset_list.get(app.ruleset_selected).cloned() {
                 let mut config = match storage::load_config() {
                     Ok(c) => c,
                     Err(e) => {
@@ -2610,6 +2633,9 @@ fn handle_ruleset_selector_input(app: &mut App, key: KeyCode) {
                     app.set_error(&format!("Failed to save: {}", e));
                     return;
                 }
+
+                // Refresh cache to keep status bar in sync
+                app.cache_rulesets();
 
                 // If connected, trigger reconnect with new ruleset
                 if app.connected_pid.is_some() {
@@ -2963,17 +2989,12 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         crate::models::app_config::RoutingMode::Rule => "",
     };
 
+    // Use cached ruleset names to avoid disk I/O on every frame render
     let ruleset_indicator = if config.routing.active_ruleset != "default-bypass-cn" {
-        match storage::load_routing_rulesets() {
-            Ok(rulesets) => {
-                if let Some(ruleset) = rulesets.iter().find(|r| r.id == config.routing.active_ruleset) {
-                    format!(" | {}", ruleset.remarks)
-                } else {
-                    String::new()
-                }
-            }
-            Err(_) => String::new(),
-        }
+        app.ruleset_cache
+            .get(&config.routing.active_ruleset)
+            .map(|remarks| format!(" | {}", remarks))
+            .unwrap_or_default()
     } else {
         String::new()
     };
