@@ -39,6 +39,7 @@ enum Mode {
     SubForm,
     Settings,
     Search,
+    RulesetSelector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -608,6 +609,9 @@ struct App {
     search_query: String,
     display_indices: Vec<usize>,
     sort_mode: SortMode,
+    // Ruleset selector state
+    ruleset_list: Vec<(String, String)>,  // (id, remarks)
+    ruleset_selected: usize,
 }
 
 impl App {
@@ -667,6 +671,8 @@ impl App {
             search_query: String::new(),
             display_indices: (0..server_count).collect(),
             sort_mode: SortMode::Default,
+            ruleset_list: Vec::new(),
+            ruleset_selected: 0,
         })
     }
 
@@ -1723,6 +1729,24 @@ impl App {
         self.status_expires_at = None;
     }
 
+    fn open_ruleset_selector(&mut self) {
+        match storage::load_routing_rulesets() {
+            Ok(rulesets) => {
+                if rulesets.is_empty() {
+                    self.set_error("No rulesets available");
+                    return;
+                }
+                self.ruleset_list = rulesets
+                    .into_iter()
+                    .map(|r| (r.id, r.remarks))
+                    .collect();
+                self.ruleset_selected = 0;
+                self.mode = Mode::RulesetSelector;
+            }
+            Err(e) => self.set_error(&format!("Failed to load rulesets: {}", e)),
+        }
+    }
+
     fn check_status_expiry(&mut self) {
         if let Some(expires_at) = self.status_expires_at {
             if std::time::Instant::now() >= expires_at {
@@ -2168,6 +2192,7 @@ pub fn run() -> Result<()> {
                     Mode::SubForm => handle_sub_form_input(&mut app, key.code, modifiers),
                     Mode::Settings => handle_settings_input(&mut app, key.code),
                     Mode::Search => handle_search_input(&mut app, key.code),
+                    Mode::RulesetSelector => handle_ruleset_selector_input(&mut app, key.code),
                 }
             }
         }
@@ -2338,6 +2363,11 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                     &format!("Sort: {}", app.sort_mode.label()),
                     std::time::Duration::from_secs(2),
                 );
+            }
+        }
+        KeyCode::Char('R') => {
+            if app.active_tab == Tab::Servers {
+                app.open_ruleset_selector();
             }
         }
         KeyCode::Esc => {
@@ -2545,6 +2575,65 @@ fn handle_search_input(app: &mut App, key: KeyCode) {
     }
 }
 
+fn handle_ruleset_selector_input(app: &mut App, key: KeyCode) {
+    match key {
+        KeyCode::Esc => {
+            app.mode = Mode::Normal;
+            app.ruleset_list.clear();
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if !app.ruleset_list.is_empty() {
+                app.ruleset_selected = (app.ruleset_selected + 1) % app.ruleset_list.len();
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            if !app.ruleset_list.is_empty() {
+                app.ruleset_selected = app
+                    .ruleset_selected
+                    .checked_sub(1)
+                    .unwrap_or(app.ruleset_list.len() - 1);
+            }
+        }
+        KeyCode::Enter => {
+            if let Some((id, remarks)) = app.ruleset_list.get(app.ruleset_selected) {
+                let mut config = match storage::load_config() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        app.set_error(&format!("Config error: {}", e));
+                        return;
+                    }
+                };
+
+                config.routing.active_ruleset = id.clone();
+
+                if let Err(e) = storage::save_config(&config) {
+                    app.set_error(&format!("Failed to save: {}", e));
+                    return;
+                }
+
+                // If connected, trigger reconnect with new ruleset
+                if app.connected_pid.is_some() {
+                    if let Some(ref server_id) = app.connected_server_id.clone() {
+                        if let Some(server) = app.servers.iter().find(|s| &s.id == server_id) {
+                            let profile = server.clone();
+                            app.pending_action = Some(PendingAction::Connect(profile, config));
+                            app.set_info(&format!("Ruleset: {} — reconnecting...", remarks));
+                            app.mode = Mode::Normal;
+                            app.ruleset_list.clear();
+                            return;
+                        }
+                    }
+                }
+
+                app.set_info(&format!("Ruleset: {}", remarks));
+                app.mode = Mode::Normal;
+                app.ruleset_list.clear();
+            }
+        }
+        _ => {}
+    }
+}
+
 // --- UI Rendering ---
 
 fn ui(f: &mut Frame, app: &mut App) {
@@ -2596,6 +2685,7 @@ fn ui(f: &mut Frame, app: &mut App) {
         }
         Mode::Settings => " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults",
         Mode::Search => " Esc:clear  Enter:keep filter  ↑↓:navigate  Type to search...",
+        Mode::RulesetSelector => " j/k/↑/↓:navigate  Enter:select  Esc:cancel",
         Mode::Normal => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh",
     };
     let help_bar = Paragraph::new(help)
@@ -2614,6 +2704,9 @@ fn ui(f: &mut Frame, app: &mut App) {
             if let Some(ref form) = app.sub_form {
                 render_sub_form(f, form, f.area());
             }
+        }
+        Mode::RulesetSelector => {
+            render_ruleset_selector(f, app, f.area());
         }
         Mode::Normal | Mode::Settings | Mode::Search => {}
     }
@@ -2737,6 +2830,61 @@ fn render_sub_form(f: &mut Frame, form: &SubForm, area: Rect) {
     );
 }
 
+fn render_ruleset_selector(f: &mut Frame, app: &App, area: Rect) {
+    if app.ruleset_list.is_empty() {
+        return;
+    }
+
+    let popup_height = app.ruleset_list.len().min(15) as u16 + 4;
+    let popup_width = 50_u16;
+    let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
+    let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
+    let popup_area = Rect::new(x, y, popup_width, popup_height);
+
+    f.render_widget(Clear, popup_area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Select Ruleset ")
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(popup_area);
+    f.render_widget(block, popup_area);
+
+    let visible_rows = (inner.height as usize).saturating_sub(1);
+    let scroll_offset = if app.ruleset_selected >= visible_rows {
+        app.ruleset_selected - visible_rows + 1
+    } else {
+        0
+    };
+
+    for (i, (_, remarks)) in app
+        .ruleset_list
+        .iter()
+        .enumerate()
+        .skip(scroll_offset)
+        .take(visible_rows)
+    {
+        let row = (i - scroll_offset) as u16;
+        if row >= inner.height {
+            break;
+        }
+
+        let is_selected = i == app.ruleset_selected;
+        let indicator = if is_selected { "*" } else { " " };
+        let line = format!("{} {}", indicator, remarks);
+
+        let style = if is_selected {
+            Style::default().fg(Color::White).bg(Color::DarkGray)
+        } else {
+            Style::default().fg(Color::White)
+        };
+
+        let item_area = Rect::new(inner.x, inner.y + row, inner.width, 1);
+        let para = Paragraph::new(line).style(style);
+        f.render_widget(para, item_area);
+    }
+}
+
 fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_073_741_824 {
         format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
@@ -2777,8 +2925,9 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
         Mode::ServerForm | Mode::SubForm => "",
         Mode::Settings => " e:edit  r:reset",
         Mode::Search => " Type to filter  Enter:keep  Esc:clear  ↑↓:navigate",
+        Mode::RulesetSelector => "",
         Mode::Normal => match app.active_tab {
-            Tab::Servers => " c:connect  d:disconnect  t:TUN  1/2/3:route  /:search  s:sort  ^R:ping  ^T:ping all",
+            Tab::Servers => " c:connect  d:disconnect  t:TUN  1/2/3:route  R:ruleset  /:search  s:sort  ^R:ping  ^T:ping all",
             Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
             Tab::Settings => " e:edit settings",
             Tab::Update => " u:check updates  i:install",
@@ -2814,6 +2963,21 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         crate::models::app_config::RoutingMode::Rule => "",
     };
 
+    let ruleset_indicator = if config.routing.active_ruleset != "default-bypass-cn" {
+        match storage::load_routing_rulesets() {
+            Ok(rulesets) => {
+                if let Some(ruleset) = rulesets.iter().find(|r| r.id == config.routing.active_ruleset) {
+                    format!(" | {}", ruleset.remarks)
+                } else {
+                    String::new()
+                }
+            }
+            Err(_) => String::new(),
+        }
+    } else {
+        String::new()
+    };
+
     let (status_text, style) = if let Some(pid) = app.connected_pid {
         let server_name = app
             .connected_server_id
@@ -2823,12 +2987,12 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
             .unwrap_or_else(|| "unknown".to_string());
 
         let text = format!(
-            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}{}",
-            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator, routing_indicator
+            " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}{}{}",
+            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator, routing_indicator, ruleset_indicator
         );
         (text, Style::default().fg(Color::Green))
     } else {
-        let text = format!(" Disconnected{}{}", tun_indicator, routing_indicator);
+        let text = format!(" Disconnected{}{}{}", tun_indicator, routing_indicator, ruleset_indicator);
         (text, Style::default().fg(Color::Red))
     };
 
