@@ -542,6 +542,8 @@ enum UpdateMsg {
     InstalledVersion(Option<String>),
     LatestVersion(Result<String, String>),
     InstallComplete(Result<String, String>),
+    GeoLatestVersion(Result<String, String>),
+    GeoInstallComplete(Result<String, String>),
 }
 
 enum TrafficMsg {
@@ -583,6 +585,13 @@ struct App {
     update_checking: bool,
     update_installing: bool,
     update_rx: Option<mpsc::Receiver<UpdateMsg>>,
+    // Geo files update state
+    geo_installed: bool,
+    geo_latest_version: Option<String>,
+    geo_checking: bool,
+    geo_installing: bool,
+    // Update tab selection (0=xray-core, 1=geo-files)
+    update_selected_item: usize,
     // Subscription update state
     sub_updating: bool,
     sub_update_rx: Option<mpsc::Receiver<SubUpdateMsg>>,
@@ -655,6 +664,11 @@ impl App {
             update_checking: false,
             update_installing: false,
             update_rx: None,
+            geo_installed: core_updater::get_geo_files_status(),
+            geo_latest_version: None,
+            geo_checking: false,
+            geo_installing: false,
+            update_selected_item: 0,
             sub_updating: false,
             sub_update_rx: None,
             expanded_subs: HashSet::new(),
@@ -723,6 +737,9 @@ impl App {
                     self.confirm_delete = false;
                 }
             }
+            Tab::Update => {
+                self.update_selected_item = (self.update_selected_item + 1) % 2;
+            }
             _ => {}
         }
     }
@@ -746,6 +763,9 @@ impl App {
                     self.subs_table_state.select(Some(self.sub_selected));
                     self.confirm_delete = false;
                 }
+            }
+            Tab::Update => {
+                self.update_selected_item = self.update_selected_item.checked_sub(1).unwrap_or(1);
             }
             _ => {}
         }
@@ -1629,27 +1649,36 @@ impl App {
     }
 
     fn check_for_update(&mut self) {
-        if self.update_checking || self.update_installing {
+        if self.update_checking || self.update_installing || self.geo_checking || self.geo_installing {
             return;
         }
         self.update_checking = true;
+        self.geo_checking = true;
         self.set_info("Checking for updates...");
 
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
 
-        // Check installed version in background thread
-        let tx2 = tx.clone();
+        // Check installed xray version
+        let tx1 = tx.clone();
         std::thread::spawn(move || {
             let ver = core_updater::get_installed_version();
-            let _ = tx2.send(UpdateMsg::InstalledVersion(ver));
+            let _ = tx1.send(UpdateMsg::InstalledVersion(ver));
         });
 
-        // Check latest version via async
+        // Check latest xray version
+        let tx2 = tx.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let result = rt.block_on(core_updater::fetch_latest_version());
-            let _ = tx.send(UpdateMsg::LatestVersion(result.map_err(|e| e.to_string())));
+            let _ = tx2.send(UpdateMsg::LatestVersion(result.map_err(|e| e.to_string())));
+        });
+
+        // Check latest geo files version
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(core_updater::fetch_latest_geo_version());
+            let _ = tx.send(UpdateMsg::GeoLatestVersion(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -1672,6 +1701,23 @@ impl App {
         });
     }
 
+    fn install_geo(&mut self) {
+        if self.update_installing || self.geo_installing || self.update_checking || self.geo_checking {
+            return;
+        }
+        self.geo_installing = true;
+        self.set_info("Downloading geo files...");
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(core_updater::update_geo_files());
+            let _ = tx.send(UpdateMsg::GeoInstallComplete(result.map_err(|e| e.to_string())));
+        });
+    }
+
     fn poll_update_messages(&mut self) {
         let rx = match self.update_rx.take() {
             Some(rx) => rx,
@@ -1686,15 +1732,25 @@ impl App {
                 UpdateMsg::LatestVersion(result) => {
                     self.update_checking = false;
                     match result {
-                        Ok(ver) => {
-                            self.latest_version = Some(ver);
-                            self.status_message =
-                                Some(StatusMessage::Info("Version check complete".to_string()));
-                        }
-                        Err(e) => {
-                            self.status_message =
-                                Some(StatusMessage::Error(format!("Failed to check: {}", e)));
-                        }
+                        Ok(ver) => self.latest_version = Some(ver),
+                        Err(e) => self.status_message =
+                            Some(StatusMessage::Error(format!("xray check failed: {}", e))),
+                    }
+                    if !self.geo_checking {
+                        self.status_message =
+                            Some(StatusMessage::Info("Version check complete".to_string()));
+                    }
+                }
+                UpdateMsg::GeoLatestVersion(result) => {
+                    self.geo_checking = false;
+                    match result {
+                        Ok(ver) => self.geo_latest_version = Some(ver),
+                        Err(e) => self.status_message =
+                            Some(StatusMessage::Error(format!("Geo check failed: {}", e))),
+                    }
+                    if !self.update_checking {
+                        self.status_message =
+                            Some(StatusMessage::Info("Version check complete".to_string()));
                     }
                 }
                 UpdateMsg::InstallComplete(result) => {
@@ -1713,11 +1769,27 @@ impl App {
                         }
                     }
                 }
+                UpdateMsg::GeoInstallComplete(result) => {
+                    self.geo_installing = false;
+                    match result {
+                        Ok(tag) => {
+                            self.geo_installed = core_updater::get_geo_files_status();
+                            self.geo_latest_version = Some(tag);
+                            self.status_message = Some(StatusMessage::Info(
+                                "Geo files updated successfully".to_string(),
+                            ));
+                        }
+                        Err(e) => {
+                            self.status_message =
+                                Some(StatusMessage::Error(format!("Geo update failed: {}", e)));
+                        }
+                    }
+                }
             }
         }
 
-        // If still checking or installing, put the receiver back
-        if self.update_checking || self.update_installing {
+        // Keep receiver alive as long as any operation is in progress
+        if self.update_checking || self.geo_checking || self.update_installing || self.geo_installing {
             self.update_rx = Some(rx);
         }
     }
@@ -2315,7 +2387,11 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         }
         KeyCode::Char('i') => {
             if app.active_tab == Tab::Update {
-                app.install_update();
+                match app.update_selected_item {
+                    0 => app.install_update(),
+                    1 => app.install_geo(),
+                    _ => {}
+                }
             }
         }
         KeyCode::Char('t') => {
@@ -2956,7 +3032,7 @@ fn render_context_hints(f: &mut Frame, app: &App, area: Rect) {
             Tab::Servers => " c:connect  d:disconnect  t:TUN  1/2/3:route  R:ruleset  /:search  s:sort  ^R:ping  ^T:ping all",
             Tab::Subscriptions => " u:update  U:update all  ^U:via proxy  Space:toggle  ^V:paste",
             Tab::Settings => " e:edit settings",
-            Tab::Update => " u:check updates  i:install",
+            Tab::Update => " j/k:select  u:check updates  i:install/update",
             Tab::Logs => " r:refresh",
         },
     };
@@ -3596,90 +3672,126 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
 
 fn render_update(f: &mut Frame, app: &App, area: Rect) {
     let mut lines: Vec<Line> = Vec::new();
-
     lines.push(Line::from(""));
 
-    // Installed version
+    // --- Item 0: Xray Core ---
+    let xray_selected = app.update_selected_item == 0;
+    let xray_marker = if xray_selected { "▸" } else { " " };
+    let xray_style = if xray_selected {
+        Style::default().fg(Color::Cyan).bold()
+    } else {
+        Style::default().fg(Color::White).bold()
+    };
     lines.push(Line::from(vec![
-        Span::styled("  Installed version:  ", Style::default().bold()),
+        Span::styled(format!("  {} Xray Core", xray_marker), xray_style),
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
         match &app.installed_version {
             Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Green)),
             None => Span::styled("Not installed", Style::default().fg(Color::Red)),
         },
     ]));
-
-    lines.push(Line::from(""));
-
-    // Latest version
     lines.push(Line::from(vec![
-        Span::styled("  Latest version:    ", Style::default().bold()),
+        Span::raw("      "),
+        Span::styled("Latest:     ", Style::default().fg(Color::DarkGray)),
         if app.update_checking {
             Span::styled("Checking...", Style::default().fg(Color::Yellow))
         } else {
             match &app.latest_version {
                 Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Cyan)),
-                None => Span::styled("Press 'u' to check", Style::default().fg(Color::DarkGray)),
+                None => Span::styled("─ press u to check", Style::default().fg(Color::DarkGray)),
             }
+        },
+    ]));
+    // Xray status line
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
+        if app.update_installing {
+            Span::styled("Installing...", Style::default().fg(Color::Yellow))
+        } else if app.installed_version.is_none() {
+            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+        } else if let (Some(installed), Some(latest)) =
+            (&app.installed_version, &app.latest_version)
+        {
+            let ver_match = installed.contains(latest.trim_start_matches('v'))
+                || latest.trim_start_matches('v') == installed.trim_start_matches("Xray ");
+            if ver_match {
+                Span::styled("Up to date ✓", Style::default().fg(Color::Green))
+            } else {
+                Span::styled(
+                    format!("Update available → {}", latest),
+                    Style::default().fg(Color::Yellow),
+                )
+            }
+        } else {
+            Span::styled("─", Style::default().fg(Color::DarkGray))
         },
     ]));
 
     lines.push(Line::from(""));
 
-    // Status / action hints
-    if app.update_installing {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "Downloading and installing...",
-                Style::default().fg(Color::Yellow),
-            ),
-        ]));
-    } else if app.installed_version.is_none() {
-        lines.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                "xray-core is not installed. Press 'i' to install.",
-                Style::default().fg(Color::Yellow),
-            ),
-        ]));
-    } else if let (Some(installed), Some(latest)) = (&app.installed_version, &app.latest_version) {
-        if installed.contains(latest.trim_start_matches('v'))
-            || latest.trim_start_matches('v') == installed.trim_start_matches("Xray ")
-        {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled("You are up to date.", Style::default().fg(Color::Green)),
-            ]));
+    // --- Item 1: Geo Files ---
+    let geo_selected = app.update_selected_item == 1;
+    let geo_marker = if geo_selected { "▸" } else { " " };
+    let geo_style = if geo_selected {
+        Style::default().fg(Color::Cyan).bold()
+    } else {
+        Style::default().fg(Color::White).bold()
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("  {} Geo Files  (geoip.dat + geosite.dat)", geo_marker),
+            geo_style,
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
+        if app.geo_installed {
+            Span::styled("✓ Yes", Style::default().fg(Color::Green))
         } else {
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(
-                    format!("Update available! Press 'i' to update to {}", latest),
-                    Style::default().fg(Color::Yellow),
-                ),
-            ]));
-        }
-    }
+            Span::styled("✗ Not found", Style::default().fg(Color::Red))
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Latest:     ", Style::default().fg(Color::DarkGray)),
+        if app.geo_checking {
+            Span::styled("Checking...", Style::default().fg(Color::Yellow))
+        } else {
+            match &app.geo_latest_version {
+                Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Cyan)),
+                None => Span::styled("─ press u to check", Style::default().fg(Color::DarkGray)),
+            }
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
+        if app.geo_installing {
+            Span::styled("Downloading...", Style::default().fg(Color::Yellow))
+        } else if !app.geo_installed {
+            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+        } else {
+            Span::styled("Installed — press i to update", Style::default().fg(Color::Green))
+        },
+    ]));
 
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("  "),
-        Span::styled("Core binary: ", Style::default().fg(Color::DarkGray)),
+        Span::styled("Asset path: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
-            crate::utils::paths::bin_dir()
-                .join("xray")
-                .display()
-                .to_string(),
+            crate::utils::paths::bin_dir().display().to_string(),
             Style::default().fg(Color::DarkGray),
         ),
     ]));
 
     let paragraph = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Xray Core Update "),
-        )
+        .block(Block::default().borders(Borders::ALL).title(" Updates "))
         .wrap(Wrap { trim: false });
     f.render_widget(paragraph, area);
 }

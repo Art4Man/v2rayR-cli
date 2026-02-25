@@ -93,6 +93,9 @@ async fn main() -> anyhow::Result<()> {
                 cli::app::CoreCommands::Install { tag } => {
                     services::core_updater::install(tag.as_deref()).await?;
                 }
+                cli::app::CoreCommands::UpdateGeo => {
+                    services::core_updater::update_geo_files().await?;
+                }
             }
         }
 

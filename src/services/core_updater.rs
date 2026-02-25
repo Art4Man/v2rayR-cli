@@ -5,6 +5,9 @@ use std::path::PathBuf;
 const XRAY_REPO: &str = "XTLS/Xray-core";
 const GITHUB_API: &str = "https://api.github.com/repos/XTLS/Xray-core/releases";
 
+const GEO_REPO: &str = "Loyalsoldier/v2ray-rules-dat";
+const GEO_GITHUB_API: &str = "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest";
+
 /// Detect the platform-specific asset name for xray-core.
 fn asset_name() -> Result<String> {
     let os = if cfg!(target_os = "macos") {
@@ -164,6 +167,56 @@ pub fn get_installed_version() -> Option<String> {
 /// Fetch the latest release tag from GitHub without downloading.
 pub async fn fetch_latest_version() -> Result<String> {
     let (tag, _) = fetch_release(None).await?;
+    Ok(tag)
+}
+
+/// Check whether geo data files exist in the asset directory.
+pub fn get_geo_files_status() -> bool {
+    let bin_dir = paths::bin_dir();
+    bin_dir.join("geoip.dat").exists() && bin_dir.join("geosite.dat").exists()
+}
+
+/// Fetch the latest geo files release tag from GitHub.
+pub async fn fetch_latest_geo_version() -> Result<String> {
+    let client = reqwest::Client::builder()
+        .user_agent("v2rayr-cli")
+        .build()?;
+
+    let resp: serde_json::Value = client
+        .get(GEO_GITHUB_API)
+        .send()
+        .await
+        .context("Failed to reach GitHub API for geo files")?
+        .json()
+        .await
+        .context("Failed to parse geo release response")?;
+
+    let tag = resp["tag_name"]
+        .as_str()
+        .context("Missing tag_name in geo release")?
+        .to_string();
+
+    Ok(tag)
+}
+
+/// Download geoip.dat and geosite.dat from the latest Loyalsoldier release.
+pub async fn update_geo_files() -> Result<String> {
+    let bin_dir = paths::bin_dir();
+    std::fs::create_dir_all(&bin_dir)?;
+
+    let tag = fetch_latest_geo_version().await?;
+    let base_url = format!(
+        "https://github.com/{}/releases/latest/download",
+        GEO_REPO
+    );
+
+    println!("Downloading geoip.dat...");
+    download_file(&format!("{}/geoip.dat", base_url), &bin_dir.join("geoip.dat")).await?;
+
+    println!("Downloading geosite.dat...");
+    download_file(&format!("{}/geosite.dat", base_url), &bin_dir.join("geosite.dat")).await?;
+
+    println!("Geo files updated to {}", tag);
     Ok(tag)
 }
 
