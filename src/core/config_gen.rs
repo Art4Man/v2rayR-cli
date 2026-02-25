@@ -5,6 +5,11 @@ use crate::models::xray_config::*;
 use crate::services::storage;
 use anyhow::{Context, Result};
 
+/// FakeIP pool range for DNS hijacking (RFC 4198.18.0.0/15)
+/// When enabled, xray-core assigns IPs in this range to hostnames,
+/// allowing the proxy to intercept and route by hostname even when DNS is blocked.
+const FAKEIP_RANGE: &str = "198.18.0.0/15";
+
 /// Generate a complete xray-core JSON config from a ProfileItem and AppConfig.
 pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig> {
     let mut xray = XrayConfig::default();
@@ -40,7 +45,7 @@ pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig>
                     rule_type: "field".to_string(),
                     outbound_tag: "proxy".to_string(),
                     domain: None,
-                    ip: Some(vec!["198.18.0.0/15".to_string()]),
+                    ip: Some(vec![FAKEIP_RANGE.to_string()]),
                     port: None,
                     protocol: None,
                     network: None,
@@ -460,7 +465,7 @@ fn build_routing(ruleset: &RoutingRuleset, config: &AppConfig) -> RoutingObject 
             rule_type: "field".to_string(),
             outbound_tag: "proxy".to_string(),
             domain: None,
-            ip: Some(vec!["198.18.0.0/15".to_string()]),
+            ip: Some(vec![FAKEIP_RANGE.to_string()]),
             port: None,
             protocol: None,
             network: None,
@@ -922,7 +927,7 @@ mod tests {
         assert_eq!(routing.rules[0].outbound_tag, "proxy");
         assert_eq!(
             routing.rules[0].ip,
-            Some(vec!["198.18.0.0/15".to_string()])
+            Some(vec![FAKEIP_RANGE.to_string()])
         );
     }
 
@@ -939,7 +944,7 @@ mod tests {
         let has_fakeip_rule = routing
             .rules
             .iter()
-            .any(|r| r.ip.as_ref().map_or(false, |ips| ips.contains(&"198.18.0.0/15".to_string())));
+            .any(|r| r.ip.as_ref().map_or(false, |ips| ips.contains(&FAKEIP_RANGE.to_string())));
         assert!(!has_fakeip_rule);
     }
 
@@ -974,15 +979,46 @@ mod tests {
         let profile = ProfileItem::new(ConfigType::VLESS, "example.com".to_string(), 443);
         let xray = generate(&profile, &config).unwrap();
 
+        // Test actual data structures (more robust than string matching)
+
+        // 1. Verify sniffing has routeOnly: true
+        let socks_sniffing = xray.inbounds[0].sniffing.as_ref().unwrap();
+        assert_eq!(
+            socks_sniffing.route_only,
+            Some(true),
+            "SOCKS inbound sniffing should have routeOnly: true"
+        );
+
+        // 2. Verify fakedns is first in destOverride
+        assert_eq!(
+            socks_sniffing.dest_override[0],
+            "fakedns",
+            "fakedns should be first in destOverride"
+        );
+        assert!(
+            socks_sniffing.dest_override.len() > 1,
+            "destOverride should have additional protocols besides fakedns"
+        );
+
+        // 3. Verify FakeIP routing rule is injected
+        assert!(!xray.routing.is_none(), "Routing should be configured");
+        let routing = xray.routing.as_ref().unwrap();
+        assert!(!routing.rules.is_empty(), "Routing rules should not be empty");
+
+        let fakeip_rule = &routing.rules[0];
+        assert_eq!(fakeip_rule.rule_type, "field", "First rule should be field type");
+        assert_eq!(
+            fakeip_rule.outbound_tag, "proxy",
+            "FakeIP rule should route to proxy outbound"
+        );
+        assert_eq!(
+            fakeip_rule.ip,
+            Some(vec![FAKEIP_RANGE.to_string()]),
+            "FakeIP rule should match {}", FAKEIP_RANGE
+        );
+
+        // Also verify JSON serialization for manual inspection
         let json = serde_json::to_string_pretty(&xray).unwrap();
-
-        // Print the full config for manual inspection
         println!("\n=== FULL CONFIG WITH FAKEIP ENABLED ===\n{}\n", json);
-
-        // Verify critical parts are present
-        assert!(json.contains("\"routeOnly\": true"), "Missing routeOnly in sniffing");
-        assert!(json.contains("\"fakedns\""), "Missing fakedns in destOverride");
-        assert!(json.contains("\"198.18.0.0/15\""), "Missing FakeIP routing rule");
-        assert!(json.contains("\"outboundTag\": \"proxy\""), "Missing proxy outbound tag in FakeIP rule");
     }
 }
