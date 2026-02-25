@@ -82,6 +82,8 @@ pub struct SniffingObject {
     pub enabled: bool,
     #[serde(rename = "destOverride")]
     pub dest_override: Vec<String>,
+    #[serde(rename = "routeOnly", skip_serializing_if = "Option::is_none")]
+    pub route_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
