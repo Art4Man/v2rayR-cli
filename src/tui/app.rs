@@ -544,6 +544,7 @@ enum UpdateMsg {
     InstallComplete(Result<String, String>),
     GeoLatestVersion(Result<String, String>),
     GeoInstallComplete(Result<String, String>),
+    Progress(String),
 }
 
 enum TrafficMsg {
@@ -590,6 +591,11 @@ struct App {
     geo_latest_version: Option<String>,
     geo_checking: bool,
     geo_installing: bool,
+    // Last checked timestamps
+    xray_last_checked: Option<chrono::DateTime<chrono::Local>>,
+    geo_last_checked: Option<chrono::DateTime<chrono::Local>>,
+    // Current download progress message (shown in Update tab and status bar)
+    download_status: Option<String>,
     // Update tab selection (0=xray-core, 1=geo-files)
     update_selected_item: usize,
     // Subscription update state
@@ -668,6 +674,9 @@ impl App {
             geo_latest_version: None,
             geo_checking: false,
             geo_installing: false,
+            xray_last_checked: None,
+            geo_last_checked: None,
+            download_status: None,
             update_selected_item: 0,
             sub_updating: false,
             sub_update_rx: None,
@@ -854,7 +863,7 @@ impl App {
         if self.sub_selected >= tree_len && tree_len > 0 {
             self.sub_selected = tree_len - 1;
         }
-        self.set_info("Refreshed");
+        self.set_info_transient("Refreshed", std::time::Duration::from_secs(2));
     }
 
     fn connect_selected(&mut self) {
@@ -1693,8 +1702,11 @@ impl App {
         self.update_rx = Some(rx);
 
         std::thread::spawn(move || {
+            let tx_progress = tx.clone();
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let result = rt.block_on(core_updater::install(None));
+            let result = rt.block_on(core_updater::install(None, move |msg| {
+                let _ = tx_progress.send(UpdateMsg::Progress(msg));
+            }));
             let _ = tx.send(UpdateMsg::InstallComplete(
                 result.map_err(|e| e.to_string()),
             ));
@@ -1712,8 +1724,11 @@ impl App {
         self.update_rx = Some(rx);
 
         std::thread::spawn(move || {
+            let tx_progress = tx.clone();
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let result = rt.block_on(core_updater::update_geo_files());
+            let result = rt.block_on(core_updater::update_geo_files(move |msg| {
+                let _ = tx_progress.send(UpdateMsg::Progress(msg));
+            }));
             let _ = tx.send(UpdateMsg::GeoInstallComplete(result.map_err(|e| e.to_string())));
         });
     }
@@ -1731,30 +1746,39 @@ impl App {
                 }
                 UpdateMsg::LatestVersion(result) => {
                     self.update_checking = false;
+                    self.xray_last_checked = Some(chrono::Local::now());
                     match result {
                         Ok(ver) => self.latest_version = Some(ver),
-                        Err(e) => self.status_message =
-                            Some(StatusMessage::Error(format!("xray check failed: {}", e))),
+                        Err(e) => self.set_error(&format!("xray check failed: {}", e)),
                     }
                     if !self.geo_checking {
-                        self.status_message =
-                            Some(StatusMessage::Info("Version check complete".to_string()));
+                        self.set_info_transient(
+                            "Version check complete",
+                            std::time::Duration::from_secs(3),
+                        );
                     }
                 }
                 UpdateMsg::GeoLatestVersion(result) => {
                     self.geo_checking = false;
+                    self.geo_last_checked = Some(chrono::Local::now());
                     match result {
                         Ok(ver) => self.geo_latest_version = Some(ver),
-                        Err(e) => self.status_message =
-                            Some(StatusMessage::Error(format!("Geo check failed: {}", e))),
+                        Err(e) => self.set_error(&format!("Geo check failed: {}", e)),
                     }
                     if !self.update_checking {
-                        self.status_message =
-                            Some(StatusMessage::Info("Version check complete".to_string()));
+                        self.set_info_transient(
+                            "Version check complete",
+                            std::time::Duration::from_secs(3),
+                        );
                     }
+                }
+                UpdateMsg::Progress(msg) => {
+                    self.download_status = Some(msg.clone());
+                    self.set_info(&msg);
                 }
                 UpdateMsg::InstallComplete(result) => {
                     self.update_installing = false;
+                    self.download_status = None;
                     match result {
                         Ok(tag) => {
                             self.installed_version = core_updater::get_installed_version();
@@ -1772,6 +1796,7 @@ impl App {
                 }
                 UpdateMsg::GeoInstallComplete(result) => {
                     self.geo_installing = false;
+                    self.download_status = None;
                     match result {
                         Ok(tag) => {
                             self.geo_installed = core_updater::get_geo_files_status();
@@ -3707,12 +3732,27 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
             }
         },
     ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Checked:    ", Style::default().fg(Color::DarkGray)),
+        match &app.xray_last_checked {
+            Some(ts) => Span::styled(
+                ts.format("%Y-%m-%d %H:%M:%S").to_string(),
+                Style::default().fg(Color::DarkGray),
+            ),
+            None => Span::styled("─ never", Style::default().fg(Color::DarkGray)),
+        },
+    ]));
     // Xray status line
     lines.push(Line::from(vec![
         Span::raw("      "),
         Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
         if app.update_installing {
-            Span::styled("Installing...", Style::default().fg(Color::Yellow))
+            let label = app
+                .download_status
+                .as_deref()
+                .unwrap_or("Installing...");
+            Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
         } else if app.installed_version.is_none() {
             Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
         } else if let (Some(installed), Some(latest)) =
@@ -3772,9 +3812,24 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
     ]));
     lines.push(Line::from(vec![
         Span::raw("      "),
+        Span::styled("Checked:    ", Style::default().fg(Color::DarkGray)),
+        match &app.geo_last_checked {
+            Some(ts) => Span::styled(
+                ts.format("%Y-%m-%d %H:%M:%S").to_string(),
+                Style::default().fg(Color::DarkGray),
+            ),
+            None => Span::styled("─ never", Style::default().fg(Color::DarkGray)),
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
         Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
         if app.geo_installing {
-            Span::styled("Downloading...", Style::default().fg(Color::Yellow))
+            let label = app
+                .download_status
+                .as_deref()
+                .unwrap_or("Downloading...");
+            Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
         } else if !app.geo_installed {
             Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
         } else {
