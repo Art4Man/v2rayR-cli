@@ -91,12 +91,22 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
                 cli::app::CoreCommands::Install { tag } => {
-                    services::core_updater::install(tag.as_deref()).await?;
+                    services::core_updater::install(tag.as_deref(), |msg| {
+                        use std::io::Write;
+                        print!("\r{:<80}", msg);
+                        let _ = std::io::stdout().flush();
+                    })
+                    .await?;
+                    println!();
                 }
                 cli::app::CoreCommands::UpdateGeo => {
-                    println!("Downloading geoip.dat and geosite.dat...");
-                    let tag = services::core_updater::update_geo_files().await?;
-                    println!("Geo files updated to {}", tag);
+                    services::core_updater::update_geo_files(|msg| {
+                        use std::io::Write;
+                        print!("\r{:<80}", msg);
+                        let _ = std::io::stdout().flush();
+                    })
+                    .await?;
+                    println!();
                 }
             }
         }
