@@ -1759,9 +1759,10 @@ impl App {
                         Ok(tag) => {
                             self.installed_version = core_updater::get_installed_version();
                             self.latest_version = Some(tag);
-                            self.status_message = Some(StatusMessage::Info(
-                                "xray-core installed successfully".to_string(),
-                            ));
+                            self.set_info_transient(
+                                "xray-core installed successfully",
+                                std::time::Duration::from_secs(4),
+                            );
                         }
                         Err(e) => {
                             self.status_message =
@@ -1775,9 +1776,10 @@ impl App {
                         Ok(tag) => {
                             self.geo_installed = core_updater::get_geo_files_status();
                             self.geo_latest_version = Some(tag);
-                            self.status_message = Some(StatusMessage::Info(
-                                "Geo files updated successfully".to_string(),
-                            ));
+                            self.set_info_transient(
+                                "Geo files updated successfully",
+                                std::time::Duration::from_secs(4),
+                            );
                         }
                         Err(e) => {
                             self.status_message =
