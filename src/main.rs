@@ -94,7 +94,9 @@ async fn main() -> anyhow::Result<()> {
                     services::core_updater::install(tag.as_deref()).await?;
                 }
                 cli::app::CoreCommands::UpdateGeo => {
-                    services::core_updater::update_geo_files().await?;
+                    println!("Downloading geoip.dat and geosite.dat...");
+                    let tag = services::core_updater::update_geo_files().await?;
+                    println!("Geo files updated to {}", tag);
                 }
             }
         }

@@ -210,13 +210,9 @@ pub async fn update_geo_files() -> Result<String> {
         GEO_REPO
     );
 
-    println!("Downloading geoip.dat...");
     download_file(&format!("{}/geoip.dat", base_url), &bin_dir.join("geoip.dat")).await?;
-
-    println!("Downloading geosite.dat...");
     download_file(&format!("{}/geosite.dat", base_url), &bin_dir.join("geosite.dat")).await?;
 
-    println!("Geo files updated to {}", tag);
     Ok(tag)
 }
 
