@@ -1,5 +1,6 @@
 use crate::utils::paths;
 use anyhow::{bail, Context, Result};
+use futures_util::StreamExt;
 use std::path::PathBuf;
 
 const XRAY_REPO: &str = "XTLS/Xray-core";
@@ -27,6 +28,16 @@ fn asset_name() -> Result<String> {
     };
 
     Ok(format!("Xray-{}-{}.zip", os, arch))
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", bytes)
+    }
 }
 
 /// Fetch release info from GitHub API.
@@ -70,8 +81,14 @@ async fn fetch_release(version: Option<&str>) -> Result<(String, String)> {
     Ok((tag, download_url))
 }
 
-/// Download a file from URL to a path.
-async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
+/// Download a file from URL to a path, reporting progress via callback.
+/// The callback receives a human-readable status string on each chunk.
+async fn download_file(
+    url: &str,
+    dest: &std::path::Path,
+    label: &str,
+    on_progress: impl Fn(String),
+) -> Result<()> {
     let client = reqwest::Client::builder()
         .user_agent("v2rayr-cli")
         .build()?;
@@ -86,9 +103,37 @@ async fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
         bail!("Download failed with status: {}", resp.status());
     }
 
-    let bytes = resp.bytes().await.context("Failed to read download")?;
-    std::fs::write(dest, &bytes).context("Failed to write downloaded file")?;
+    let content_length = resp.content_length();
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut buf: Vec<u8> = Vec::new();
 
+    if let Some(total) = content_length {
+        buf.reserve(total as usize);
+    }
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("Failed to read download chunk")?;
+        downloaded += chunk.len() as u64;
+        buf.extend_from_slice(&chunk);
+
+        let msg = match content_length {
+            Some(total) if total > 0 => {
+                let pct = downloaded * 100 / total;
+                format!(
+                    "Downloading {} — {}/{} ({}%)",
+                    label,
+                    format_bytes(downloaded),
+                    format_bytes(total),
+                    pct
+                )
+            }
+            _ => format!("Downloading {} — {}", label, format_bytes(downloaded)),
+        };
+        on_progress(msg);
+    }
+
+    std::fs::write(dest, &buf).context("Failed to write downloaded file")?;
     Ok(())
 }
 
@@ -105,12 +150,10 @@ fn extract_xray_from_zip(zip_path: &std::path::Path, dest_dir: &std::path::Path)
         let mut entry = archive.by_index(i)?;
         let name = entry.name().to_string();
 
-        // Skip directories
         if entry.is_dir() {
             continue;
         }
 
-        // Extract xray binary
         if name == "xray" || name == "xray.exe" {
             let mut outfile = std::fs::File::create(&xray_dest)?;
             std::io::copy(&mut entry, &mut outfile)?;
@@ -124,7 +167,6 @@ fn extract_xray_from_zip(zip_path: &std::path::Path, dest_dir: &std::path::Path)
             found_xray = true;
         }
 
-        // Extract .dat files (geosite.dat, geoip.dat, etc.)
         if name.ends_with(".dat") {
             let dat_name = std::path::Path::new(&name)
                 .file_name()
@@ -200,7 +242,7 @@ pub async fn fetch_latest_geo_version() -> Result<String> {
 }
 
 /// Download geoip.dat and geosite.dat from the latest Loyalsoldier release.
-pub async fn update_geo_files() -> Result<String> {
+pub async fn update_geo_files(on_progress: impl Fn(String)) -> Result<String> {
     let bin_dir = paths::bin_dir();
     std::fs::create_dir_all(&bin_dir)?;
 
@@ -210,35 +252,44 @@ pub async fn update_geo_files() -> Result<String> {
         GEO_REPO
     );
 
-    download_file(&format!("{}/geoip.dat", base_url), &bin_dir.join("geoip.dat")).await?;
-    download_file(&format!("{}/geosite.dat", base_url), &bin_dir.join("geosite.dat")).await?;
+    download_file(
+        &format!("{}/geoip.dat", base_url),
+        &bin_dir.join("geoip.dat"),
+        "geoip.dat",
+        &on_progress,
+    )
+    .await?;
+
+    download_file(
+        &format!("{}/geosite.dat", base_url),
+        &bin_dir.join("geosite.dat"),
+        "geosite.dat",
+        &on_progress,
+    )
+    .await?;
 
     Ok(tag)
 }
 
 /// Install xray-core: download and extract to bin directory.
-pub async fn install(version: Option<&str>) -> Result<String> {
-    println!("Fetching release info...");
+pub async fn install(version: Option<&str>, on_progress: impl Fn(String)) -> Result<String> {
+    on_progress("Fetching release info...".to_string());
     let (tag, download_url) = fetch_release(version).await?;
-    println!("Latest release: {}", tag);
+    on_progress(format!("Release: {} — starting download...", tag));
 
     let bin_dir = paths::bin_dir();
     std::fs::create_dir_all(&bin_dir)?;
 
     let zip_path = bin_dir.join("xray-download.zip");
 
-    println!("Downloading {}...", asset_name()?);
-    download_file(&download_url, &zip_path).await?;
+    download_file(&download_url, &zip_path, &asset_name()?, &on_progress).await?;
 
-    println!("Extracting...");
+    on_progress("Extracting xray-core...".to_string());
     let xray_path = extract_xray_from_zip(&zip_path, &bin_dir)?;
 
-    // Clean up zip
     let _ = std::fs::remove_file(&zip_path);
 
-    println!("Installed to: {}", xray_path.display());
-
-    // Verify it works
+    on_progress(format!("Verifying {}...", xray_path.display()));
     let output = std::process::Command::new(&xray_path)
         .arg("version")
         .output()
@@ -247,7 +298,7 @@ pub async fn install(version: Option<&str>) -> Result<String> {
     if output.status.success() {
         let version_str = String::from_utf8_lossy(&output.stdout);
         let first_line = version_str.lines().next().unwrap_or("unknown");
-        println!("{}", first_line);
+        on_progress(format!("Installed: {}", first_line));
     }
 
     Ok(tag)
