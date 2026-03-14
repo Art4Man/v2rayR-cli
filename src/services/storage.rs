@@ -4,6 +4,7 @@ use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::utils::paths;
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 fn read_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
@@ -178,4 +179,43 @@ pub fn load_routing_rulesets() -> Result<Vec<RoutingRuleset>> {
 pub fn save_routing_rulesets(rulesets: &[RoutingRuleset]) -> Result<()> {
     let path = paths::config_dir().join("routing_rulesets.json");
     write_json_file(&path, rulesets)
+}
+
+// --- Backup / Restore ---
+
+#[derive(Serialize, Deserialize)]
+pub struct FullBackup {
+    pub version: u32,
+    pub created_at: i64,
+    pub app_config: AppConfig,
+    pub servers: Vec<ProfileItem>,
+    pub subscriptions: Vec<SubItem>,
+    pub routing_rulesets: Vec<RoutingRuleset>,
+}
+
+pub fn export_all(dest: &Path) -> Result<FullBackup> {
+    let backup = FullBackup {
+        version: 1,
+        created_at: chrono::Utc::now().timestamp(),
+        app_config: load_config()?,
+        servers: load_servers()?,
+        subscriptions: load_subscriptions()?,
+        routing_rulesets: load_routing_rulesets()?,
+    };
+    write_json_file(dest, &backup)?;
+    Ok(backup)
+}
+
+pub fn import_all(src: &Path) -> Result<FullBackup> {
+    let content = std::fs::read_to_string(src)
+        .with_context(|| format!("Failed to read {}", src.display()))?;
+    let backup: FullBackup = serde_json::from_str(&content)
+        .with_context(|| "Failed to parse backup file")?;
+
+    save_config(&backup.app_config)?;
+    save_servers(&backup.servers)?;
+    save_subscriptions(&backup.subscriptions)?;
+    save_routing_rulesets(&backup.routing_rulesets)?;
+
+    Ok(backup)
 }
