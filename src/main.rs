@@ -126,6 +126,20 @@ async fn main() -> anyhow::Result<()> {
         Commands::Speed { command } => {
             cli::handlers::speed::handle(command).await?;
         }
+
+        Commands::Ip { direct } => {
+            use crate::services::{ip_check, storage};
+            let proxy_port = if direct {
+                None
+            } else {
+                let config = storage::load_config()?;
+                Some(config.inbound.socks_port)
+            };
+            let label = if direct { "direct" } else { "proxy" };
+            println!("Checking IP via {}...", label);
+            let info = ip_check::check_ip(proxy_port).await?;
+            println!("{}", info.display());
+        }
     }
 
     Ok(())
