@@ -103,6 +103,29 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
         ConfigCommands::Path => {
             println!("{}", paths::config_dir().display());
         }
+
+        ConfigCommands::Backup { path } => {
+            let dest = std::path::Path::new(&path);
+            let backup = storage::export_all(dest)?;
+            println!(
+                "Backup saved to {} ({} servers, {} subscriptions, {} rulesets)",
+                dest.display(),
+                backup.servers.len(),
+                backup.subscriptions.len(),
+                backup.routing_rulesets.len(),
+            );
+        }
+
+        ConfigCommands::Restore { path } => {
+            let src = std::path::Path::new(&path);
+            let backup = storage::import_all(src)?;
+            println!(
+                "Restored: {} servers, {} subscriptions, {} rulesets",
+                backup.servers.len(),
+                backup.subscriptions.len(),
+                backup.routing_rulesets.len(),
+            );
+        }
     }
 
     Ok(())
