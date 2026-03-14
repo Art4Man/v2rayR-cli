@@ -350,8 +350,12 @@ const SETTINGS_FIELD_NAMES: &[&str] = &[
     // General
     "System Proxy", // 19
     "TUN Mode",     // 20
+    // Ping
+    "HTTP Ping URL",     // 21
+    "Custom Ping URL",   // 22
+    "Ping Timeout (s)",  // 23
 ];
-const SETTINGS_FIELD_COUNT: usize = 21;
+const SETTINGS_FIELD_COUNT: usize = 24;
 
 struct SettingsForm {
     fields: [String; SETTINGS_FIELD_COUNT],
@@ -383,6 +387,9 @@ impl SettingsForm {
             config.fragment.interval.clone(),                     // 18
             bool_str(config.general.system_proxy_enabled),        // 19
             bool_str(config.general.tun_mode),                    // 20
+            config.ping.http_ping_url.clone(),                    // 21
+            config.ping.http_ping_custom_url.clone(),             // 22
+            config.ping.http_ping_timeout_secs.to_string(),       // 23
         ];
         Self {
             fields,
@@ -393,7 +400,7 @@ impl SettingsForm {
     fn is_dropdown_field(&self) -> bool {
         matches!(
             self.active_field,
-            2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20
+            2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20 | 21
         )
     }
 
@@ -417,6 +424,11 @@ impl SettingsForm {
             14 => {
                 // Routing domain strategy
                 let opts = ["AsIs", "IPIfNonMatch", "IPOnDemand"];
+                self.cycle_options(&opts, forward);
+            }
+            21 => {
+                // HTTP ping URL preset
+                let opts = ["google", "cloudflare", "apple", "gstatic", "ubuntu", "microsoft", "custom"];
                 self.cycle_options(&opts, forward);
             }
             _ => {}
@@ -520,6 +532,11 @@ impl SettingsForm {
                 length: self.fields[17].clone(),
                 interval: self.fields[18].clone(),
             },
+            ping: PingConfig {
+                http_ping_url: self.fields[21].clone(),
+                http_ping_custom_url: self.fields[22].clone(),
+                http_ping_timeout_secs: self.fields[23].trim().parse().unwrap_or(10),
+            },
         })
     }
 
@@ -531,6 +548,7 @@ impl SettingsForm {
             14 => Some("Routing"),
             15 => Some("Fragment"),
             19 => Some("General"),
+            21 => Some("Ping"),
             _ => None,
         }
     }
@@ -598,6 +616,10 @@ struct App {
     download_status: Option<String>,
     // Update tab selection (0=xray-core, 1=geo-files)
     update_selected_item: usize,
+    // IP check state
+    ip_rx: Option<mpsc::Receiver<Result<String, String>>>,
+    // HTTP ping state
+    http_ping_rx: Option<mpsc::Receiver<Result<u32, String>>>,
     // Subscription update state
     sub_updating: bool,
     sub_update_rx: Option<mpsc::Receiver<SubUpdateMsg>>,
@@ -678,6 +700,8 @@ impl App {
             geo_last_checked: None,
             download_status: None,
             update_selected_item: 0,
+            ip_rx: None,
+            http_ping_rx: None,
             sub_updating: false,
             sub_update_rx: None,
             expanded_subs: HashSet::new(),
@@ -1821,6 +1845,95 @@ impl App {
         }
     }
 
+    fn check_ip(&mut self) {
+        if self.ip_rx.is_some() {
+            return;
+        }
+        let proxy_port = if self.connected_pid.is_some() {
+            let port = storage::load_config()
+                .map(|c| c.inbound.socks_port)
+                .unwrap_or(10808);
+            Some(port)
+        } else {
+            None
+        };
+        let label = if proxy_port.is_some() { "proxy" } else { "direct" };
+        self.set_info(&format!("Checking IP via {}...", label));
+        let (tx, rx) = mpsc::channel();
+        self.ip_rx = Some(rx);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::ip_check::check_ip(proxy_port));
+            let _ = tx.send(result.map(|i| i.display()).map_err(|e| e.to_string()));
+        });
+    }
+
+    fn poll_ip_check(&mut self) {
+        let rx = match self.ip_rx.take() {
+            Some(r) => r,
+            None => return,
+        };
+        match rx.try_recv() {
+            Ok(Ok(display)) => {
+                self.set_info_transient(&format!("IP: {}", display), std::time::Duration::from_secs(8));
+            }
+            Ok(Err(e)) => {
+                self.set_error(&format!("IP check failed: {}", e));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.ip_rx = Some(rx);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    fn http_ping(&mut self) {
+        if self.http_ping_rx.is_some() {
+            return;
+        }
+        if self.connected_pid.is_none() {
+            self.set_info("Not connected — HTTP ping requires an active proxy");
+            return;
+        }
+        let config = match storage::load_config() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let socks_port = config.inbound.socks_port;
+        let url = config.ping.effective_url().to_string();
+        let timeout = config.ping.http_ping_timeout_secs;
+        self.set_info(&format!("HTTP ping → {}...", url));
+        let (tx, rx) = mpsc::channel();
+        self.http_ping_rx = Some(rx);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::speed_test::http_ping(socks_port, &url, timeout));
+            let _ = tx.send(result.map_err(|e| e.to_string()));
+        });
+    }
+
+    fn poll_http_ping(&mut self) {
+        let rx = match self.http_ping_rx.take() {
+            Some(r) => r,
+            None => return,
+        };
+        match rx.try_recv() {
+            Ok(Ok(ms)) => {
+                self.set_info_transient(
+                    &format!("HTTP ping: {}ms (through proxy)", ms),
+                    std::time::Duration::from_secs(5),
+                );
+            }
+            Ok(Err(e)) => {
+                self.set_error(&format!("HTTP ping failed: {}", e));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.http_ping_rx = Some(rx);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
     fn set_info(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Info(msg.to_string()));
         self.status_expires_at = None;
@@ -2296,6 +2409,8 @@ pub fn run() -> Result<()> {
         app.poll_update_messages();
         app.poll_sub_update_messages();
         app.poll_traffic_messages();
+        app.poll_ip_check();
+        app.poll_http_ping();
         app.update_traffic_animation();
         app.check_connection_liveness();
         app.check_status_expiry();
@@ -2369,6 +2484,14 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         return;
     }
 
+    // Handle Ctrl+P for HTTP ping through proxy
+    if key == KeyCode::Char('p') && modifiers.contains(KeyModifiers::CONTROL) {
+        if app.active_tab == Tab::Servers {
+            app.http_ping();
+        }
+        return;
+    }
+
     match key {
         KeyCode::Char('q') => app.should_quit = true,
         KeyCode::Tab => app.next_tab(),
@@ -2419,6 +2542,8 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                     1 => app.install_geo(),
                     _ => {}
                 }
+            } else if app.active_tab == Tab::Servers {
+                app.check_ip();
             }
         }
         KeyCode::Char('t') => {
@@ -3527,6 +3652,31 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                     ),
                 ],
             ),
+            (
+                "Ping",
+                vec![
+                    (
+                        "HTTP Ping URL",
+                        format!(
+                            "{} → {}",
+                            config.ping.http_ping_url,
+                            config.ping.effective_url()
+                        ),
+                    ),
+                    (
+                        "Custom URL",
+                        if config.ping.http_ping_custom_url.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            config.ping.http_ping_custom_url.clone()
+                        },
+                    ),
+                    (
+                        "Timeout",
+                        format!("{}s", config.ping.http_ping_timeout_secs),
+                    ),
+                ],
+            ),
         ];
 
         let mut lines: Vec<Line> = Vec::new();
@@ -3667,7 +3817,7 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 break;
             }
             let is_active = i == form.active_field;
-            let is_dropdown = matches!(i, 2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20);
+            let is_dropdown = matches!(i, 2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20 | 21);
 
             let display_value = if is_dropdown && is_active {
                 format!("< {} >", form.fields[i])
