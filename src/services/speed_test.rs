@@ -2,6 +2,8 @@ use anyhow::Result;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+const HTTP_PING_URL: &str = "https://www.google.com/generate_204";
+
 const DEFAULT_TEST_URL: &str = "http://cachefly.cachefly.net/10mb.test";
 
 /// TCP ping a host:port and return latency in milliseconds.
@@ -64,4 +66,20 @@ pub async fn download_speed_test(
     } else {
         Ok(0.0)
     }
+}
+
+/// HTTP ping through a SOCKS5 proxy. Returns round-trip latency in milliseconds.
+/// Uses Google's generate_204 endpoint by default.
+pub async fn http_ping(socks_port: u16, url: Option<&str>) -> Result<u32> {
+    let target = url.unwrap_or(HTTP_PING_URL);
+    let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", socks_port))?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(10))
+        .user_agent("v2rayr-cli")
+        .build()?;
+
+    let start = Instant::now();
+    client.get(target).send().await?;
+    Ok(start.elapsed().as_millis() as u32)
 }

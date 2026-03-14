@@ -598,6 +598,10 @@ struct App {
     download_status: Option<String>,
     // Update tab selection (0=xray-core, 1=geo-files)
     update_selected_item: usize,
+    // IP check state
+    ip_rx: Option<mpsc::Receiver<Result<String, String>>>,
+    // HTTP ping state
+    http_ping_rx: Option<mpsc::Receiver<Result<u32, String>>>,
     // Subscription update state
     sub_updating: bool,
     sub_update_rx: Option<mpsc::Receiver<SubUpdateMsg>>,
@@ -678,6 +682,8 @@ impl App {
             geo_last_checked: None,
             download_status: None,
             update_selected_item: 0,
+            ip_rx: None,
+            http_ping_rx: None,
             sub_updating: false,
             sub_update_rx: None,
             expanded_subs: HashSet::new(),
@@ -1821,6 +1827,92 @@ impl App {
         }
     }
 
+    fn check_ip(&mut self) {
+        if self.ip_rx.is_some() {
+            return;
+        }
+        let proxy_port = if self.connected_pid.is_some() {
+            let port = storage::load_config()
+                .map(|c| c.inbound.socks_port)
+                .unwrap_or(10808);
+            Some(port)
+        } else {
+            None
+        };
+        let label = if proxy_port.is_some() { "proxy" } else { "direct" };
+        self.set_info(&format!("Checking IP via {}...", label));
+        let (tx, rx) = mpsc::channel();
+        self.ip_rx = Some(rx);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::ip_check::check_ip(proxy_port));
+            let _ = tx.send(result.map(|i| i.display()).map_err(|e| e.to_string()));
+        });
+    }
+
+    fn poll_ip_check(&mut self) {
+        let rx = match self.ip_rx.take() {
+            Some(r) => r,
+            None => return,
+        };
+        match rx.try_recv() {
+            Ok(Ok(display)) => {
+                self.set_info_transient(&format!("IP: {}", display), std::time::Duration::from_secs(8));
+            }
+            Ok(Err(e)) => {
+                self.set_error(&format!("IP check failed: {}", e));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.ip_rx = Some(rx);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    fn http_ping(&mut self) {
+        if self.http_ping_rx.is_some() {
+            return;
+        }
+        let socks_port = match storage::load_config() {
+            Ok(c) => c.inbound.socks_port,
+            Err(_) => return,
+        };
+        if self.connected_pid.is_none() {
+            self.set_info("Not connected — HTTP ping requires an active proxy");
+            return;
+        }
+        self.set_info("HTTP ping...");
+        let (tx, rx) = mpsc::channel();
+        self.http_ping_rx = Some(rx);
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::speed_test::http_ping(socks_port, None));
+            let _ = tx.send(result.map_err(|e| e.to_string()));
+        });
+    }
+
+    fn poll_http_ping(&mut self) {
+        let rx = match self.http_ping_rx.take() {
+            Some(r) => r,
+            None => return,
+        };
+        match rx.try_recv() {
+            Ok(Ok(ms)) => {
+                self.set_info_transient(
+                    &format!("HTTP ping: {}ms (through proxy)", ms),
+                    std::time::Duration::from_secs(5),
+                );
+            }
+            Ok(Err(e)) => {
+                self.set_error(&format!("HTTP ping failed: {}", e));
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.http_ping_rx = Some(rx);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
     fn set_info(&mut self, msg: &str) {
         self.status_message = Some(StatusMessage::Info(msg.to_string()));
         self.status_expires_at = None;
@@ -2296,6 +2388,8 @@ pub fn run() -> Result<()> {
         app.poll_update_messages();
         app.poll_sub_update_messages();
         app.poll_traffic_messages();
+        app.poll_ip_check();
+        app.poll_http_ping();
         app.update_traffic_animation();
         app.check_connection_liveness();
         app.check_status_expiry();
@@ -2369,6 +2463,14 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         return;
     }
 
+    // Handle Ctrl+P for HTTP ping through proxy
+    if key == KeyCode::Char('p') && modifiers.contains(KeyModifiers::CONTROL) {
+        if app.active_tab == Tab::Servers {
+            app.http_ping();
+        }
+        return;
+    }
+
     match key {
         KeyCode::Char('q') => app.should_quit = true,
         KeyCode::Tab => app.next_tab(),
@@ -2419,6 +2521,8 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                     1 => app.install_geo(),
                     _ => {}
                 }
+            } else if app.active_tab == Tab::Servers {
+                app.check_ip();
             }
         }
         KeyCode::Char('t') => {

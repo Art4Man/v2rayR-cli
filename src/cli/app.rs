@@ -118,6 +118,13 @@ pub enum Commands {
         #[command(subcommand)]
         command: SpeedCommands,
     },
+
+    /// Check external IP address
+    Ip {
+        /// Check without proxy (show real IP)
+        #[arg(long)]
+        direct: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -294,6 +301,18 @@ pub enum ConfigCommands {
 
     /// Show config directory path
     Path,
+
+    /// Backup all config to a JSON file
+    Backup {
+        /// Output file path
+        path: String,
+    },
+
+    /// Restore all config from a backup JSON file
+    Restore {
+        /// Backup file path
+        path: String,
+    },
 }
 
 #[derive(Subcommand)]
