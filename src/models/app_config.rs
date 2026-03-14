@@ -14,6 +14,8 @@ pub struct AppConfig {
     pub routing: RoutingPrefs,
     #[serde(default)]
     pub fragment: FragmentConfig,
+    #[serde(default)]
+    pub ping: PingConfig,
 }
 
 impl Default for AppConfig {
@@ -25,6 +27,7 @@ impl Default for AppConfig {
             general: GeneralConfig::default(),
             routing: RoutingPrefs::default(),
             fragment: FragmentConfig::default(),
+            ping: PingConfig::default(),
         }
     }
 }
@@ -252,4 +255,51 @@ fn default_active_ruleset() -> String {
 }
 fn default_dest_override() -> Vec<String> {
     vec!["http".to_string(), "tls".to_string()]
+}
+
+// --- Ping ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PingConfig {
+    /// Preset name: google | cloudflare | apple | gstatic | ubuntu | microsoft | custom
+    #[serde(default = "default_ping_url_preset")]
+    pub http_ping_url: String,
+    /// Used only when http_ping_url == "custom"
+    #[serde(default)]
+    pub http_ping_custom_url: String,
+    #[serde(default = "default_ping_timeout")]
+    pub http_ping_timeout_secs: u64,
+}
+
+impl Default for PingConfig {
+    fn default() -> Self {
+        Self {
+            http_ping_url: "google".to_string(),
+            http_ping_custom_url: String::new(),
+            http_ping_timeout_secs: 10,
+        }
+    }
+}
+
+impl PingConfig {
+    /// Returns the actual URL to use for HTTP ping.
+    pub fn effective_url(&self) -> &str {
+        match self.http_ping_url.as_str() {
+            "google"     => "https://www.google.com/generate_204",
+            "cloudflare" => "https://cp.cloudflare.com/generate_204",
+            "apple"      => "https://captive.apple.com/hotspot-detect.html",
+            "gstatic"    => "https://connectivitycheck.gstatic.com/generate_204",
+            "ubuntu"     => "http://connectivity-check.ubuntu.com",
+            "microsoft"  => "https://www.msftconnecttest.com/connecttest.txt",
+            "custom"     => self.http_ping_custom_url.as_str(),
+            _            => "https://www.google.com/generate_204",
+        }
+    }
+}
+
+fn default_ping_url_preset() -> String {
+    "google".to_string()
+}
+fn default_ping_timeout() -> u64 {
+    10
 }
