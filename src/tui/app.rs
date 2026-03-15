@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc;
 
-use crate::core::{config_gen, process};
-use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
+use crate::core::{config_gen, manager, process};
+use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem, StreamSecurity};
 use crate::models::subscription::SubItem;
 use crate::services::{core_updater, storage};
 
@@ -589,6 +589,7 @@ struct App {
     should_quit: bool,
     connected_server_id: Option<String>,
     connected_pid: Option<u32>,
+    connected_core_type: Option<CoreType>,
     status_message: Option<StatusMessage>,
     status_expires_at: Option<std::time::Instant>,
     confirm_delete: bool,
@@ -659,12 +660,12 @@ impl App {
     fn new() -> Result<Self> {
         let servers = storage::load_servers().unwrap_or_default();
         let subscriptions = storage::load_subscriptions().unwrap_or_default();
-        let pid = process::get_running_pid();
+        let running = manager::get_running_core();
         let config = storage::load_config().unwrap_or_default();
-        let connected_id = if pid.is_some() {
-            config.general.active_server_id
+        let (connected_id, pid, core_type) = if let Some((ct, p)) = running {
+            (config.general.active_server_id, Some(p), Some(ct))
         } else {
-            None
+            (None, None, None)
         };
 
         let installed_version = core_updater::get_installed_version();
@@ -679,6 +680,7 @@ impl App {
             should_quit: false,
             connected_server_id: connected_id,
             connected_pid: pid,
+            connected_core_type: core_type,
             status_message: None,
             status_expires_at: None,
             confirm_delete: false,
@@ -880,8 +882,12 @@ impl App {
     fn refresh(&mut self) {
         self.servers = storage::load_servers().unwrap_or_default();
         self.subscriptions = storage::load_subscriptions().unwrap_or_default();
-        self.connected_pid = process::get_running_pid();
-        if self.connected_pid.is_none() {
+        if let Some((ct, pid)) = manager::get_running_core() {
+            self.connected_pid = Some(pid);
+            self.connected_core_type = Some(ct);
+        } else {
+            self.connected_pid = None;
+            self.connected_core_type = None;
             self.connected_server_id = None;
         }
         self.compute_display_indices();
@@ -916,36 +922,27 @@ impl App {
 
     fn do_connect(&mut self, profile: ProfileItem, config: crate::models::app_config::AppConfig) {
         if self.connected_pid.is_some() {
-            let _ = process::stop_background();
+            let _ = manager::stop();
             self.traffic_rx = None; // drop old poller
         }
+
+        let core_type = profile.effective_core(config.core.default_core);
 
         // Enable stats API for TUI without persisting to config.json
         let mut tui_config = config.clone();
         tui_config.core.enable_stats_api = true;
         let stats_api_port = tui_config.core.stats_api_port;
 
-        let config_path = match config_gen::generate_and_write(&profile, &tui_config) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_error(&format!("Config gen failed: {}", e));
-                return;
-            }
-        };
-
-        let xray_bin = match process::find_xray_binary(config.core.xray_path.as_deref()) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_error(&format!("{}", e));
-                return;
-            }
-        };
-
-        match process::start_background(&config_path, &xray_bin) {
-            Ok(pid) => {
+        match manager::start(&profile, &tui_config, core_type) {
+            Ok((ct, pid)) => {
                 self.connected_server_id = Some(profile.id.clone());
                 self.connected_pid = Some(pid);
-                self.start_traffic_poller(stats_api_port);
+                self.connected_core_type = Some(ct);
+
+                // Start traffic poller (xray stats API for xray, skip for others for now)
+                if ct == CoreType::Xray {
+                    self.start_traffic_poller(stats_api_port);
+                }
 
                 // Enable TUN if configured
                 if config.general.tun_mode {
@@ -969,8 +966,9 @@ impl App {
                     ""
                 };
                 self.set_info(&format!(
-                    "Connected to '{}' (PID: {}){}",
+                    "Connected to '{}' via {} (PID: {}){}",
                     profile.label(),
+                    ct,
                     pid,
                     tun_label
                 ));
@@ -1008,10 +1006,11 @@ impl App {
             let _ = storage::save_config(&config);
         }
 
-        match process::stop_background() {
+        match manager::stop() {
             Ok(()) => {
                 self.connected_server_id = None;
                 self.connected_pid = None;
+                self.connected_core_type = None;
                 self.traffic_rx = None; // drop receiver → thread exits
                 self.traffic_up = 0;
                 self.traffic_down = 0;
@@ -2288,13 +2287,15 @@ impl App {
         }
         self.last_liveness_check = std::time::Instant::now();
 
-        if process::get_running_pid().is_none() {
+        if manager::get_running_core().is_none() {
+            let core_label = self.connected_core_type.map(|c| c.to_string()).unwrap_or_else(|| "core".to_string());
             self.connected_server_id = None;
             self.connected_pid = None;
+            self.connected_core_type = None;
             self.traffic_rx = None;
             self.traffic_up = 0;
             self.traffic_down = 0;
-            self.set_error("Connection lost: xray-core process exited");
+            self.set_error(&format!("Connection lost: {} process exited", core_label));
         }
     }
 
