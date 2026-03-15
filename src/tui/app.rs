@@ -504,9 +504,11 @@ impl SettingsForm {
             },
             core: CoreConfig {
                 xray_path,
+                singbox_path: existing.core.singbox_path.clone(),
                 log_level: self.fields[5].clone(),
                 enable_stats_api: self.fields[7] == "true",
                 stats_api_port: stats_port,
+                default_core: existing.core.default_core,
             },
             dns: DnsConfig {
                 remote_dns: self.fields[9].clone(),

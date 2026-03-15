@@ -245,6 +245,9 @@ fn extract_outbound_credentials(obj: &Value, ct: &ConfigType) -> Result<(String,
             let password = servers["password"].as_str().unwrap_or("").to_string();
             Ok((address, port, password))
         }
+        ConfigType::Hysteria2 | ConfigType::Tuic => {
+            bail!("Hysteria2/TUIC outbound import not supported in xray format")
+        }
     }
 }
 
