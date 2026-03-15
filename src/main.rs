@@ -108,6 +108,28 @@ async fn main() -> anyhow::Result<()> {
                     .await?;
                     println!();
                 }
+                cli::app::CoreCommands::SingboxVersion => {
+                    match services::singbox_updater::get_installed_version() {
+                        Some(ver) => println!("{}", ver),
+                        None => eprintln!("sing-box not found. Install with: v2rayr core install-singbox"),
+                    }
+                }
+                cli::app::CoreCommands::SingboxPath => {
+                    let config = services::storage::load_config()?;
+                    match core::manager::find_binary(models::profile::CoreType::Singbox, &config) {
+                        Ok(path) => println!("{}", path.display()),
+                        Err(e) => eprintln!("{}", e),
+                    }
+                }
+                cli::app::CoreCommands::InstallSingbox { tag } => {
+                    services::singbox_updater::install(tag.as_deref(), |msg| {
+                        use std::io::Write;
+                        print!("\r{:<80}", msg);
+                        let _ = std::io::stdout().flush();
+                    })
+                    .await?;
+                    println!();
+                }
             }
         }
 

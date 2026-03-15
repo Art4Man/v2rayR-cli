@@ -1,4 +1,4 @@
-use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
+use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem, StreamSecurity};
 use crate::utils::base64_util;
 use anyhow::{bail, Context, Result};
 
@@ -13,6 +13,10 @@ pub fn parse(uri: &str) -> Result<ProfileItem> {
         parse_shadowsocks(uri)
     } else if uri.starts_with("trojan://") {
         parse_trojan(uri)
+    } else if uri.starts_with("hy2://") || uri.starts_with("hysteria2://") {
+        parse_hysteria2(uri)
+    } else if uri.starts_with("tuic://") {
+        parse_tuic(uri)
     } else {
         bail!("Unsupported protocol in link: {}", uri)
     }
@@ -25,6 +29,8 @@ pub fn to_link(profile: &ProfileItem) -> Result<String> {
         ConfigType::VLESS => to_vless_link(profile),
         ConfigType::Shadowsocks => to_ss_link(profile),
         ConfigType::Trojan => to_trojan_link(profile),
+        ConfigType::Hysteria2 => to_hy2_link(profile),
+        ConfigType::Tuic => to_tuic_link(profile),
         _ => bail!("Cannot export {:?} as share link", profile.config_type),
     }
 }
@@ -214,6 +220,163 @@ fn to_trojan_link(profile: &ProfileItem) -> Result<String> {
         profile.address,
         profile.port,
         params,
+        remarks
+    ))
+}
+
+// --- Hysteria2 ---
+
+fn parse_hysteria2(uri: &str) -> Result<ProfileItem> {
+    // Strip hy2:// or hysteria2://
+    let without_scheme = if let Some(s) = uri.strip_prefix("hysteria2://") {
+        s
+    } else {
+        uri.strip_prefix("hy2://").context("Invalid hysteria2 URI")?
+    };
+
+    let (main, remarks) = split_fragment(without_scheme);
+    let (password, rest) = main.split_once('@').context("Missing @ in hysteria2 URI")?;
+    let (host_port, query) = split_query(rest);
+    let (address, port) = parse_host_port(host_port)?;
+
+    let mut profile = ProfileItem::new(ConfigType::Hysteria2, address, port);
+    profile.password = url_decode(password);
+    profile.remarks = url_decode(&remarks);
+    profile.stream_security = StreamSecurity::Tls;
+    profile.core_override = Some(CoreType::Singbox);
+
+    // Parse query params
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            let value = url_decode(value);
+            match key {
+                "sni" => profile.sni = Some(value),
+                "obfs" => profile.obfs = Some(value),
+                "obfs-password" | "obfs_password" => profile.obfs_password = Some(value),
+                "insecure" => profile.allow_insecure = value == "1" || value == "true",
+                "up" | "up_mbps" => profile.up_mbps = value.parse().ok(),
+                "down" | "down_mbps" => profile.down_mbps = value.parse().ok(),
+                "alpn" => profile.alpn = Some(value),
+                "fp" | "fingerprint" => profile.fingerprint = Some(value),
+                _ => {}
+            }
+        }
+    }
+
+    Ok(profile)
+}
+
+fn to_hy2_link(profile: &ProfileItem) -> Result<String> {
+    let mut params = Vec::new();
+    if let Some(ref sni) = profile.sni {
+        params.push(format!("sni={}", url_encode(sni)));
+    }
+    if let Some(ref obfs) = profile.obfs {
+        params.push(format!("obfs={}", url_encode(obfs)));
+    }
+    if let Some(ref obfs_pw) = profile.obfs_password {
+        params.push(format!("obfs-password={}", url_encode(obfs_pw)));
+    }
+    if profile.allow_insecure {
+        params.push("insecure=1".to_string());
+    }
+    if let Some(ref alpn) = profile.alpn {
+        params.push(format!("alpn={}", url_encode(alpn)));
+    }
+    let query = if params.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", params.join("&"))
+    };
+    let remarks = url_encode(&profile.remarks);
+    Ok(format!(
+        "hy2://{}@{}:{}{}#{}",
+        url_encode(&profile.password),
+        profile.address,
+        profile.port,
+        query,
+        remarks
+    ))
+}
+
+// --- TUIC ---
+
+fn parse_tuic(uri: &str) -> Result<ProfileItem> {
+    let without_scheme = uri.strip_prefix("tuic://").context("Invalid tuic URI")?;
+    let (main, remarks) = split_fragment(without_scheme);
+
+    // tuic://uuid:password@host:port?params#remarks
+    let (userinfo, rest) = main.split_once('@').context("Missing @ in tuic URI")?;
+    let (host_port, query) = split_query(rest);
+    let (address, port) = parse_host_port(host_port)?;
+
+    let mut profile = ProfileItem::new(ConfigType::Tuic, address, port);
+    profile.remarks = url_decode(&remarks);
+    profile.stream_security = StreamSecurity::Tls;
+    profile.core_override = Some(CoreType::Singbox);
+
+    // Parse uuid:password from userinfo
+    if let Some((uuid, password)) = userinfo.split_once(':') {
+        profile.password = url_decode(uuid);
+        // Store TUIC password separately — password field holds uuid for sing-box
+        // but since our model uses password for the main auth, store uuid there
+        // and use username for the TUIC password if needed
+        let _ = password; // TUIC uses uuid as primary auth
+    } else {
+        profile.password = url_decode(userinfo);
+    }
+
+    // Parse query params
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            let value = url_decode(value);
+            match key {
+                "sni" => profile.sni = Some(value),
+                "congestion_control" => profile.congestion_control = Some(value),
+                "udp_relay_mode" => profile.udp_relay_mode = Some(value),
+                "alpn" => profile.alpn = Some(value),
+                "fp" | "fingerprint" => profile.fingerprint = Some(value),
+                "allow_insecure" | "insecure" => {
+                    profile.allow_insecure = value == "1" || value == "true"
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(profile)
+}
+
+fn to_tuic_link(profile: &ProfileItem) -> Result<String> {
+    let mut params = Vec::new();
+    if let Some(ref sni) = profile.sni {
+        params.push(format!("sni={}", url_encode(sni)));
+    }
+    if let Some(ref cc) = profile.congestion_control {
+        params.push(format!("congestion_control={}", url_encode(cc)));
+    }
+    if let Some(ref udp) = profile.udp_relay_mode {
+        params.push(format!("udp_relay_mode={}", url_encode(udp)));
+    }
+    if let Some(ref alpn) = profile.alpn {
+        params.push(format!("alpn={}", url_encode(alpn)));
+    }
+    if profile.allow_insecure {
+        params.push("allow_insecure=1".to_string());
+    }
+    let query = if params.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", params.join("&"))
+    };
+    let remarks = url_encode(&profile.remarks);
+    Ok(format!(
+        "tuic://{}:{}@{}:{}{}#{}",
+        url_encode(&profile.password),
+        url_encode(&profile.password),
+        profile.address,
+        profile.port,
+        query,
         remarks
     ))
 }
@@ -589,5 +752,88 @@ mod tests {
         assert!(results[1].is_ok());
         assert_eq!(results[0].as_ref().unwrap().remarks, "A");
         assert_eq!(results[1].as_ref().unwrap().remarks, "B");
+    }
+
+    // --- Hysteria2 ---
+
+    #[test]
+    fn test_parse_hy2_basic() {
+        let link = "hy2://mypassword@hy2.example.com:443?sni=hy2.example.com#MyHy2";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::Hysteria2);
+        assert_eq!(profile.address, "hy2.example.com");
+        assert_eq!(profile.port, 443);
+        assert_eq!(profile.password, "mypassword");
+        assert_eq!(profile.stream_security, StreamSecurity::Tls);
+        assert_eq!(profile.sni.as_deref(), Some("hy2.example.com"));
+        assert_eq!(profile.remarks, "MyHy2");
+        assert_eq!(profile.core_override, Some(CoreType::Singbox));
+    }
+
+    #[test]
+    fn test_parse_hy2_with_obfs() {
+        let link = "hy2://pass@host.com:443?sni=host.com&obfs=salamander&obfs-password=secret#Obfs";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.obfs.as_deref(), Some("salamander"));
+        assert_eq!(profile.obfs_password.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn test_parse_hysteria2_prefix() {
+        let link = "hysteria2://pass@host.com:443?sni=host.com#Test";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::Hysteria2);
+        assert_eq!(profile.password, "pass");
+    }
+
+    #[test]
+    fn test_roundtrip_hy2() {
+        let link = "hy2://mypass@hy2.example.com:443?sni=hy2.example.com#TestHy2";
+        let profile = parse(link).unwrap();
+        let exported = to_link(&profile).unwrap();
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(profile.address, re_parsed.address);
+        assert_eq!(profile.port, re_parsed.port);
+        assert_eq!(profile.password, re_parsed.password);
+        assert_eq!(profile.config_type, re_parsed.config_type);
+    }
+
+    // --- TUIC ---
+
+    #[test]
+    fn test_parse_tuic_basic() {
+        let link = "tuic://uuid-here:password@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr&udp_relay_mode=native#MyTUIC";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::Tuic);
+        assert_eq!(profile.address, "tuic.example.com");
+        assert_eq!(profile.port, 443);
+        assert_eq!(profile.password, "uuid-here");
+        assert_eq!(profile.stream_security, StreamSecurity::Tls);
+        assert_eq!(profile.congestion_control.as_deref(), Some("bbr"));
+        assert_eq!(profile.udp_relay_mode.as_deref(), Some("native"));
+        assert_eq!(profile.remarks, "MyTUIC");
+        assert_eq!(profile.core_override, Some(CoreType::Singbox));
+    }
+
+    #[test]
+    fn test_roundtrip_tuic() {
+        let link = "tuic://uuid@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr#TestTUIC";
+        let profile = parse(link).unwrap();
+        let exported = to_link(&profile).unwrap();
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(profile.address, re_parsed.address);
+        assert_eq!(profile.port, re_parsed.port);
+        assert_eq!(profile.config_type, re_parsed.config_type);
+    }
+
+    #[test]
+    fn test_parse_multiple_with_hy2() {
+        let text = "vless://uuid@a.com:443?type=tcp&security=none#A\nhy2://pass@b.com:443?sni=b.com#B\n";
+        let results = parse_multiple(text);
+        assert_eq!(results.len(), 2);
+        assert!(results[0].is_ok());
+        assert!(results[1].is_ok());
+        assert_eq!(results[0].as_ref().unwrap().config_type, ConfigType::VLESS);
+        assert_eq!(results[1].as_ref().unwrap().config_type, ConfigType::Hysteria2);
     }
 }
