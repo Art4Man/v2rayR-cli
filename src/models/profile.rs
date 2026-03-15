@@ -1,6 +1,43 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoreType {
+    #[default]
+    Xray,
+    Singbox,
+    Mihomo,
+}
+
+impl fmt::Display for CoreType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Xray => write!(f, "xray"),
+            Self::Singbox => write!(f, "sing-box"),
+            Self::Mihomo => write!(f, "mihomo"),
+        }
+    }
+}
+
+impl CoreType {
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Xray => Some(Self::Singbox),
+            Self::Singbox => Some(Self::Mihomo),
+            Self::Mihomo => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Xray => "xray",
+            Self::Singbox => "sing-box",
+            Self::Mihomo => "mihomo",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ConfigType {
@@ -10,6 +47,8 @@ pub enum ConfigType {
     Trojan,
     Socks,
     Http,
+    Hysteria2,
+    Tuic,
 }
 
 impl fmt::Display for ConfigType {
@@ -21,6 +60,8 @@ impl fmt::Display for ConfigType {
             Self::Trojan => write!(f, "trojan"),
             Self::Socks => write!(f, "socks"),
             Self::Http => write!(f, "http"),
+            Self::Hysteria2 => write!(f, "hysteria2"),
+            Self::Tuic => write!(f, "tuic"),
         }
     }
 }
@@ -35,7 +76,14 @@ impl ConfigType {
             Self::Trojan => "trojan",
             Self::Socks => "socks",
             Self::Http => "http",
+            Self::Hysteria2 => "hysteria2",
+            Self::Tuic => "tuic",
         }
+    }
+
+    /// Returns true if this protocol requires sing-box core.
+    pub fn requires_singbox(&self) -> bool {
+        matches!(self, Self::Hysteria2 | Self::Tuic)
     }
 }
 
@@ -144,6 +192,30 @@ pub struct ProfileItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mux_concurrency: Option<u16>,
 
+    // Multi-core
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_override: Option<CoreType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_xray: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_singbox: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_mihomo: Option<serde_json::Value>,
+
+    // Hysteria2/TUIC fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obfs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obfs_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_mbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down_mbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub congestion_control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_relay_mode: Option<String>,
+
     // Metadata
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
@@ -182,6 +254,16 @@ impl ProfileItem {
             spider_x: None,
             mux_enabled: false,
             mux_concurrency: None,
+            core_override: None,
+            raw_xray: None,
+            raw_singbox: None,
+            raw_mihomo: None,
+            obfs: None,
+            obfs_password: None,
+            up_mbps: None,
+            down_mbps: None,
+            congestion_control: None,
+            udp_relay_mode: None,
             subscription_id: None,
             latency: None,
             speed: None,
@@ -197,6 +279,32 @@ impl ProfileItem {
             format!("{}:{}", self.address, self.port)
         } else {
             self.remarks.clone()
+        }
+    }
+
+    /// Returns the effective core for this server: core_override if set,
+    /// or Singbox if the protocol requires it, otherwise the given default.
+    pub fn effective_core(&self, default_core: CoreType) -> CoreType {
+        if let Some(core) = self.core_override {
+            return core;
+        }
+        if self.config_type.requires_singbox() {
+            return CoreType::Singbox;
+        }
+        default_core
+    }
+
+    /// Returns true if a raw config exists for any core.
+    pub fn has_raw_config(&self) -> bool {
+        self.raw_xray.is_some() || self.raw_singbox.is_some() || self.raw_mihomo.is_some()
+    }
+
+    /// Returns the raw config for the given core type, if any.
+    pub fn raw_config(&self, core: CoreType) -> Option<&serde_json::Value> {
+        match core {
+            CoreType::Xray => self.raw_xray.as_ref(),
+            CoreType::Singbox => self.raw_singbox.as_ref(),
+            CoreType::Mihomo => self.raw_mihomo.as_ref(),
         }
     }
 }

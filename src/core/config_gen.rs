@@ -221,6 +221,12 @@ fn build_proxy_outbound(profile: &ProfileItem, config: &AppConfig) -> Result<Out
         ConfigType::Trojan => build_trojan_settings(profile),
         ConfigType::Socks => build_socks_outbound(profile),
         ConfigType::Http => build_http_outbound(profile),
+        ConfigType::Hysteria2 => {
+            anyhow::bail!("Hysteria2 requires sing-box core. Set core override to sing-box for this server.")
+        }
+        ConfigType::Tuic => {
+            anyhow::bail!("TUIC requires sing-box core. Set core override to sing-box for this server.")
+        }
     };
 
     let stream = build_stream_settings(profile, config);

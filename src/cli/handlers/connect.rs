@@ -1,4 +1,4 @@
-use crate::core::{config_gen, process};
+use crate::core::manager;
 use crate::services::{storage, system_proxy, tun};
 use anyhow::{bail, Result};
 
@@ -33,21 +33,11 @@ pub fn handle_connect(
         bail!("No server specified and no active server set. Use: v2rayr server select <server>");
     };
 
-    // Generate config
-    let config_path = config_gen::generate_and_write(&profile, &config)?;
+    let core_type = profile.effective_core(config.core.default_core);
 
-    // Find xray binary
-    let xray_bin = process::find_xray_binary(config.core.xray_path.as_deref())?;
-
-    // Stop existing if running
-    if process::get_running_pid().is_some() {
-        println!("Stopping existing connection...");
-        process::stop_background()?;
-    }
-
-    // Start xray
-    println!("Connecting to '{}'...", profile.label());
-    let pid = process::start_background(&config_path, &xray_bin)?;
+    // Start core via manager (handles stop + config gen + spawn)
+    println!("Connecting to '{}' via {}...", profile.label(), core_type);
+    let (_core, pid) = manager::start(&profile, &config, core_type)?;
 
     // Set system proxy if requested
     if set_system_proxy {
@@ -68,7 +58,7 @@ pub fn handle_connect(
         }
     }
 
-    println!("Connected (PID: {})", pid);
+    println!("Connected (PID: {}, Core: {})", pid, core_type);
     println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
     println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
     if config.general.tun_mode {
@@ -106,8 +96,8 @@ pub fn handle_disconnect() -> Result<()> {
         println!("System proxy disabled");
     }
 
-    if process::get_running_pid().is_some() {
-        process::stop_background()?;
+    if manager::get_running_core().is_some() {
+        manager::stop()?;
         println!("Disconnected");
     } else {
         println!("Not connected");
@@ -116,12 +106,11 @@ pub fn handle_disconnect() -> Result<()> {
 }
 
 pub fn handle_status() -> Result<()> {
-    let status = process::get_status();
     let config = storage::load_config()?;
 
-    if status.running {
-        let pid = status.pid.unwrap();
+    if let Some((core_type, pid)) = manager::get_running_core() {
         println!("Status:  Connected");
+        println!("Core:    {}", core_type);
         println!("PID:     {}", pid);
         println!("SOCKS:   127.0.0.1:{}", config.inbound.socks_port);
         println!("HTTP:    127.0.0.1:{}", config.inbound.http_port);
@@ -149,17 +138,10 @@ pub fn handle_reconnect() -> Result<()> {
     let profile = storage::find_server(active_id)?
         .ok_or_else(|| anyhow::anyhow!("Active server not found"))?;
 
-    // Stop if running
-    if process::get_running_pid().is_some() {
-        process::stop_background()?;
-    }
+    let core_type = profile.effective_core(config.core.default_core);
 
-    // Regenerate and restart
-    let config_path = config_gen::generate_and_write(&profile, &config)?;
-    let xray_bin = process::find_xray_binary(config.core.xray_path.as_deref())?;
-
-    println!("Reconnecting to '{}'...", profile.label());
-    let pid = process::start_background(&config_path, &xray_bin)?;
+    println!("Reconnecting to '{}' via {}...", profile.label(), core_type);
+    let (_core, pid) = manager::start(&profile, &config, core_type)?;
     println!("Connected (PID: {})", pid);
 
     Ok(())
@@ -170,18 +152,10 @@ pub fn handle_switch(server: String) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Server not found: {}", server))?;
 
     let config = storage::load_config()?;
+    let core_type = profile.effective_core(config.core.default_core);
 
-    // Stop if running
-    if process::get_running_pid().is_some() {
-        process::stop_background()?;
-    }
-
-    // Generate and start
-    let config_path = config_gen::generate_and_write(&profile, &config)?;
-    let xray_bin = process::find_xray_binary(config.core.xray_path.as_deref())?;
-
-    println!("Switching to '{}'...", profile.label());
-    let pid = process::start_background(&config_path, &xray_bin)?;
+    println!("Switching to '{}' via {}...", profile.label(), core_type);
+    let (_core, pid) = manager::start(&profile, &config, core_type)?;
 
     // Update active server
     let mut config = config;

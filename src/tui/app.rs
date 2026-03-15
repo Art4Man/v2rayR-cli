@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc;
 
-use crate::core::{config_gen, process};
-use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
+use crate::core::{config_gen, manager, process};
+use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem, StreamSecurity};
 use crate::models::subscription::SubItem;
 use crate::services::{core_updater, storage};
 
@@ -334,28 +334,29 @@ const SETTINGS_FIELD_NAMES: &[&str] = &[
     "Xray Path",      // 6
     "Stats API",      // 7
     "Stats API Port", // 8
+    "Default Core",   // 9
     // DNS
-    "Remote DNS",     // 9
-    "Direct DNS",     // 10
-    "Bootstrap DNS",  // 11
-    "FakeIP",         // 12
-    "Query Strategy", // 13
+    "Remote DNS",     // 10
+    "Direct DNS",     // 11
+    "Bootstrap DNS",  // 12
+    "FakeIP",         // 13
+    "Query Strategy", // 14
     // Routing
-    "Domain Strategy", // 14
+    "Domain Strategy", // 15
     // Fragment
-    "Fragment",          // 15
-    "Fragment Packets",  // 16
-    "Fragment Length",   // 17
-    "Fragment Interval", // 18
+    "Fragment",          // 16
+    "Fragment Packets",  // 17
+    "Fragment Length",   // 18
+    "Fragment Interval", // 19
     // General
-    "System Proxy", // 19
-    "TUN Mode",     // 20
+    "System Proxy", // 20
+    "TUN Mode",     // 21
     // Ping
-    "HTTP Ping URL",     // 21
-    "Custom Ping URL",   // 22
-    "Ping Timeout (s)",  // 23
+    "HTTP Ping URL",     // 22
+    "Custom Ping URL",   // 23
+    "Ping Timeout (s)",  // 24
 ];
-const SETTINGS_FIELD_COUNT: usize = 24;
+const SETTINGS_FIELD_COUNT: usize = 25;
 
 struct SettingsForm {
     fields: [String; SETTINGS_FIELD_COUNT],
@@ -375,21 +376,22 @@ impl SettingsForm {
             config.core.xray_path.clone().unwrap_or_default(),    // 6
             bool_str(config.core.enable_stats_api),               // 7
             config.core.stats_api_port.to_string(),               // 8
-            config.dns.remote_dns.clone(),                        // 9
-            config.dns.direct_dns.clone(),                        // 10
-            config.dns.bootstrap_dns.clone().unwrap_or_default(), // 11
-            bool_str(config.dns.fake_ip),                         // 12
-            config.dns.query_strategy.clone(),                    // 13
-            config.routing.domain_strategy.clone(),               // 14
-            bool_str(config.fragment.enabled),                    // 15
-            config.fragment.packets.clone(),                      // 16
-            config.fragment.length.clone(),                       // 17
-            config.fragment.interval.clone(),                     // 18
-            bool_str(config.general.system_proxy_enabled),        // 19
-            bool_str(config.general.tun_mode),                    // 20
-            config.ping.http_ping_url.clone(),                    // 21
-            config.ping.http_ping_custom_url.clone(),             // 22
-            config.ping.http_ping_timeout_secs.to_string(),       // 23
+            config.core.default_core.to_string(),                 // 9
+            config.dns.remote_dns.clone(),                        // 10
+            config.dns.direct_dns.clone(),                        // 11
+            config.dns.bootstrap_dns.clone().unwrap_or_default(), // 12
+            bool_str(config.dns.fake_ip),                         // 13
+            config.dns.query_strategy.clone(),                    // 14
+            config.routing.domain_strategy.clone(),               // 15
+            bool_str(config.fragment.enabled),                    // 16
+            config.fragment.packets.clone(),                      // 17
+            config.fragment.length.clone(),                       // 18
+            config.fragment.interval.clone(),                     // 19
+            bool_str(config.general.system_proxy_enabled),        // 20
+            bool_str(config.general.tun_mode),                    // 21
+            config.ping.http_ping_url.clone(),                    // 22
+            config.ping.http_ping_custom_url.clone(),             // 23
+            config.ping.http_ping_timeout_secs.to_string(),       // 24
         ];
         Self {
             fields,
@@ -400,13 +402,13 @@ impl SettingsForm {
     fn is_dropdown_field(&self) -> bool {
         matches!(
             self.active_field,
-            2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20 | 21
+            2 | 3 | 5 | 7 | 9 | 13 | 14 | 15 | 16 | 20 | 21 | 22
         )
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
         match self.active_field {
-            2 | 3 | 7 | 12 | 15 | 19 | 20 => {
+            2 | 3 | 7 | 13 | 16 | 20 | 21 => {
                 // Boolean toggles
                 let opts = ["false", "true"];
                 self.cycle_options(&opts, forward);
@@ -416,17 +418,22 @@ impl SettingsForm {
                 let opts = ["debug", "info", "warning", "error", "none"];
                 self.cycle_options(&opts, forward);
             }
-            13 => {
+            9 => {
+                // Default Core
+                let opts = ["xray", "sing-box"];
+                self.cycle_options(&opts, forward);
+            }
+            14 => {
                 // DNS query strategy
                 let opts = ["UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4"];
                 self.cycle_options(&opts, forward);
             }
-            14 => {
+            15 => {
                 // Routing domain strategy
                 let opts = ["AsIs", "IPIfNonMatch", "IPOnDemand"];
                 self.cycle_options(&opts, forward);
             }
-            21 => {
+            22 => {
                 // HTTP ping URL preset
                 let opts = ["google", "cloudflare", "apple", "gstatic", "ubuntu", "microsoft", "custom"];
                 self.cycle_options(&opts, forward);
@@ -476,8 +483,13 @@ impl SettingsForm {
             }
         };
 
+        let default_core = match self.fields[9].as_str() {
+            "sing-box" => CoreType::Singbox,
+            _ => CoreType::Xray,
+        };
+
         let bootstrap_dns = {
-            let s = self.fields[11].trim();
+            let s = self.fields[12].trim();
             if s.is_empty() {
                 None
             } else {
@@ -504,38 +516,40 @@ impl SettingsForm {
             },
             core: CoreConfig {
                 xray_path,
+                singbox_path: existing.core.singbox_path.clone(),
                 log_level: self.fields[5].clone(),
                 enable_stats_api: self.fields[7] == "true",
                 stats_api_port: stats_port,
+                default_core,
             },
             dns: DnsConfig {
-                remote_dns: self.fields[9].clone(),
-                direct_dns: self.fields[10].clone(),
+                remote_dns: self.fields[10].clone(),
+                direct_dns: self.fields[11].clone(),
                 bootstrap_dns,
-                fake_ip: self.fields[12] == "true",
-                query_strategy: self.fields[13].clone(),
+                fake_ip: self.fields[13] == "true",
+                query_strategy: self.fields[14].clone(),
             },
             general: GeneralConfig {
                 active_server_id: existing.general.active_server_id,
-                system_proxy_enabled: self.fields[19] == "true",
-                tun_mode: self.fields[20] == "true",
+                system_proxy_enabled: self.fields[20] == "true",
+                tun_mode: self.fields[21] == "true",
                 output_format: existing.general.output_format,
             },
             routing: RoutingPrefs {
-                domain_strategy: self.fields[14].clone(),
+                domain_strategy: self.fields[15].clone(),
                 active_ruleset: existing.routing.active_ruleset,
                 routing_mode: existing.routing.routing_mode,
             },
             fragment: FragmentConfig {
-                enabled: self.fields[15] == "true",
-                packets: self.fields[16].clone(),
-                length: self.fields[17].clone(),
-                interval: self.fields[18].clone(),
+                enabled: self.fields[16] == "true",
+                packets: self.fields[17].clone(),
+                length: self.fields[18].clone(),
+                interval: self.fields[19].clone(),
             },
             ping: PingConfig {
-                http_ping_url: self.fields[21].clone(),
-                http_ping_custom_url: self.fields[22].clone(),
-                http_ping_timeout_secs: self.fields[23].trim().parse().unwrap_or(10),
+                http_ping_url: self.fields[22].clone(),
+                http_ping_custom_url: self.fields[23].clone(),
+                http_ping_timeout_secs: self.fields[24].trim().parse().unwrap_or(10),
             },
         })
     }
@@ -544,11 +558,11 @@ impl SettingsForm {
         match idx {
             0 => Some("Inbound"),
             5 => Some("Core"),
-            9 => Some("DNS"),
-            14 => Some("Routing"),
-            15 => Some("Fragment"),
-            19 => Some("General"),
-            21 => Some("Ping"),
+            10 => Some("DNS"),
+            15 => Some("Routing"),
+            16 => Some("Fragment"),
+            20 => Some("General"),
+            22 => Some("Ping"),
             _ => None,
         }
     }
@@ -562,6 +576,9 @@ enum UpdateMsg {
     InstallComplete(Result<String, String>),
     GeoLatestVersion(Result<String, String>),
     GeoInstallComplete(Result<String, String>),
+    SingboxInstalledVersion(Option<String>),
+    SingboxLatestVersion(Result<String, String>),
+    SingboxInstallComplete(Result<String, String>),
     Progress(String),
 }
 
@@ -587,6 +604,7 @@ struct App {
     should_quit: bool,
     connected_server_id: Option<String>,
     connected_pid: Option<u32>,
+    connected_core_type: Option<CoreType>,
     status_message: Option<StatusMessage>,
     status_expires_at: Option<std::time::Instant>,
     confirm_delete: bool,
@@ -609,6 +627,12 @@ struct App {
     geo_latest_version: Option<String>,
     geo_checking: bool,
     geo_installing: bool,
+    // sing-box update state
+    singbox_installed_version: Option<String>,
+    singbox_latest_version: Option<String>,
+    singbox_checking: bool,
+    singbox_installing: bool,
+    singbox_last_checked: Option<chrono::DateTime<chrono::Local>>,
     // Last checked timestamps
     xray_last_checked: Option<chrono::DateTime<chrono::Local>>,
     geo_last_checked: Option<chrono::DateTime<chrono::Local>>,
@@ -657,12 +681,12 @@ impl App {
     fn new() -> Result<Self> {
         let servers = storage::load_servers().unwrap_or_default();
         let subscriptions = storage::load_subscriptions().unwrap_or_default();
-        let pid = process::get_running_pid();
+        let running = manager::get_running_core();
         let config = storage::load_config().unwrap_or_default();
-        let connected_id = if pid.is_some() {
-            config.general.active_server_id
+        let (connected_id, pid, core_type) = if let Some((ct, p)) = running {
+            (config.general.active_server_id, Some(p), Some(ct))
         } else {
-            None
+            (None, None, None)
         };
 
         let installed_version = core_updater::get_installed_version();
@@ -677,6 +701,7 @@ impl App {
             should_quit: false,
             connected_server_id: connected_id,
             connected_pid: pid,
+            connected_core_type: core_type,
             status_message: None,
             status_expires_at: None,
             confirm_delete: false,
@@ -696,6 +721,11 @@ impl App {
             geo_latest_version: None,
             geo_checking: false,
             geo_installing: false,
+            singbox_installed_version: crate::services::singbox_updater::get_installed_version(),
+            singbox_latest_version: None,
+            singbox_checking: false,
+            singbox_installing: false,
+            singbox_last_checked: None,
             xray_last_checked: None,
             geo_last_checked: None,
             download_status: None,
@@ -771,7 +801,7 @@ impl App {
                 }
             }
             Tab::Update => {
-                self.update_selected_item = (self.update_selected_item + 1) % 2;
+                self.update_selected_item = (self.update_selected_item + 1) % 3;
             }
             _ => {}
         }
@@ -798,7 +828,7 @@ impl App {
                 }
             }
             Tab::Update => {
-                self.update_selected_item = self.update_selected_item.checked_sub(1).unwrap_or(1);
+                self.update_selected_item = self.update_selected_item.checked_sub(1).unwrap_or(2);
             }
             _ => {}
         }
@@ -878,8 +908,12 @@ impl App {
     fn refresh(&mut self) {
         self.servers = storage::load_servers().unwrap_or_default();
         self.subscriptions = storage::load_subscriptions().unwrap_or_default();
-        self.connected_pid = process::get_running_pid();
-        if self.connected_pid.is_none() {
+        if let Some((ct, pid)) = manager::get_running_core() {
+            self.connected_pid = Some(pid);
+            self.connected_core_type = Some(ct);
+        } else {
+            self.connected_pid = None;
+            self.connected_core_type = None;
             self.connected_server_id = None;
         }
         self.compute_display_indices();
@@ -914,36 +948,27 @@ impl App {
 
     fn do_connect(&mut self, profile: ProfileItem, config: crate::models::app_config::AppConfig) {
         if self.connected_pid.is_some() {
-            let _ = process::stop_background();
+            let _ = manager::stop();
             self.traffic_rx = None; // drop old poller
         }
+
+        let core_type = profile.effective_core(config.core.default_core);
 
         // Enable stats API for TUI without persisting to config.json
         let mut tui_config = config.clone();
         tui_config.core.enable_stats_api = true;
         let stats_api_port = tui_config.core.stats_api_port;
 
-        let config_path = match config_gen::generate_and_write(&profile, &tui_config) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_error(&format!("Config gen failed: {}", e));
-                return;
-            }
-        };
-
-        let xray_bin = match process::find_xray_binary(config.core.xray_path.as_deref()) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_error(&format!("{}", e));
-                return;
-            }
-        };
-
-        match process::start_background(&config_path, &xray_bin) {
-            Ok(pid) => {
+        match manager::start(&profile, &tui_config, core_type) {
+            Ok((ct, pid)) => {
                 self.connected_server_id = Some(profile.id.clone());
                 self.connected_pid = Some(pid);
-                self.start_traffic_poller(stats_api_port);
+                self.connected_core_type = Some(ct);
+
+                // Start traffic poller (xray stats API for xray, skip for others for now)
+                if ct == CoreType::Xray {
+                    self.start_traffic_poller(stats_api_port);
+                }
 
                 // Enable TUN if configured
                 if config.general.tun_mode {
@@ -967,8 +992,9 @@ impl App {
                     ""
                 };
                 self.set_info(&format!(
-                    "Connected to '{}' (PID: {}){}",
+                    "Connected to '{}' via {} (PID: {}){}",
                     profile.label(),
+                    ct,
                     pid,
                     tun_label
                 ));
@@ -1006,10 +1032,11 @@ impl App {
             let _ = storage::save_config(&config);
         }
 
-        match process::stop_background() {
+        match manager::stop() {
             Ok(()) => {
                 self.connected_server_id = None;
                 self.connected_pid = None;
+                self.connected_core_type = None;
                 self.traffic_rx = None; // drop receiver → thread exits
                 self.traffic_up = 0;
                 self.traffic_down = 0;
@@ -1022,6 +1049,39 @@ impl App {
                 self.set_error(&format!("Disconnect failed: {}", e));
             }
         }
+    }
+
+    fn cycle_core_override(&mut self) {
+        let idx = match self.actual_server_index() {
+            Some(i) => i,
+            None => {
+                self.set_error("No server selected");
+                return;
+            }
+        };
+
+        let current = self.servers[idx].core_override;
+        let next = match current {
+            None => Some(CoreType::Xray),
+            Some(ct) => ct.next().map(Some).unwrap_or(None),
+        };
+
+        self.servers[idx].core_override = next;
+        self.servers[idx].updated_at = chrono::Utc::now().timestamp();
+
+        if let Err(e) = storage::save_servers(&self.servers) {
+            self.set_error(&format!("Failed to save: {}", e));
+            return;
+        }
+
+        let label = match next {
+            None => "default".to_string(),
+            Some(ct) => ct.to_string(),
+        };
+        self.set_info_transient(
+            &format!("Core: {}", label),
+            std::time::Duration::from_secs(2),
+        );
     }
 
     fn toggle_tun_mode(&mut self) {
@@ -1682,11 +1742,12 @@ impl App {
     }
 
     fn check_for_update(&mut self) {
-        if self.update_checking || self.update_installing || self.geo_checking || self.geo_installing {
+        if self.update_checking || self.update_installing || self.geo_checking || self.geo_installing || self.singbox_checking || self.singbox_installing {
             return;
         }
         self.update_checking = true;
         self.geo_checking = true;
+        self.singbox_checking = true;
         self.set_info("Checking for updates...");
 
         let (tx, rx) = mpsc::channel();
@@ -1708,10 +1769,25 @@ impl App {
         });
 
         // Check latest geo files version
+        let tx3 = tx.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let result = rt.block_on(core_updater::fetch_latest_geo_version());
-            let _ = tx.send(UpdateMsg::GeoLatestVersion(result.map_err(|e| e.to_string())));
+            let _ = tx3.send(UpdateMsg::GeoLatestVersion(result.map_err(|e| e.to_string())));
+        });
+
+        // Check installed sing-box version
+        let tx4 = tx.clone();
+        std::thread::spawn(move || {
+            let ver = crate::services::singbox_updater::get_installed_version();
+            let _ = tx4.send(UpdateMsg::SingboxInstalledVersion(ver));
+        });
+
+        // Check latest sing-box version
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::singbox_updater::fetch_latest_version());
+            let _ = tx.send(UpdateMsg::SingboxLatestVersion(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -1754,6 +1830,28 @@ impl App {
                 let _ = tx_progress.send(UpdateMsg::Progress(msg));
             }));
             let _ = tx.send(UpdateMsg::GeoInstallComplete(result.map_err(|e| e.to_string())));
+        });
+    }
+
+    fn install_singbox(&mut self) {
+        if self.singbox_installing || self.singbox_checking || self.update_installing || self.geo_installing {
+            return;
+        }
+        self.singbox_installing = true;
+        self.set_info("Installing sing-box...");
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let tx_progress = tx.clone();
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::singbox_updater::install(None, move |msg| {
+                let _ = tx_progress.send(UpdateMsg::Progress(msg));
+            }));
+            let _ = tx.send(UpdateMsg::SingboxInstallComplete(
+                result.map_err(|e| e.to_string()),
+            ));
         });
     }
 
@@ -1833,6 +1931,35 @@ impl App {
                         Err(e) => {
                             self.status_message =
                                 Some(StatusMessage::Error(format!("Geo update failed: {}", e)));
+                        }
+                    }
+                }
+                UpdateMsg::SingboxInstalledVersion(ver) => {
+                    self.singbox_installed_version = ver;
+                }
+                UpdateMsg::SingboxLatestVersion(result) => {
+                    self.singbox_checking = false;
+                    self.singbox_last_checked = Some(chrono::Local::now());
+                    match result {
+                        Ok(ver) => self.singbox_latest_version = Some(ver),
+                        Err(e) => self.set_error(&format!("sing-box check failed: {}", e)),
+                    }
+                }
+                UpdateMsg::SingboxInstallComplete(result) => {
+                    self.singbox_installing = false;
+                    self.download_status = None;
+                    match result {
+                        Ok(tag) => {
+                            self.singbox_installed_version = crate::services::singbox_updater::get_installed_version();
+                            self.singbox_latest_version = Some(tag);
+                            self.set_info_transient(
+                                "sing-box installed successfully",
+                                std::time::Duration::from_secs(4),
+                            );
+                        }
+                        Err(e) => {
+                            self.status_message =
+                                Some(StatusMessage::Error(format!("sing-box install failed: {}", e)));
                         }
                     }
                 }
@@ -2286,13 +2413,15 @@ impl App {
         }
         self.last_liveness_check = std::time::Instant::now();
 
-        if process::get_running_pid().is_none() {
+        if manager::get_running_core().is_none() {
+            let core_label = self.connected_core_type.map(|c| c.to_string()).unwrap_or_else(|| "core".to_string());
             self.connected_server_id = None;
             self.connected_pid = None;
+            self.connected_core_type = None;
             self.traffic_rx = None;
             self.traffic_up = 0;
             self.traffic_down = 0;
-            self.set_error("Connection lost: xray-core process exited");
+            self.set_error(&format!("Connection lost: {} process exited", core_label));
         }
     }
 
@@ -2312,6 +2441,16 @@ impl App {
                 return;
             }
         };
+
+        // Check for raw JSON outbound (single object with "protocol" or "type")
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+            if json.is_object() {
+                if let Some(raw_type) = detect_raw_json_type(&json) {
+                    self.save_raw_config_to_selected(&json, raw_type);
+                    return;
+                }
+            }
+        }
 
         let result = crate::services::config_parser::parse_from_clipboard(&text, &self.servers);
 
@@ -2336,6 +2475,39 @@ impl App {
 
         self.set_info(&msg);
         self.refresh();
+    }
+
+    fn save_raw_config_to_selected(&mut self, json: &serde_json::Value, raw_type: &str) {
+        let idx = match self.actual_server_index() {
+            Some(i) => i,
+            None => {
+                self.set_error("No server selected to attach raw config to");
+                return;
+            }
+        };
+
+        let server_name = self.servers[idx].label();
+        match raw_type {
+            "xray" => {
+                self.servers[idx].raw_xray = Some(json.clone());
+                self.servers[idx].updated_at = chrono::Utc::now().timestamp();
+            }
+            "singbox" => {
+                self.servers[idx].raw_singbox = Some(json.clone());
+                self.servers[idx].updated_at = chrono::Utc::now().timestamp();
+            }
+            _ => return,
+        }
+
+        if let Err(e) = storage::save_servers(&self.servers) {
+            self.set_error(&format!("Failed to save: {}", e));
+            return;
+        }
+
+        self.set_info_transient(
+            &format!("Raw {} config saved for '{}'", raw_type, server_name),
+            std::time::Duration::from_secs(3),
+        );
     }
 
     fn paste_subscription_from_clipboard(&mut self) {
@@ -2540,6 +2712,7 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 match app.update_selected_item {
                     0 => app.install_update(),
                     1 => app.install_geo(),
+                    2 => app.install_singbox(),
                     _ => {}
                 }
             } else if app.active_tab == Tab::Servers {
@@ -2619,6 +2792,11 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('R') => {
             if app.active_tab == Tab::Servers {
                 app.open_ruleset_selector();
+            }
+        }
+        KeyCode::Char('C') => {
+            if app.active_tab == Tab::Servers {
+                app.cycle_core_override();
             }
         }
         KeyCode::Esc => {
@@ -3151,6 +3329,17 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Detect whether a JSON object is an xray outbound or sing-box outbound.
+fn detect_raw_json_type(json: &serde_json::Value) -> Option<&'static str> {
+    if json.get("protocol").and_then(|v| v.as_str()).is_some() {
+        Some("xray")
+    } else if json.get("type").and_then(|v| v.as_str()).is_some() {
+        Some("singbox")
+    } else {
+        None
+    }
+}
+
 fn parse_traffic_stats(text: &str) -> (u64, u64) {
     let mut up: u64 = 0;
     let mut down: u64 = 0;
@@ -3262,9 +3451,13 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
     let right_lines: Vec<Line> = if let Some(ref server_id) = app.connected_server_id {
         if let Some(server) = app.servers.iter().find(|s| &s.id == server_id) {
             let type_str = format!("{:?}", server.config_type).to_uppercase();
+            let core_suffix = match app.connected_core_type {
+                Some(ct) if ct != CoreType::Xray => format!("|{}", ct.label()),
+                _ => String::new(),
+            };
             let line1 = format!(
-                " [{}] {}({}:{})",
-                type_str, server.remarks, server.address, server.port
+                " [{}{}] {}({}:{})",
+                type_str, core_suffix, server.remarks, server.address, server.port
             );
             let delay = app
                 .latency_results
@@ -3315,7 +3508,7 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let header = Row::new(vec![
-        "", "#", "Remarks", "Address", "Type", "Network", "TLS", "Latency",
+        "", "#", "Remarks", "Address", "Type", "Network", "TLS", "Core", "Latency",
     ])
     .style(Style::default().bold())
     .bottom_margin(1);
@@ -3354,6 +3547,14 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
                 .or_else(|| s.latency.map(|l| format!("{}ms", l)))
                 .unwrap_or_else(|| "-".to_string());
 
+            let core_label = match s.core_override {
+                None => String::new(),
+                Some(ct) => {
+                    let raw_indicator = if s.raw_config(ct).is_some() { "/raw" } else { "" };
+                    format!("[{}{}]", ct.label(), raw_indicator)
+                }
+            };
+
             Row::new(vec![
                 indicator.to_string(),
                 format!("{}", real_idx + 1),
@@ -3362,6 +3563,7 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
                 s.config_type.to_string(),
                 s.network.to_string(),
                 s.stream_security.to_string(),
+                core_label,
                 latency_str,
             ])
             .style(style)
@@ -3371,11 +3573,12 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
     let widths = [
         Constraint::Length(1),
         Constraint::Length(4),
-        Constraint::Percentage(25),
         Constraint::Percentage(22),
+        Constraint::Percentage(20),
+        Constraint::Length(10),
         Constraint::Length(8),
         Constraint::Length(8),
-        Constraint::Length(8),
+        Constraint::Length(10),
         Constraint::Length(10),
     ];
 
@@ -3586,6 +3789,7 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                     ),
                     ("Stats API", config.core.enable_stats_api.to_string()),
                     ("Stats API Port", config.core.stats_api_port.to_string()),
+                    ("Default Core", config.core.default_core.to_string()),
                 ],
             ),
             (
@@ -3817,7 +4021,7 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
                 break;
             }
             let is_active = i == form.active_field;
-            let is_dropdown = matches!(i, 2 | 3 | 5 | 7 | 12 | 13 | 14 | 15 | 19 | 20 | 21);
+            let is_dropdown = matches!(i, 2 | 3 | 5 | 7 | 9 | 13 | 14 | 15 | 16 | 20 | 21 | 22);
 
             let display_value = if is_dropdown && is_active {
                 format!("< {} >", form.fields[i])
@@ -3984,6 +4188,78 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
         } else {
             Span::styled("Installed — press i to update", Style::default().fg(Color::Green))
+        },
+    ]));
+
+    lines.push(Line::from(""));
+
+    // --- Item 2: sing-box ---
+    let singbox_selected = app.update_selected_item == 2;
+    let singbox_marker = if singbox_selected { "▸" } else { " " };
+    let singbox_style = if singbox_selected {
+        Style::default().fg(Color::Cyan).bold()
+    } else {
+        Style::default().fg(Color::White).bold()
+    };
+    lines.push(Line::from(vec![
+        Span::styled(format!("  {} sing-box", singbox_marker), singbox_style),
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
+        match &app.singbox_installed_version {
+            Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Green)),
+            None => Span::styled("Not installed", Style::default().fg(Color::Red)),
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Latest:     ", Style::default().fg(Color::DarkGray)),
+        if app.singbox_checking {
+            Span::styled("Checking...", Style::default().fg(Color::Yellow))
+        } else {
+            match &app.singbox_latest_version {
+                Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Cyan)),
+                None => Span::styled("─ press u to check", Style::default().fg(Color::DarkGray)),
+            }
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Checked:    ", Style::default().fg(Color::DarkGray)),
+        match &app.singbox_last_checked {
+            Some(ts) => Span::styled(
+                ts.format("%Y-%m-%d %H:%M:%S").to_string(),
+                Style::default().fg(Color::DarkGray),
+            ),
+            None => Span::styled("─ never", Style::default().fg(Color::DarkGray)),
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
+        if app.singbox_installing {
+            let label = app
+                .download_status
+                .as_deref()
+                .unwrap_or("Installing...");
+            Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
+        } else if app.singbox_installed_version.is_none() {
+            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+        } else if let (Some(installed), Some(latest)) =
+            (&app.singbox_installed_version, &app.singbox_latest_version)
+        {
+            let ver_match = installed.contains(latest.trim_start_matches('v'));
+            if ver_match {
+                Span::styled("Up to date", Style::default().fg(Color::Green))
+            } else {
+                Span::styled(
+                    format!("Update available -> {}", latest),
+                    Style::default().fg(Color::Yellow),
+                )
+            }
+        } else {
+            Span::styled("─", Style::default().fg(Color::DarkGray))
         },
     ]));
 
