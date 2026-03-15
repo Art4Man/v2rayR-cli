@@ -281,6 +281,19 @@ pub enum CoreCommands {
 
     /// Update geo data files (geoip.dat and geosite.dat)
     UpdateGeo,
+
+    /// Show sing-box version
+    SingboxVersion,
+
+    /// Install sing-box
+    InstallSingbox {
+        /// Specific version tag (e.g., v1.8.0)
+        #[arg(long)]
+        tag: Option<String>,
+    },
+
+    /// Show sing-box binary path
+    SingboxPath,
 }
 
 #[derive(Subcommand)]
