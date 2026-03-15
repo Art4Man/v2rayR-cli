@@ -45,6 +45,9 @@ fn parse_input(text: &str) -> Result<Vec<ProfileItem>> {
         || text.starts_with("vless://")
         || text.starts_with("ss://")
         || text.starts_with("trojan://")
+        || text.starts_with("hy2://")
+        || text.starts_with("hysteria2://")
+        || text.starts_with("tuic://")
     {
         return parse_share_links(text);
     }
@@ -355,6 +358,8 @@ fn detect_config_type(item: &Value) -> ConfigType {
         "trojan" => ConfigType::Trojan,
         "socks" => ConfigType::Socks,
         "http" => ConfigType::Http,
+        "hysteria2" | "hy2" => ConfigType::Hysteria2,
+        "tuic" => ConfigType::Tuic,
         _ => ConfigType::VMess,
     }
 }
