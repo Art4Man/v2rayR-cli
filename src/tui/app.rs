@@ -564,6 +564,9 @@ enum UpdateMsg {
     InstallComplete(Result<String, String>),
     GeoLatestVersion(Result<String, String>),
     GeoInstallComplete(Result<String, String>),
+    SingboxInstalledVersion(Option<String>),
+    SingboxLatestVersion(Result<String, String>),
+    SingboxInstallComplete(Result<String, String>),
     Progress(String),
 }
 
@@ -612,6 +615,12 @@ struct App {
     geo_latest_version: Option<String>,
     geo_checking: bool,
     geo_installing: bool,
+    // sing-box update state
+    singbox_installed_version: Option<String>,
+    singbox_latest_version: Option<String>,
+    singbox_checking: bool,
+    singbox_installing: bool,
+    singbox_last_checked: Option<chrono::DateTime<chrono::Local>>,
     // Last checked timestamps
     xray_last_checked: Option<chrono::DateTime<chrono::Local>>,
     geo_last_checked: Option<chrono::DateTime<chrono::Local>>,
@@ -700,6 +709,11 @@ impl App {
             geo_latest_version: None,
             geo_checking: false,
             geo_installing: false,
+            singbox_installed_version: crate::services::singbox_updater::get_installed_version(),
+            singbox_latest_version: None,
+            singbox_checking: false,
+            singbox_installing: false,
+            singbox_last_checked: None,
             xray_last_checked: None,
             geo_last_checked: None,
             download_status: None,
@@ -775,7 +789,7 @@ impl App {
                 }
             }
             Tab::Update => {
-                self.update_selected_item = (self.update_selected_item + 1) % 2;
+                self.update_selected_item = (self.update_selected_item + 1) % 3;
             }
             _ => {}
         }
@@ -802,7 +816,7 @@ impl App {
                 }
             }
             Tab::Update => {
-                self.update_selected_item = self.update_selected_item.checked_sub(1).unwrap_or(1);
+                self.update_selected_item = self.update_selected_item.checked_sub(1).unwrap_or(2);
             }
             _ => {}
         }
@@ -1683,11 +1697,12 @@ impl App {
     }
 
     fn check_for_update(&mut self) {
-        if self.update_checking || self.update_installing || self.geo_checking || self.geo_installing {
+        if self.update_checking || self.update_installing || self.geo_checking || self.geo_installing || self.singbox_checking || self.singbox_installing {
             return;
         }
         self.update_checking = true;
         self.geo_checking = true;
+        self.singbox_checking = true;
         self.set_info("Checking for updates...");
 
         let (tx, rx) = mpsc::channel();
@@ -1709,10 +1724,25 @@ impl App {
         });
 
         // Check latest geo files version
+        let tx3 = tx.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let result = rt.block_on(core_updater::fetch_latest_geo_version());
-            let _ = tx.send(UpdateMsg::GeoLatestVersion(result.map_err(|e| e.to_string())));
+            let _ = tx3.send(UpdateMsg::GeoLatestVersion(result.map_err(|e| e.to_string())));
+        });
+
+        // Check installed sing-box version
+        let tx4 = tx.clone();
+        std::thread::spawn(move || {
+            let ver = crate::services::singbox_updater::get_installed_version();
+            let _ = tx4.send(UpdateMsg::SingboxInstalledVersion(ver));
+        });
+
+        // Check latest sing-box version
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::singbox_updater::fetch_latest_version());
+            let _ = tx.send(UpdateMsg::SingboxLatestVersion(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -1755,6 +1785,28 @@ impl App {
                 let _ = tx_progress.send(UpdateMsg::Progress(msg));
             }));
             let _ = tx.send(UpdateMsg::GeoInstallComplete(result.map_err(|e| e.to_string())));
+        });
+    }
+
+    fn install_singbox(&mut self) {
+        if self.singbox_installing || self.singbox_checking || self.update_installing || self.geo_installing {
+            return;
+        }
+        self.singbox_installing = true;
+        self.set_info("Installing sing-box...");
+
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let tx_progress = tx.clone();
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let result = rt.block_on(crate::services::singbox_updater::install(None, move |msg| {
+                let _ = tx_progress.send(UpdateMsg::Progress(msg));
+            }));
+            let _ = tx.send(UpdateMsg::SingboxInstallComplete(
+                result.map_err(|e| e.to_string()),
+            ));
         });
     }
 
@@ -1834,6 +1886,35 @@ impl App {
                         Err(e) => {
                             self.status_message =
                                 Some(StatusMessage::Error(format!("Geo update failed: {}", e)));
+                        }
+                    }
+                }
+                UpdateMsg::SingboxInstalledVersion(ver) => {
+                    self.singbox_installed_version = ver;
+                }
+                UpdateMsg::SingboxLatestVersion(result) => {
+                    self.singbox_checking = false;
+                    self.singbox_last_checked = Some(chrono::Local::now());
+                    match result {
+                        Ok(ver) => self.singbox_latest_version = Some(ver),
+                        Err(e) => self.set_error(&format!("sing-box check failed: {}", e)),
+                    }
+                }
+                UpdateMsg::SingboxInstallComplete(result) => {
+                    self.singbox_installing = false;
+                    self.download_status = None;
+                    match result {
+                        Ok(tag) => {
+                            self.singbox_installed_version = crate::services::singbox_updater::get_installed_version();
+                            self.singbox_latest_version = Some(tag);
+                            self.set_info_transient(
+                                "sing-box installed successfully",
+                                std::time::Duration::from_secs(4),
+                            );
+                        }
+                        Err(e) => {
+                            self.status_message =
+                                Some(StatusMessage::Error(format!("sing-box install failed: {}", e)));
                         }
                     }
                 }
@@ -2543,6 +2624,7 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 match app.update_selected_item {
                     0 => app.install_update(),
                     1 => app.install_geo(),
+                    2 => app.install_singbox(),
                     _ => {}
                 }
             } else if app.active_tab == Tab::Servers {
@@ -3987,6 +4069,78 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
             Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
         } else {
             Span::styled("Installed — press i to update", Style::default().fg(Color::Green))
+        },
+    ]));
+
+    lines.push(Line::from(""));
+
+    // --- Item 2: sing-box ---
+    let singbox_selected = app.update_selected_item == 2;
+    let singbox_marker = if singbox_selected { "▸" } else { " " };
+    let singbox_style = if singbox_selected {
+        Style::default().fg(Color::Cyan).bold()
+    } else {
+        Style::default().fg(Color::White).bold()
+    };
+    lines.push(Line::from(vec![
+        Span::styled(format!("  {} sing-box", singbox_marker), singbox_style),
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
+        match &app.singbox_installed_version {
+            Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Green)),
+            None => Span::styled("Not installed", Style::default().fg(Color::Red)),
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Latest:     ", Style::default().fg(Color::DarkGray)),
+        if app.singbox_checking {
+            Span::styled("Checking...", Style::default().fg(Color::Yellow))
+        } else {
+            match &app.singbox_latest_version {
+                Some(ver) => Span::styled(ver.clone(), Style::default().fg(Color::Cyan)),
+                None => Span::styled("─ press u to check", Style::default().fg(Color::DarkGray)),
+            }
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Checked:    ", Style::default().fg(Color::DarkGray)),
+        match &app.singbox_last_checked {
+            Some(ts) => Span::styled(
+                ts.format("%Y-%m-%d %H:%M:%S").to_string(),
+                Style::default().fg(Color::DarkGray),
+            ),
+            None => Span::styled("─ never", Style::default().fg(Color::DarkGray)),
+        },
+    ]));
+    lines.push(Line::from(vec![
+        Span::raw("      "),
+        Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
+        if app.singbox_installing {
+            let label = app
+                .download_status
+                .as_deref()
+                .unwrap_or("Installing...");
+            Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
+        } else if app.singbox_installed_version.is_none() {
+            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+        } else if let (Some(installed), Some(latest)) =
+            (&app.singbox_installed_version, &app.singbox_latest_version)
+        {
+            let ver_match = installed.contains(latest.trim_start_matches('v'));
+            if ver_match {
+                Span::styled("Up to date", Style::default().fg(Color::Green))
+            } else {
+                Span::styled(
+                    format!("Update available -> {}", latest),
+                    Style::default().fg(Color::Yellow),
+                )
+            }
+        } else {
+            Span::styled("─", Style::default().fg(Color::DarkGray))
         },
     ]));
 
