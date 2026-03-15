@@ -1,3 +1,4 @@
+use crate::models::profile::CoreType;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,21 +63,27 @@ impl Default for InboundConfig {
 pub struct CoreConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xray_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub singbox_path: Option<String>,
     #[serde(default = "default_log_level")]
     pub log_level: String,
     #[serde(default)]
     pub enable_stats_api: bool,
     #[serde(default = "default_stats_port")]
     pub stats_api_port: u16,
+    #[serde(default)]
+    pub default_core: CoreType,
 }
 
 impl Default for CoreConfig {
     fn default() -> Self {
         Self {
             xray_path: None,
+            singbox_path: None,
             log_level: "warning".to_string(),
             enable_stats_api: false,
             stats_api_port: 10085,
+            default_core: CoreType::Xray,
         }
     }
 }
