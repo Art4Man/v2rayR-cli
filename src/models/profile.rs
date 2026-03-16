@@ -186,6 +186,10 @@ pub struct ProfileItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spider_x: Option<String>,
 
+    // VLESS flow control (e.g. "xtls-rprx-vision" for Reality)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+
     // Mux
     #[serde(default)]
     pub mux_enabled: bool,
@@ -252,6 +256,7 @@ impl ProfileItem {
             public_key: None,
             short_id: None,
             spider_x: None,
+            flow: None,
             mux_enabled: false,
             mux_concurrency: None,
             core_override: None,
