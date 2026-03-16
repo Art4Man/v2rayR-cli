@@ -263,6 +263,7 @@ fn build_vmess_settings(profile: &ProfileItem) -> serde_json::Value {
 }
 
 fn build_vless_settings(profile: &ProfileItem) -> serde_json::Value {
+    let flow = profile.flow.as_deref().unwrap_or("");
     serde_json::json!({
         "vnext": [{
             "address": profile.address,
@@ -270,7 +271,7 @@ fn build_vless_settings(profile: &ProfileItem) -> serde_json::Value {
             "users": [{
                 "id": profile.password,
                 "encryption": "none",
-                "flow": ""
+                "flow": flow
             }]
         }]
     })
@@ -1026,5 +1027,28 @@ mod tests {
         // Also verify JSON serialization for manual inspection
         let json = serde_json::to_string_pretty(&xray).unwrap();
         println!("\n=== FULL CONFIG WITH FAKEIP ENABLED ===\n{}\n", json);
+    }
+
+    #[test]
+    fn test_vless_flow_in_config() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "test-uuid".to_string();
+        profile.flow = Some("xtls-rprx-vision".to_string());
+        profile.stream_security = StreamSecurity::Reality;
+
+        let settings = build_vless_settings(&profile);
+        let flow = settings["vnext"][0]["users"][0]["flow"].as_str().unwrap();
+        assert_eq!(flow, "xtls-rprx-vision");
+    }
+
+    #[test]
+    fn test_vless_no_flow_in_config() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "test-uuid".to_string();
+        profile.flow = None;
+
+        let settings = build_vless_settings(&profile);
+        let flow = settings["vnext"][0]["users"][0]["flow"].as_str().unwrap();
+        assert_eq!(flow, "");
     }
 }

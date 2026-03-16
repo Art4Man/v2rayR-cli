@@ -448,7 +448,7 @@ fn apply_query_params(profile: &mut ProfileItem, query: &str) {
                 "sid" => profile.short_id = Some(value),
                 "spx" => profile.spider_x = Some(value),
                 "allowInsecure" => profile.allow_insecure = value == "1" || value == "true",
-                "flow" => { /* stored for VLESS but we don't have a field yet */ }
+                "flow" => profile.flow = Some(value),
                 _ => {}
             }
         }
@@ -490,6 +490,11 @@ fn build_query_params(profile: &ProfileItem) -> String {
     }
     if let Some(ref spx) = profile.spider_x {
         params.push(format!("spx={}", url_encode(spx)));
+    }
+    if let Some(ref flow) = profile.flow {
+        if !flow.is_empty() {
+            params.push(format!("flow={}", url_encode(flow)));
+        }
     }
 
     params.join("&")
@@ -835,5 +840,32 @@ mod tests {
         assert!(results[1].is_ok());
         assert_eq!(results[0].as_ref().unwrap().config_type, ConfigType::VLESS);
         assert_eq!(results[1].as_ref().unwrap().config_type, ConfigType::Hysteria2);
+    }
+
+    // --- VLESS flow ---
+
+    #[test]
+    fn test_parse_vless_flow_vision() {
+        let link = "vless://uuid-here@1.2.3.4:443?type=tcp&security=reality&flow=xtls-rprx-vision&fp=chrome&pbk=pk&sid=ab#Vision";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::VLESS);
+        assert_eq!(profile.flow.as_deref(), Some("xtls-rprx-vision"));
+    }
+
+    #[test]
+    fn test_parse_vless_no_flow() {
+        let link = "vless://uuid@1.2.3.4:443?type=tcp&security=tls&sni=example.com#NoFlow";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.flow, None);
+    }
+
+    #[test]
+    fn test_roundtrip_vless_flow() {
+        let link = "vless://test-uuid@1.2.3.4:443?type=tcp&security=reality&flow=xtls-rprx-vision&fp=chrome&pbk=mypubkey&sid=short01#FlowTest";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.flow.as_deref(), Some("xtls-rprx-vision"));
+        let exported = to_link(&profile).unwrap();
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(re_parsed.flow.as_deref(), Some("xtls-rprx-vision"));
     }
 }

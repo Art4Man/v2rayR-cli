@@ -93,20 +93,21 @@ enum PendingAction {
 // --- Server Form ---
 
 const SERVER_FIELD_NAMES: &[&str] = &[
-    "Protocol",
-    "Remarks",
-    "Address",
-    "Port",
-    "Password",
-    "Network",
-    "TLS",
-    "SNI",
-    "Path",
-    "Host",
-    "ALPN",
-    "Fingerprint",
+    "Protocol",     // 0
+    "Remarks",      // 1
+    "Address",      // 2
+    "Port",         // 3
+    "Password",     // 4
+    "Flow",         // 5  (VLESS: xtls-rprx-vision; leave blank for others)
+    "Network",      // 6
+    "TLS",          // 7
+    "SNI",          // 8
+    "Path",         // 9
+    "Host",         // 10
+    "ALPN",         // 11
+    "Fingerprint",  // 12
 ];
-const SERVER_FIELD_COUNT: usize = 12;
+const SERVER_FIELD_COUNT: usize = 13;
 
 struct ServerForm {
     fields: [String; SERVER_FIELD_COUNT],
@@ -118,9 +119,9 @@ impl ServerForm {
     fn new() -> Self {
         let mut fields: [String; SERVER_FIELD_COUNT] = Default::default();
         fields[0] = "vmess".to_string(); // protocol
-        fields[3] = "443".to_string(); // port
-        fields[5] = "tcp".to_string(); // network
-        fields[6] = "none".to_string(); // tls
+        fields[3] = "443".to_string();   // port
+        fields[6] = "tcp".to_string();   // network
+        fields[7] = "none".to_string();  // tls
         Self {
             fields,
             active_field: 0,
@@ -130,18 +131,19 @@ impl ServerForm {
 
     fn from_profile(profile: &ProfileItem) -> Self {
         let fields = [
-            profile.config_type.to_string(),
-            profile.remarks.clone(),
-            profile.address.clone(),
-            profile.port.to_string(),
-            profile.password.clone(),
-            profile.network.to_string(),
-            profile.stream_security.to_string(),
-            profile.sni.clone().unwrap_or_default(),
-            profile.path.clone().unwrap_or_default(),
-            profile.host.clone().unwrap_or_default(),
-            profile.alpn.clone().unwrap_or_default(),
-            profile.fingerprint.clone().unwrap_or_default(),
+            profile.config_type.to_string(),           // 0
+            profile.remarks.clone(),                   // 1
+            profile.address.clone(),                   // 2
+            profile.port.to_string(),                  // 3
+            profile.password.clone(),                  // 4
+            profile.flow.clone().unwrap_or_default(),  // 5
+            profile.network.to_string(),               // 6
+            profile.stream_security.to_string(),       // 7
+            profile.sni.clone().unwrap_or_default(),   // 8
+            profile.path.clone().unwrap_or_default(),  // 9
+            profile.host.clone().unwrap_or_default(),  // 10
+            profile.alpn.clone().unwrap_or_default(),  // 11
+            profile.fingerprint.clone().unwrap_or_default(), // 12
         ];
         Self {
             fields,
@@ -151,7 +153,7 @@ impl ServerForm {
     }
 
     fn is_dropdown_field(&self) -> bool {
-        matches!(self.active_field, 0 | 5 | 6)
+        matches!(self.active_field, 0 | 6 | 7)
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
@@ -160,11 +162,11 @@ impl ServerForm {
                 let opts = ["vmess", "vless", "ss", "trojan", "socks", "http"];
                 self.cycle_options(&opts, forward);
             }
-            5 => {
+            6 => {
                 let opts = ["tcp", "ws", "grpc", "h2", "httpupgrade", "kcp", "quic"];
                 self.cycle_options(&opts, forward);
             }
-            6 => {
+            7 => {
                 let opts = ["none", "tls", "reality"];
                 self.cycle_options(&opts, forward);
             }
@@ -216,7 +218,18 @@ impl ServerForm {
         profile.remarks = self.fields[1].trim().to_string();
         profile.password = self.fields[4].trim().to_string();
 
-        profile.network = match self.fields[5].as_str() {
+        let opt = |s: &str| -> Option<String> {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        };
+
+        profile.flow = opt(&self.fields[5]);
+
+        profile.network = match self.fields[6].as_str() {
             "tcp" => Network::Tcp,
             "ws" => Network::Ws,
             "grpc" => Network::Grpc,
@@ -227,26 +240,17 @@ impl ServerForm {
             _ => Network::Tcp,
         };
 
-        profile.stream_security = match self.fields[6].as_str() {
+        profile.stream_security = match self.fields[7].as_str() {
             "tls" => StreamSecurity::Tls,
             "reality" => StreamSecurity::Reality,
             _ => StreamSecurity::None,
         };
 
-        let opt = |s: &str| -> Option<String> {
-            let s = s.trim();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s.to_string())
-            }
-        };
-
-        profile.sni = opt(&self.fields[7]);
-        profile.path = opt(&self.fields[8]);
-        profile.host = opt(&self.fields[9]);
-        profile.alpn = opt(&self.fields[10]);
-        profile.fingerprint = opt(&self.fields[11]);
+        profile.sni = opt(&self.fields[8]);
+        profile.path = opt(&self.fields[9]);
+        profile.host = opt(&self.fields[10]);
+        profile.alpn = opt(&self.fields[11]);
+        profile.fingerprint = opt(&self.fields[12]);
 
         Ok(profile)
     }
