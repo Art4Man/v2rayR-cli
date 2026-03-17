@@ -64,14 +64,12 @@ fn parse_vmess(uri: &str) -> Result<ProfileItem> {
     profile.password = v["id"].as_str().unwrap_or_default().to_string();
     profile.remarks = v["ps"].as_str().unwrap_or_default().to_string();
 
-    // Network/transport
     let net = v["net"].as_str().unwrap_or("tcp");
     profile.network = parse_network(net);
     profile.header_type = v["type"].as_str().map(|s| s.to_string());
     profile.host = non_empty_str(&v["host"]);
     profile.path = non_empty_str(&v["path"]);
 
-    // TLS
     let tls = v["tls"].as_str().unwrap_or("");
     profile.stream_security = match tls {
         "tls" => StreamSecurity::Tls,
@@ -392,6 +390,7 @@ fn parse_network(s: &str) -> Network {
         "httpupgrade" => Network::HttpUpgrade,
         "quic" => Network::Quic,
         "grpc" | "gun" => Network::Grpc,
+        "xhttp" | "splithttp" => Network::Xhttp,
         _ => Network::Tcp,
     }
 }
@@ -449,6 +448,7 @@ fn apply_query_params(profile: &mut ProfileItem, query: &str) {
                 "spx" => profile.spider_x = Some(value),
                 "allowInsecure" => profile.allow_insecure = value == "1" || value == "true",
                 "flow" => profile.flow = Some(value),
+                "mode" => profile.header_type = Some(value),
                 _ => {}
             }
         }
@@ -480,7 +480,11 @@ fn build_query_params(profile: &ProfileItem) -> String {
         }
     }
     if let Some(ref ht) = profile.header_type {
-        params.push(format!("headerType={}", url_encode(ht)));
+        if profile.network == Network::Xhttp {
+            params.push(format!("mode={}", url_encode(ht)));
+        } else {
+            params.push(format!("headerType={}", url_encode(ht)));
+        }
     }
     if let Some(ref pbk) = profile.public_key {
         params.push(format!("pbk={}", url_encode(pbk)));
@@ -867,5 +871,41 @@ mod tests {
         let exported = to_link(&profile).unwrap();
         let re_parsed = parse(&exported).unwrap();
         assert_eq!(re_parsed.flow.as_deref(), Some("xtls-rprx-vision"));
+    }
+
+    // --- xhttp ---
+
+    #[test]
+    fn test_parse_vless_xhttp() {
+        let link = "vless://uuid@example.com:443?type=xhttp&security=tls&sni=example.com&path=/xhttp&mode=stream#XhttpTest";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.config_type, ConfigType::VLESS);
+        assert_eq!(profile.network, Network::Xhttp);
+        assert_eq!(profile.stream_security, StreamSecurity::Tls);
+        assert_eq!(profile.sni.as_deref(), Some("example.com"));
+        assert_eq!(profile.path.as_deref(), Some("/xhttp"));
+        assert_eq!(profile.header_type.as_deref(), Some("stream"));
+    }
+
+    #[test]
+    fn test_parse_splithttp_alias() {
+        let link = "vless://uuid@example.com:443?type=splithttp&security=tls&sni=example.com#Splithttp";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.network, Network::Xhttp);
+    }
+
+    #[test]
+    fn test_roundtrip_vless_xhttp() {
+        let link = "vless://test-uuid@example.com:443?type=xhttp&security=tls&sni=example.com&path=%2Fxhttp&mode=stream#XhttpRoundtrip";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.network, Network::Xhttp);
+        assert_eq!(profile.header_type.as_deref(), Some("stream"));
+        let exported = to_link(&profile).unwrap();
+        assert!(exported.contains("type=xhttp"));
+        assert!(exported.contains("mode=stream"));
+        let re_parsed = parse(&exported).unwrap();
+        assert_eq!(re_parsed.network, Network::Xhttp);
+        assert_eq!(re_parsed.path.as_deref(), Some("/xhttp"));
+        assert_eq!(re_parsed.header_type.as_deref(), Some("stream"));
     }
 }

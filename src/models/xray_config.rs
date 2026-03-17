@@ -130,6 +130,9 @@ pub struct StreamSettingsObject {
     #[serde(rename = "httpSettings")]
     pub h2_settings: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "xhttpSettings")]
+    pub xhttp_settings: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sockopt: Option<SockoptObject>,
 }
 

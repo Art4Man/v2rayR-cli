@@ -97,6 +97,7 @@ pub enum Network {
     HttpUpgrade,
     Quic,
     Grpc,
+    Xhttp,
 }
 
 impl fmt::Display for Network {
@@ -109,6 +110,7 @@ impl fmt::Display for Network {
             Self::HttpUpgrade => write!(f, "httpupgrade"),
             Self::Quic => write!(f, "quic"),
             Self::Grpc => write!(f, "grpc"),
+            Self::Xhttp => write!(f, "xhttp"),
         }
     }
 }
@@ -151,12 +153,10 @@ pub struct ProfileItem {
     pub address: String,
     pub port: u16,
 
-    // Auth
     pub password: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 
-    // Transport
     #[serde(default)]
     pub network: Network,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,7 +166,6 @@ pub struct ProfileItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 
-    // TLS
     #[serde(default)]
     pub stream_security: StreamSecurity,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,7 +177,6 @@ pub struct ProfileItem {
     #[serde(default)]
     pub allow_insecure: bool,
 
-    // Reality
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -190,13 +188,11 @@ pub struct ProfileItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
 
-    // Mux
     #[serde(default)]
     pub mux_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mux_concurrency: Option<u16>,
 
-    // Multi-core
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core_override: Option<CoreType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,7 +202,6 @@ pub struct ProfileItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_mihomo: Option<serde_json::Value>,
 
-    // Hysteria2/TUIC fields
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obfs: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,7 +215,6 @@ pub struct ProfileItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_relay_mode: Option<String>,
 
-    // Metadata
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
