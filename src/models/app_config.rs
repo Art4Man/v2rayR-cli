@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub fragment: FragmentConfig,
     #[serde(default)]
     pub ping: PingConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
 }
 
 impl Default for AppConfig {
@@ -29,6 +31,7 @@ impl Default for AppConfig {
             routing: RoutingPrefs::default(),
             fragment: FragmentConfig::default(),
             ping: PingConfig::default(),
+            logging: LoggingConfig::default(),
         }
     }
 }
@@ -309,4 +312,36 @@ fn default_ping_url_preset() -> String {
 }
 fn default_ping_timeout() -> u64 {
     10
+}
+
+// --- Logging ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default)]
+    pub app_log_enabled: bool,
+    #[serde(default = "default_true")]
+    pub network_log_enabled: bool,
+    #[serde(default = "default_log_max_lines")]
+    pub app_log_max_lines: u32,
+    #[serde(default = "default_log_max_lines")]
+    pub network_log_max_lines: u32,
+    #[serde(default)]
+    pub app_log_key_events: bool,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            app_log_enabled: false,
+            network_log_enabled: true,
+            app_log_max_lines: 250,
+            network_log_max_lines: 250,
+            app_log_key_events: false,
+        }
+    }
+}
+
+fn default_log_max_lines() -> u32 {
+    250
 }

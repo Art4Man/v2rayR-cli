@@ -57,3 +57,13 @@ pub fn pid_file() -> PathBuf {
 pub fn xray_log_file() -> PathBuf {
     log_dir().join("xray.log")
 }
+
+/// Path to the xray-core / sing-box access log (per-connection entries)
+pub fn access_log_file() -> PathBuf {
+    log_dir().join("access.log")
+}
+
+/// Path to the application event log (JSON Lines)
+pub fn app_log_file() -> PathBuf {
+    log_dir().join("app.log")
+}

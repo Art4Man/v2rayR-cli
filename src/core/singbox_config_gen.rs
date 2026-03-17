@@ -51,7 +51,8 @@ fn build_log(config: &AppConfig) -> serde_json::Value {
     };
     serde_json::json!({
         "level": level,
-        "timestamp": true
+        "timestamp": true,
+        "output": crate::utils::paths::access_log_file().to_string_lossy().into_owned()
     })
 }
 
