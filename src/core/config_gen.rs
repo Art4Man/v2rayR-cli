@@ -333,7 +333,6 @@ fn build_stream_settings(profile: &ProfileItem, config: &AppConfig) -> StreamSet
         ..Default::default()
     };
 
-    // Transport-specific settings
     match profile.network {
         Network::Ws => {
             let mut ws = WsSettingsObject {
@@ -384,10 +383,19 @@ fn build_stream_settings(profile: &ProfileItem, config: &AppConfig) -> StreamSet
             }
             stream.httpupgrade_settings = Some(settings);
         }
+        Network::Xhttp => {
+            let mut settings = serde_json::json!({
+                "path": profile.path.clone().unwrap_or_else(|| "/".to_string()),
+                "mode": profile.header_type.as_deref().unwrap_or("auto"),
+            });
+            if let Some(ref host) = profile.host {
+                settings["host"] = serde_json::json!(host);
+            }
+            stream.xhttp_settings = Some(settings);
+        }
         _ => {}
     }
 
-    // Security settings
     match profile.stream_security {
         StreamSecurity::Tls => {
             stream.tls_settings = Some(TlsSettingsObject {
@@ -1050,5 +1058,53 @@ mod tests {
         let settings = build_vless_settings(&profile);
         let flow = settings["vnext"][0]["users"][0]["flow"].as_str().unwrap();
         assert_eq!(flow, "");
+    }
+
+    #[test]
+    fn test_xhttp_stream_settings() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.network = Network::Xhttp;
+        profile.path = Some("/xhttp".to_string());
+        profile.host = Some("example.com".to_string());
+        profile.header_type = Some("stream".to_string());
+        profile.stream_security = StreamSecurity::Tls;
+        profile.sni = Some("example.com".to_string());
+
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
+        let stream = outbound.stream_settings.unwrap();
+        assert_eq!(stream.network, "xhttp");
+
+        let xhttp = stream.xhttp_settings.unwrap();
+        assert_eq!(xhttp["path"], "/xhttp");
+        assert_eq!(xhttp["host"], "example.com");
+        assert_eq!(xhttp["mode"], "stream");
+
+        assert!(stream.tls_settings.is_some());
+        assert_eq!(stream.tls_settings.unwrap().server_name, "example.com");
+    }
+
+    #[test]
+    fn test_xhttp_default_mode() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.network = Network::Xhttp;
+
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
+        let stream = outbound.stream_settings.unwrap();
+        let xhttp = stream.xhttp_settings.unwrap();
+        assert_eq!(xhttp["mode"], "auto");
+    }
+
+    #[test]
+    fn test_xhttp_serializes_to_xhttpSettings() {
+        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
+        profile.password = "uuid".to_string();
+        profile.network = Network::Xhttp;
+        profile.path = Some("/path".to_string());
+
+        let outbound = build_proxy_outbound(&profile, &AppConfig::default()).unwrap();
+        let json = serde_json::to_string(&outbound).unwrap();
+        assert!(json.contains("xhttpSettings"));
     }
 }

@@ -326,6 +326,16 @@ fn apply_transport(ob: &mut serde_json::Value, profile: &ProfileItem) {
             }
             Some(t)
         }
+        Network::Xhttp => {
+            let mut t = serde_json::json!({
+                "type": "xhttp",
+                "path": profile.path.as_deref().unwrap_or("/")
+            });
+            if let Some(ref host) = profile.host {
+                t["host"] = serde_json::json!(host);
+            }
+            Some(t)
+        }
         _ => None,
     };
 

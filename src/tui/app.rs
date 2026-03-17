@@ -118,10 +118,10 @@ struct ServerForm {
 impl ServerForm {
     fn new() -> Self {
         let mut fields: [String; SERVER_FIELD_COUNT] = Default::default();
-        fields[0] = "vmess".to_string(); // protocol
-        fields[3] = "443".to_string();   // port
-        fields[6] = "tcp".to_string();   // network
-        fields[7] = "none".to_string();  // tls
+        fields[0] = "vmess".to_string();
+        fields[3] = "443".to_string();
+        fields[6] = "tcp".to_string();
+        fields[7] = "none".to_string();
         Self {
             fields,
             active_field: 0,
@@ -131,19 +131,19 @@ impl ServerForm {
 
     fn from_profile(profile: &ProfileItem) -> Self {
         let fields = [
-            profile.config_type.to_string(),           // 0
-            profile.remarks.clone(),                   // 1
-            profile.address.clone(),                   // 2
-            profile.port.to_string(),                  // 3
-            profile.password.clone(),                  // 4
-            profile.flow.clone().unwrap_or_default(),  // 5
-            profile.network.to_string(),               // 6
-            profile.stream_security.to_string(),       // 7
-            profile.sni.clone().unwrap_or_default(),   // 8
-            profile.path.clone().unwrap_or_default(),  // 9
-            profile.host.clone().unwrap_or_default(),  // 10
-            profile.alpn.clone().unwrap_or_default(),  // 11
-            profile.fingerprint.clone().unwrap_or_default(), // 12
+            profile.config_type.to_string(),
+            profile.remarks.clone(),
+            profile.address.clone(),
+            profile.port.to_string(),
+            profile.password.clone(),
+            profile.flow.clone().unwrap_or_default(),
+            profile.network.to_string(),
+            profile.stream_security.to_string(),
+            profile.sni.clone().unwrap_or_default(),
+            profile.path.clone().unwrap_or_default(),
+            profile.host.clone().unwrap_or_default(),
+            profile.alpn.clone().unwrap_or_default(),
+            profile.fingerprint.clone().unwrap_or_default(),
         ];
         Self {
             fields,
@@ -163,7 +163,7 @@ impl ServerForm {
                 self.cycle_options(&opts, forward);
             }
             6 => {
-                let opts = ["tcp", "ws", "grpc", "h2", "httpupgrade", "kcp", "quic"];
+                let opts = ["tcp", "ws", "grpc", "h2", "httpupgrade", "kcp", "quic", "xhttp"];
                 self.cycle_options(&opts, forward);
             }
             7 => {
@@ -237,6 +237,7 @@ impl ServerForm {
             "httpupgrade" => Network::HttpUpgrade,
             "kcp" => Network::Kcp,
             "quic" => Network::Quic,
+            "xhttp" => Network::Xhttp,
             _ => Network::Tcp,
         };
 
@@ -371,31 +372,31 @@ impl SettingsForm {
     fn from_config(config: &crate::models::app_config::AppConfig) -> Self {
         let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
         let fields = [
-            config.inbound.socks_port.to_string(),                // 0
-            config.inbound.http_port.to_string(),                 // 1
-            bool_str(config.inbound.allow_lan),                   // 2
-            bool_str(config.inbound.sniffing),                    // 3
-            config.inbound.dest_override.join(","),               // 4
-            config.core.log_level.clone(),                        // 5
-            config.core.xray_path.clone().unwrap_or_default(),    // 6
-            bool_str(config.core.enable_stats_api),               // 7
-            config.core.stats_api_port.to_string(),               // 8
-            config.core.default_core.to_string(),                 // 9
-            config.dns.remote_dns.clone(),                        // 10
-            config.dns.direct_dns.clone(),                        // 11
-            config.dns.bootstrap_dns.clone().unwrap_or_default(), // 12
-            bool_str(config.dns.fake_ip),                         // 13
-            config.dns.query_strategy.clone(),                    // 14
-            config.routing.domain_strategy.clone(),               // 15
-            bool_str(config.fragment.enabled),                    // 16
-            config.fragment.packets.clone(),                      // 17
-            config.fragment.length.clone(),                       // 18
-            config.fragment.interval.clone(),                     // 19
-            bool_str(config.general.system_proxy_enabled),        // 20
-            bool_str(config.general.tun_mode),                    // 21
-            config.ping.http_ping_url.clone(),                    // 22
-            config.ping.http_ping_custom_url.clone(),             // 23
-            config.ping.http_ping_timeout_secs.to_string(),       // 24
+            config.inbound.socks_port.to_string(),
+            config.inbound.http_port.to_string(),
+            bool_str(config.inbound.allow_lan),
+            bool_str(config.inbound.sniffing),
+            config.inbound.dest_override.join(","),
+            config.core.log_level.clone(),
+            config.core.xray_path.clone().unwrap_or_default(),
+            bool_str(config.core.enable_stats_api),
+            config.core.stats_api_port.to_string(),
+            config.core.default_core.to_string(),
+            config.dns.remote_dns.clone(),
+            config.dns.direct_dns.clone(),
+            config.dns.bootstrap_dns.clone().unwrap_or_default(),
+            bool_str(config.dns.fake_ip),
+            config.dns.query_strategy.clone(),
+            config.routing.domain_strategy.clone(),
+            bool_str(config.fragment.enabled),
+            config.fragment.packets.clone(),
+            config.fragment.length.clone(),
+            config.fragment.interval.clone(),
+            bool_str(config.general.system_proxy_enabled),
+            bool_str(config.general.tun_mode),
+            config.ping.http_ping_url.clone(),
+            config.ping.http_ping_custom_url.clone(),
+            config.ping.http_ping_timeout_secs.to_string(),
         ];
         Self {
             fields,
@@ -413,32 +414,26 @@ impl SettingsForm {
     fn cycle_dropdown(&mut self, forward: bool) {
         match self.active_field {
             2 | 3 | 7 | 13 | 16 | 20 | 21 => {
-                // Boolean toggles
                 let opts = ["false", "true"];
                 self.cycle_options(&opts, forward);
             }
             5 => {
-                // Log level
                 let opts = ["debug", "info", "warning", "error", "none"];
                 self.cycle_options(&opts, forward);
             }
             9 => {
-                // Default Core
                 let opts = ["xray", "sing-box"];
                 self.cycle_options(&opts, forward);
             }
             14 => {
-                // DNS query strategy
                 let opts = ["UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6", "UseIPv6v4"];
                 self.cycle_options(&opts, forward);
             }
             15 => {
-                // Routing domain strategy
                 let opts = ["AsIs", "IPIfNonMatch", "IPOnDemand"];
                 self.cycle_options(&opts, forward);
             }
             22 => {
-                // HTTP ping URL preset
                 let opts = ["google", "cloudflare", "apple", "gstatic", "ubuntu", "microsoft", "custom"];
                 self.cycle_options(&opts, forward);
             }
@@ -3995,7 +3990,6 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
             current_line += 1;
         }
 
-        // Field label
         if current_line >= scroll_offset {
             if y_pos >= inner.height {
                 break;
@@ -4019,7 +4013,6 @@ fn render_settings(f: &mut Frame, app: &App, area: Rect) {
         }
         current_line += 1;
 
-        // Field value
         if current_line >= scroll_offset {
             if y_pos >= inner.height {
                 break;
