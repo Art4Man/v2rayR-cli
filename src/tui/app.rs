@@ -356,15 +356,21 @@ const SETTINGS_FIELD_NAMES: &[&str] = &[
     // General
     "System Proxy", // 20
     "TUN Mode",     // 21
+    // Logging
+    "App Log",              // 22
+    "App Log Max Lines",    // 23
+    "Xray Log Panel",       // 24
+    "Xray Log Max Lines",   // 25
+    "Log Key Events",       // 26
     // Ping
-    "HTTP Ping URL",     // 22
-    "Custom Ping URL",   // 23
-    "Ping Timeout (s)",  // 24
+    "HTTP Ping URL",     // 27
+    "Custom Ping URL",   // 28
+    "Ping Timeout (s)",  // 29
 ];
-const SETTINGS_FIELD_COUNT: usize = 25;
+const SETTINGS_FIELD_COUNT: usize = 30;
 
 struct SettingsForm {
-    fields: [String; SETTINGS_FIELD_COUNT],
+    fields: [String; 30],
     active_field: usize,
 }
 
@@ -372,31 +378,36 @@ impl SettingsForm {
     fn from_config(config: &crate::models::app_config::AppConfig) -> Self {
         let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
         let fields = [
-            config.inbound.socks_port.to_string(),
-            config.inbound.http_port.to_string(),
-            bool_str(config.inbound.allow_lan),
-            bool_str(config.inbound.sniffing),
-            config.inbound.dest_override.join(","),
-            config.core.log_level.clone(),
-            config.core.xray_path.clone().unwrap_or_default(),
-            bool_str(config.core.enable_stats_api),
-            config.core.stats_api_port.to_string(),
-            config.core.default_core.to_string(),
-            config.dns.remote_dns.clone(),
-            config.dns.direct_dns.clone(),
-            config.dns.bootstrap_dns.clone().unwrap_or_default(),
-            bool_str(config.dns.fake_ip),
-            config.dns.query_strategy.clone(),
-            config.routing.domain_strategy.clone(),
-            bool_str(config.fragment.enabled),
-            config.fragment.packets.clone(),
-            config.fragment.length.clone(),
-            config.fragment.interval.clone(),
-            bool_str(config.general.system_proxy_enabled),
-            bool_str(config.general.tun_mode),
-            config.ping.http_ping_url.clone(),
-            config.ping.http_ping_custom_url.clone(),
-            config.ping.http_ping_timeout_secs.to_string(),
+            config.inbound.socks_port.to_string(),           // 0
+            config.inbound.http_port.to_string(),             // 1
+            bool_str(config.inbound.allow_lan),               // 2
+            bool_str(config.inbound.sniffing),                // 3
+            config.inbound.dest_override.join(","),           // 4
+            config.core.log_level.clone(),                    // 5
+            config.core.xray_path.clone().unwrap_or_default(), // 6
+            bool_str(config.core.enable_stats_api),           // 7
+            config.core.stats_api_port.to_string(),           // 8
+            config.core.default_core.to_string(),             // 9
+            config.dns.remote_dns.clone(),                    // 10
+            config.dns.direct_dns.clone(),                    // 11
+            config.dns.bootstrap_dns.clone().unwrap_or_default(), // 12
+            bool_str(config.dns.fake_ip),                     // 13
+            config.dns.query_strategy.clone(),                // 14
+            config.routing.domain_strategy.clone(),           // 15
+            bool_str(config.fragment.enabled),                // 16
+            config.fragment.packets.clone(),                  // 17
+            config.fragment.length.clone(),                   // 18
+            config.fragment.interval.clone(),                 // 19
+            bool_str(config.general.system_proxy_enabled),    // 20
+            bool_str(config.general.tun_mode),                // 21
+            bool_str(config.logging.app_log_enabled),         // 22
+            config.logging.app_log_max_lines.to_string(),     // 23
+            bool_str(config.logging.network_log_enabled),     // 24
+            config.logging.network_log_max_lines.to_string(), // 25
+            bool_str(config.logging.app_log_key_events),      // 26
+            config.ping.http_ping_url.clone(),                // 27
+            config.ping.http_ping_custom_url.clone(),         // 28
+            config.ping.http_ping_timeout_secs.to_string(),   // 29
         ];
         Self {
             fields,
@@ -407,13 +418,13 @@ impl SettingsForm {
     fn is_dropdown_field(&self) -> bool {
         matches!(
             self.active_field,
-            2 | 3 | 5 | 7 | 9 | 13 | 14 | 15 | 16 | 20 | 21 | 22
+            2 | 3 | 5 | 7 | 9 | 13 | 14 | 15 | 16 | 20 | 21 | 22 | 24 | 26 | 27
         )
     }
 
     fn cycle_dropdown(&mut self, forward: bool) {
         match self.active_field {
-            2 | 3 | 7 | 13 | 16 | 20 | 21 => {
+            2 | 3 | 7 | 13 | 16 | 20 | 21 | 22 | 24 | 26 => {
                 let opts = ["false", "true"];
                 self.cycle_options(&opts, forward);
             }
@@ -433,7 +444,7 @@ impl SettingsForm {
                 let opts = ["AsIs", "IPIfNonMatch", "IPOnDemand"];
                 self.cycle_options(&opts, forward);
             }
-            22 => {
+            27 => {
                 let opts = ["google", "cloudflare", "apple", "gstatic", "ubuntu", "microsoft", "custom"];
                 self.cycle_options(&opts, forward);
             }
@@ -545,10 +556,17 @@ impl SettingsForm {
                 length: self.fields[18].clone(),
                 interval: self.fields[19].clone(),
             },
+            logging: crate::models::app_config::LoggingConfig {
+                app_log_enabled: self.fields[22] == "true",
+                app_log_max_lines: self.fields[23].trim().parse().unwrap_or(250),
+                network_log_enabled: self.fields[24] == "true",
+                network_log_max_lines: self.fields[25].trim().parse().unwrap_or(250),
+                app_log_key_events: self.fields[26] == "true",
+            },
             ping: PingConfig {
-                http_ping_url: self.fields[22].clone(),
-                http_ping_custom_url: self.fields[23].clone(),
-                http_ping_timeout_secs: self.fields[24].trim().parse().unwrap_or(10),
+                http_ping_url: self.fields[27].clone(),
+                http_ping_custom_url: self.fields[28].clone(),
+                http_ping_timeout_secs: self.fields[29].trim().parse().unwrap_or(10),
             },
         })
     }
@@ -561,7 +579,8 @@ impl SettingsForm {
             15 => Some("Routing"),
             16 => Some("Fragment"),
             20 => Some("General"),
-            22 => Some("Ping"),
+            22 => Some("Logging"),
+            27 => Some("Ping"),
             _ => None,
         }
     }
@@ -674,6 +693,23 @@ struct App {
     ruleset_selected: usize,
     // Ruleset cache for status bar (avoid disk I/O every frame)
     ruleset_cache: HashMap<String, String>,  // id -> remarks
+    // Network log (access.log)
+    access_log_lines: Vec<String>,
+    access_log_scroll: u16,
+    access_log_auto_scroll: bool,
+    last_access_log_read: std::time::Instant,
+    network_log_visible: bool,
+    // App log (app.log)
+    app_log_lines: Vec<String>,
+    app_log_scroll: u16,
+    app_log_auto_scroll: bool,
+    last_app_log_read: std::time::Instant,
+    // Cached logging config
+    app_log_enabled: bool,
+    network_log_enabled: bool,
+    app_log_max_lines: u32,
+    network_log_max_lines: u32,
+    app_log_key_events: bool,
 }
 
 impl App {
@@ -690,6 +726,8 @@ impl App {
 
         let installed_version = core_updater::get_installed_version();
         let server_count = servers.len();
+
+        let logging_cfg = config.logging.clone();
 
         let mut app = Self {
             active_tab: Tab::Servers,
@@ -752,6 +790,20 @@ impl App {
             ruleset_list: Vec::new(),
             ruleset_selected: 0,
             ruleset_cache: HashMap::new(),
+            access_log_lines: Vec::new(),
+            access_log_scroll: 0,
+            access_log_auto_scroll: true,
+            last_access_log_read: std::time::Instant::now(),
+            network_log_visible: logging_cfg.network_log_enabled,
+            app_log_lines: Vec::new(),
+            app_log_scroll: 0,
+            app_log_auto_scroll: true,
+            last_app_log_read: std::time::Instant::now(),
+            app_log_enabled: logging_cfg.app_log_enabled,
+            network_log_enabled: logging_cfg.network_log_enabled,
+            app_log_max_lines: logging_cfg.app_log_max_lines,
+            network_log_max_lines: logging_cfg.network_log_max_lines,
+            app_log_key_events: logging_cfg.app_log_key_events,
         };
 
         // Initialize ruleset cache on startup (no disk I/O in render loop)
@@ -765,21 +817,45 @@ impl App {
             Tab::Servers => Tab::Subscriptions,
             Tab::Subscriptions => Tab::Settings,
             Tab::Settings => Tab::Update,
-            Tab::Update => Tab::Logs,
+            Tab::Update => {
+                if self.app_log_enabled {
+                    Tab::Logs
+                } else {
+                    Tab::Servers
+                }
+            }
             Tab::Logs => Tab::Servers,
         };
         self.confirm_delete = false;
+        if self.app_log_enabled {
+            crate::services::app_logger::info(
+                "tab_switch",
+                &format!("Switched to {:?} tab", self.active_tab),
+            );
+        }
     }
 
     fn prev_tab(&mut self) {
         self.active_tab = match self.active_tab {
-            Tab::Servers => Tab::Logs,
+            Tab::Servers => {
+                if self.app_log_enabled {
+                    Tab::Logs
+                } else {
+                    Tab::Update
+                }
+            }
             Tab::Subscriptions => Tab::Servers,
             Tab::Settings => Tab::Subscriptions,
             Tab::Update => Tab::Settings,
             Tab::Logs => Tab::Update,
         };
         self.confirm_delete = false;
+        if self.app_log_enabled {
+            crate::services::app_logger::info(
+                "tab_switch",
+                &format!("Switched to {:?} tab", self.active_tab),
+            );
+        }
     }
 
     fn select_next(&mut self) {
@@ -990,6 +1066,12 @@ impl App {
                 } else {
                     ""
                 };
+                if self.app_log_enabled {
+                    crate::services::app_logger::info(
+                        "connect",
+                        &format!("Connected to '{}' via {} (PID {})", profile.label(), ct, pid),
+                    );
+                }
                 self.set_info(&format!(
                     "Connected to '{}' via {} (PID: {}){}",
                     profile.label(),
@@ -999,6 +1081,12 @@ impl App {
                 ));
             }
             Err(e) => {
+                if self.app_log_enabled {
+                    crate::services::app_logger::error(
+                        "connect_fail",
+                        &format!("Failed to start: {}", e),
+                    );
+                }
                 self.set_error(&format!("Failed to start: {}", e));
             }
         }
@@ -1033,6 +1121,18 @@ impl App {
 
         match manager::stop() {
             Ok(()) => {
+                if self.app_log_enabled {
+                    let server_label = self
+                        .connected_server_id
+                        .as_ref()
+                        .and_then(|id| self.servers.iter().find(|s| &s.id == id))
+                        .map(|s| s.label())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    crate::services::app_logger::info(
+                        "disconnect",
+                        &format!("Disconnected from '{}'", server_label),
+                    );
+                }
                 self.connected_server_id = None;
                 self.connected_pid = None;
                 self.connected_core_type = None;
@@ -1158,6 +1258,12 @@ impl App {
         if self.connected_pid.is_some() {
             if let Some(ref server_id) = self.connected_server_id.clone() {
                 if let Some(server) = self.servers.iter().find(|s| &s.id == server_id) {
+                    if self.app_log_enabled {
+                        crate::services::app_logger::info(
+                            "routing_mode_change",
+                            &format!("Routing mode → {} (reconnecting '{}')", mode, server.label()),
+                        );
+                    }
                     let profile = server.clone();
                     self.pending_action = Some(PendingAction::Connect(profile, config));
                     self.set_info(&format!("Routing: {} — reconnecting...", label));
@@ -1166,6 +1272,12 @@ impl App {
             }
         }
 
+        if self.app_log_enabled {
+            crate::services::app_logger::info(
+                "routing_mode_change",
+                &format!("Routing mode → {} (not connected)", mode),
+            );
+        }
         self.set_info(&format!("Routing: {}", label));
     }
 
@@ -1201,6 +1313,12 @@ impl App {
 
         match storage::remove_server(&id) {
             Ok(true) => {
+                if self.app_log_enabled {
+                    crate::services::app_logger::info(
+                        "server_deleted",
+                        &format!("Deleted server '{}'", label),
+                    );
+                }
                 self.set_info(&format!("Deleted '{}'", label));
                 self.refresh();
             }
@@ -1394,6 +1512,48 @@ impl App {
                 let label = profile.label();
                 let is_edit = form.editing_id.is_some();
 
+                if self.app_log_enabled {
+                    if is_edit {
+                        let old = form.editing_id.as_ref()
+                            .and_then(|id| self.servers.iter().find(|s| &s.id == id));
+                        if let Some(old) = old {
+                            let mut changes = Vec::new();
+                            if old.remarks != profile.remarks {
+                                changes.push(format!("remarks: '{}' → '{}'", old.remarks, profile.remarks));
+                            }
+                            if old.address != profile.address {
+                                changes.push(format!("address: {} → {}", old.address, profile.address));
+                            }
+                            if old.port != profile.port {
+                                changes.push(format!("port: {} → {}", old.port, profile.port));
+                            }
+                            if old.password != profile.password {
+                                changes.push("password: changed".to_string());
+                            }
+                            if old.network != profile.network {
+                                changes.push(format!("network: {} → {}", old.network, profile.network));
+                            }
+                            if old.stream_security != profile.stream_security {
+                                changes.push(format!("tls: {} → {}", old.stream_security, profile.stream_security));
+                            }
+                            if old.sni != profile.sni {
+                                changes.push(format!("sni: {:?} → {:?}", old.sni, profile.sni));
+                            }
+                            let msg = if changes.is_empty() {
+                                format!("Server '{}' saved (no changes)", label)
+                            } else {
+                                format!("Server '{}' edited: {}", label, changes.join(", "))
+                            };
+                            crate::services::app_logger::info("server_edited", &msg);
+                        }
+                    } else {
+                        crate::services::app_logger::info(
+                            "server_added",
+                            &format!("Added server '{}' ({}:{})", label, profile.address, profile.port),
+                        );
+                    }
+                }
+
                 let result = if is_edit {
                     storage::update_server(&profile).map(|_| ())
                 } else {
@@ -1496,6 +1656,7 @@ impl App {
     }
 
     fn save_settings(&mut self) {
+        let old_config = storage::load_config().unwrap_or_default();
         let form = match self.settings_form.take() {
             Some(f) => f,
             None => return,
@@ -1504,6 +1665,31 @@ impl App {
         match form.to_config() {
             Ok(config) => match storage::save_config(&config) {
                 Ok(()) => {
+                    let app_log_toggled = old_config.logging.app_log_enabled != config.logging.app_log_enabled;
+                    if app_log_toggled {
+                        let _ = std::fs::File::create(crate::utils::paths::app_log_file());
+                        self.app_log_lines.clear();
+                    }
+                    self.app_log_enabled = config.logging.app_log_enabled;
+                    self.network_log_enabled = config.logging.network_log_enabled;
+                    self.app_log_max_lines = config.logging.app_log_max_lines;
+                    self.network_log_max_lines = config.logging.network_log_max_lines;
+                    self.app_log_key_events = config.logging.app_log_key_events;
+                    if !self.network_log_enabled {
+                        self.network_log_visible = false;
+                    }
+                    if !self.app_log_enabled && self.active_tab == Tab::Logs {
+                        self.active_tab = Tab::Servers;
+                    }
+                    if self.app_log_enabled {
+                        let changes = settings_diff(&old_config, &config);
+                        let msg = if changes.is_empty() {
+                            "Settings saved (no changes)".to_string()
+                        } else {
+                            format!("Settings saved: {}", changes.join(", "))
+                        };
+                        crate::services::app_logger::info("settings_saved", &msg);
+                    }
                     self.set_info("Settings saved");
                 }
                 Err(e) => {
@@ -1536,6 +1722,56 @@ impl App {
             }
             Err(e) => {
                 self.set_error(&format!("Reset failed: {}", e));
+            }
+        }
+    }
+
+    fn refresh_log_buffers(&mut self) {
+        let now = std::time::Instant::now();
+        let throttle = std::time::Duration::from_secs(1);
+
+        if now.duration_since(self.last_access_log_read) >= throttle {
+            self.last_access_log_read = now;
+            let path = crate::utils::paths::access_log_file();
+            if path.exists() {
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    let max = self.network_log_max_lines as usize;
+                    let lines: Vec<String> = content
+                        .lines()
+                        .rev()
+                        .take(max)
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    self.access_log_lines = lines;
+                }
+            }
+        }
+
+        if self.active_tab == Tab::Logs && self.app_log_enabled {
+            if now.duration_since(self.last_app_log_read) >= throttle {
+                self.last_app_log_read = now;
+                let path = crate::utils::paths::app_log_file();
+                if path.exists() {
+                    if let Ok(content) = std::fs::read_to_string(&path) {
+                        let max = self.app_log_max_lines as usize;
+                        let lines: Vec<String> = content
+                            .lines()
+                            .rev()
+                            .take(max)
+                            .map(|s| s.to_string())
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        self.app_log_lines = lines;
+                        if self.app_log_auto_scroll && !self.app_log_lines.is_empty() {
+                            self.app_log_scroll = (self.app_log_lines.len() as u16).saturating_sub(1);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1706,6 +1942,18 @@ impl App {
         let mut last_result = None;
         let mut count = 0u32;
         while let Ok((id, result)) = rx.try_recv() {
+            if self.app_log_enabled && result != "testing..." {
+                let name = self
+                    .servers
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.label())
+                    .unwrap_or_else(|| id.clone());
+                crate::services::app_logger::info(
+                    "latency_result",
+                    &format!("{}: {}", name, result),
+                );
+            }
             last_id = Some(id.clone());
             last_result = Some(result.clone());
             self.latency_results.insert(id, result);
@@ -2071,6 +2319,9 @@ impl App {
     }
 
     fn set_error(&mut self, msg: &str) {
+        if self.app_log_enabled {
+            crate::services::app_logger::error("error", msg);
+        }
         self.status_message = Some(StatusMessage::Error(msg.to_string()));
         self.status_expires_at = None;
     }
@@ -2136,6 +2387,12 @@ impl App {
         }
         self.sub_updating = true;
         let proxy_label = if use_proxy { " (via proxy)" } else { "" };
+        if self.app_log_enabled {
+            crate::services::app_logger::info(
+                "sub_update_start",
+                &format!("Updating subscription '{}'{}", sub.remarks, proxy_label),
+            );
+        }
         self.set_info(&format!("Updating '{}'{}...", sub.remarks, proxy_label));
 
         let proxy_port = if use_proxy {
@@ -2194,6 +2451,12 @@ impl App {
         }
         self.sub_updating = true;
         let proxy_label = if use_proxy { " (via proxy)" } else { "" };
+        if self.app_log_enabled {
+            crate::services::app_logger::info(
+                "sub_update_all_start",
+                &format!("Updating {} subscription(s){}", subs.len(), proxy_label),
+            );
+        }
         self.set_info(&format!(
             "Updating {} subscription(s){}...",
             subs.len(),
@@ -2260,10 +2523,23 @@ impl App {
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 SubUpdateMsg::Progress(name, result) => {
-                    last_msg = Some(match result {
+                    let summary = match &result {
                         Ok(count) => format!("'{}': {} servers", name, count),
                         Err(e) => format!("'{}': failed — {}", name, e),
-                    });
+                    };
+                    if self.app_log_enabled {
+                        match &result {
+                            Ok(count) => crate::services::app_logger::info(
+                                "sub_update_result",
+                                &format!("'{}' updated: {} servers fetched", name, count),
+                            ),
+                            Err(e) => crate::services::app_logger::error(
+                                "sub_update_result",
+                                &format!("'{}' failed: {}", name, e),
+                            ),
+                        }
+                    }
+                    last_msg = Some(summary);
                 }
                 SubUpdateMsg::Done => {
                     done = true;
@@ -2585,6 +2861,7 @@ pub fn run() -> Result<()> {
         app.update_traffic_animation();
         app.check_connection_liveness();
         app.check_status_expiry();
+        app.refresh_log_buffers();
 
         if event::poll(std::time::Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
@@ -2616,7 +2893,61 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
+fn format_key(key: KeyCode, modifiers: KeyModifiers) -> String {
+    let ctrl = modifiers.contains(KeyModifiers::CONTROL);
+    let shift = modifiers.contains(KeyModifiers::SHIFT);
+    let alt = modifiers.contains(KeyModifiers::ALT);
+
+    let key_str = match key {
+        KeyCode::Char(c) => {
+            if c == ' ' { "Space".to_string() } else { c.to_string() }
+        }
+        KeyCode::Enter => "Enter".to_string(),
+        KeyCode::Esc => "Esc".to_string(),
+        KeyCode::Tab => "Tab".to_string(),
+        KeyCode::BackTab => "Shift+Tab".to_string(),
+        KeyCode::Backspace => "Backspace".to_string(),
+        KeyCode::Delete => "Delete".to_string(),
+        KeyCode::Up => "Up".to_string(),
+        KeyCode::Down => "Down".to_string(),
+        KeyCode::Left => "Left".to_string(),
+        KeyCode::Right => "Right".to_string(),
+        KeyCode::Home => "Home".to_string(),
+        KeyCode::End => "End".to_string(),
+        KeyCode::PageUp => "PageUp".to_string(),
+        KeyCode::PageDown => "PageDown".to_string(),
+        KeyCode::F(n) => format!("F{}", n),
+        _ => format!("{:?}", key),
+    };
+
+    let mut parts = Vec::new();
+    if ctrl { parts.push("Ctrl".to_string()); }
+    if alt  { parts.push("Alt".to_string()); }
+    if shift && !matches!(key, KeyCode::BackTab | KeyCode::Char(_)) {
+        parts.push("Shift".to_string());
+    }
+    parts.push(key_str);
+    parts.join("+")
+}
+
+fn log_key(app: &App, key: KeyCode, modifiers: KeyModifiers, mode: &str, extra: &str) {
+    if !app.app_log_enabled || !app.app_log_key_events {
+        return;
+    }
+    let key_str = format_key(key, modifiers);
+    let tab = format!("{:?}", app.active_tab);
+    let msg = if extra.is_empty() {
+        format!("Key '{}' | tab={} mode={}", key_str, tab, mode)
+    } else {
+        format!("Key '{}' | tab={} mode={} | {}", key_str, tab, mode, extra)
+    };
+    crate::services::app_logger::info("user_input", &msg);
+}
+
 fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    let extra = format!("selected={}", app.selected);
+    log_key(app, key, modifiers, "Normal", &extra);
+
     // Handle Ctrl+V for paste
     if key == KeyCode::Char('v') && modifiers.contains(KeyModifiers::CONTROL) {
         match app.active_tab {
@@ -2638,7 +2969,20 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
     // Handle Ctrl+R for latency test (selected server)
     if key == KeyCode::Char('r') && modifiers.contains(KeyModifiers::CONTROL) {
         match app.active_tab {
-            Tab::Servers => app.test_selected_latency(),
+            Tab::Servers => {
+                if app.app_log_enabled {
+                    let server_label = app
+                        .actual_server_index()
+                        .and_then(|i| app.servers.get(i))
+                        .map(|s| s.label())
+                        .unwrap_or_else(|| "none".to_string());
+                    crate::services::app_logger::info(
+                        "latency_test",
+                        &format!("Latency test started for '{}'", server_label),
+                    );
+                }
+                app.test_selected_latency();
+            }
             Tab::Subscriptions => app.test_tree_server_latency(),
             _ => {}
         }
@@ -2648,7 +2992,15 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
     // Handle Ctrl+T for test all servers latency
     if key == KeyCode::Char('t') && modifiers.contains(KeyModifiers::CONTROL) {
         match app.active_tab {
-            Tab::Servers => app.test_all_latency(),
+            Tab::Servers => {
+                if app.app_log_enabled {
+                    crate::services::app_logger::info(
+                        "latency_test_all",
+                        &format!("Latency test all started ({} servers)", app.display_indices.len()),
+                    );
+                }
+                app.test_all_latency();
+            }
             Tab::Subscriptions => app.test_sub_servers_latency(),
             _ => {}
         }
@@ -2667,9 +3019,33 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('q') => app.should_quit = true,
         KeyCode::Tab => app.next_tab(),
         KeyCode::BackTab => app.prev_tab(),
-        KeyCode::Down | KeyCode::Char('j') => app.select_next(),
-        KeyCode::Up | KeyCode::Char('k') => app.select_prev(),
-        KeyCode::Char('r') => app.refresh(),
+        KeyCode::Down | KeyCode::Char('j') => {
+            if app.active_tab == Tab::Logs {
+                app.app_log_auto_scroll = false;
+                app.app_log_scroll = app.app_log_scroll.saturating_add(1);
+            } else {
+                app.select_next();
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            if app.active_tab == Tab::Logs {
+                app.app_log_auto_scroll = false;
+                app.app_log_scroll = app.app_log_scroll.saturating_sub(1);
+            } else {
+                app.select_prev();
+            }
+        }
+        KeyCode::Char('r') => {
+            if app.active_tab == Tab::Logs {
+                // Force refresh app log
+                app.last_app_log_read = std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(2))
+                    .unwrap_or(std::time::Instant::now());
+                app.refresh_log_buffers();
+            } else {
+                app.refresh();
+            }
+        }
         KeyCode::Enter => {
             if app.active_tab == Tab::Servers {
                 app.connect_selected();
@@ -2748,23 +3124,33 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
             }
         }
         KeyCode::Char('g') | KeyCode::Home => {
-            app.selected = 0;
-            app.sub_selected = 0;
-            app.servers_table_state.select(Some(0));
-            app.subs_table_state.select(Some(0));
-            app.confirm_delete = false;
+            if app.active_tab == Tab::Logs {
+                app.app_log_auto_scroll = false;
+                app.app_log_scroll = 0;
+            } else {
+                app.selected = 0;
+                app.sub_selected = 0;
+                app.servers_table_state.select(Some(0));
+                app.subs_table_state.select(Some(0));
+                app.confirm_delete = false;
+            }
         }
         KeyCode::Char('G') | KeyCode::End => {
-            if !app.display_indices.is_empty() && app.active_tab == Tab::Servers {
-                app.selected = app.display_indices.len() - 1;
-                app.servers_table_state.select(Some(app.selected));
+            if app.active_tab == Tab::Logs {
+                app.app_log_auto_scroll = true;
+                app.app_log_scroll = app.app_log_lines.len().saturating_sub(1) as u16;
+            } else {
+                if !app.display_indices.is_empty() && app.active_tab == Tab::Servers {
+                    app.selected = app.display_indices.len() - 1;
+                    app.servers_table_state.select(Some(app.selected));
+                }
+                if !app.subscriptions.is_empty() && app.active_tab == Tab::Subscriptions {
+                    let tree = app.build_sub_tree();
+                    app.sub_selected = tree.len().saturating_sub(1);
+                    app.subs_table_state.select(Some(app.sub_selected));
+                }
+                app.confirm_delete = false;
             }
-            if !app.subscriptions.is_empty() && app.active_tab == Tab::Subscriptions {
-                let tree = app.build_sub_tree();
-                app.sub_selected = tree.len().saturating_sub(1);
-                app.subs_table_state.select(Some(app.sub_selected));
-            }
-            app.confirm_delete = false;
         }
         KeyCode::Char(' ') => {
             if app.active_tab == Tab::Subscriptions {
@@ -2798,6 +3184,17 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 app.cycle_core_override();
             }
         }
+        KeyCode::Char('l') => {
+            if app.network_log_enabled {
+                app.network_log_visible = !app.network_log_visible;
+                if app.app_log_enabled {
+                    crate::services::app_logger::info(
+                        "xray_log_toggle",
+                        if app.network_log_visible { "Xray log panel shown" } else { "Xray log panel hidden" },
+                    );
+                }
+            }
+        }
         KeyCode::Esc => {
             app.confirm_delete = false;
             app.status_message = None;
@@ -2807,6 +3204,9 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
 }
 
 fn handle_server_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    let field = app.server_form.as_ref().map(|f| format!("field={} ({})", f.active_field, SERVER_FIELD_NAMES.get(f.active_field).unwrap_or(&"?"))).unwrap_or_default();
+    log_key(app, key, modifiers, "ServerForm", &field);
+
     // Ctrl+S or Ctrl+Enter = save from any position
     if modifiers.contains(KeyModifiers::CONTROL)
         && (key == KeyCode::Char('s') || key == KeyCode::Enter)
@@ -2869,6 +3269,9 @@ fn handle_server_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers
 }
 
 fn handle_sub_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
+    let field = app.sub_form.as_ref().map(|f| format!("field={} ({})", f.active_field, SUB_FIELD_NAMES.get(f.active_field).unwrap_or(&"?"))).unwrap_or_default();
+    log_key(app, key, modifiers, "SubForm", &field);
+
     // Ctrl+S or Ctrl+Enter = save from any position
     if modifiers.contains(KeyModifiers::CONTROL)
         && (key == KeyCode::Char('s') || key == KeyCode::Enter)
@@ -2912,6 +3315,9 @@ fn handle_sub_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
 }
 
 fn handle_settings_input(app: &mut App, key: KeyCode) {
+    let field = app.settings_form.as_ref().map(|f| format!("field={} ({})", f.active_field, SETTINGS_FIELD_NAMES.get(f.active_field).unwrap_or(&"?"))).unwrap_or_default();
+    log_key(app, key, KeyModifiers::NONE, "Settings", &field);
+
     let form = match app.settings_form.as_mut() {
         Some(f) => f,
         None => return,
@@ -2967,6 +3373,9 @@ fn handle_settings_input(app: &mut App, key: KeyCode) {
 }
 
 fn handle_search_input(app: &mut App, key: KeyCode) {
+    let extra = format!("query={:?}", app.search_query);
+    log_key(app, key, KeyModifiers::NONE, "Search", &extra);
+
     match key {
         KeyCode::Esc => {
             app.search_query.clear();
@@ -3004,6 +3413,9 @@ fn handle_search_input(app: &mut App, key: KeyCode) {
 }
 
 fn handle_ruleset_selector_input(app: &mut App, key: KeyCode) {
+    let extra = format!("ruleset_selected={}", app.ruleset_selected);
+    log_key(app, key, KeyModifiers::NONE, "RulesetSelector", &extra);
+
     match key {
         KeyCode::Esc => {
             app.mode = Mode::Normal;
@@ -3068,19 +3480,35 @@ fn handle_ruleset_selector_input(app: &mut App, key: KeyCode) {
 // --- UI Rendering ---
 
 fn ui(f: &mut Frame, app: &mut App) {
+    let xray_log_height: u16 = 10;
+    let show_xray_log = app.network_log_enabled && app.network_log_visible;
+
+    let mut constraints = vec![
+        Constraint::Length(3), // Tab bar
+        Constraint::Length(3), // Context hints
+        Constraint::Min(0),    // Content
+        Constraint::Length(5), // Status bar
+        Constraint::Length(3), // Help bar
+    ];
+    if show_xray_log {
+        constraints.push(Constraint::Length(xray_log_height));
+    }
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3), // Tab bar
-            Constraint::Length(3), // Context hints
-            Constraint::Min(0),    // Content
-            Constraint::Length(5), // Connection status (3 content rows)
-            Constraint::Length(3), // Help bar
-        ])
+        .constraints(constraints)
         .split(f.area());
 
+    let content_area = chunks[2];
+    let status_chunk = chunks[3];
+    let help_chunk = chunks[4];
+    let xray_log_chunk = if show_xray_log { Some(chunks[5]) } else { None };
+
     // Tab bar
-    let tab_titles = vec!["Servers", "Subscriptions", "Settings", "Update", "Logs"];
+    let mut tab_titles: Vec<&str> = vec!["Servers", "Subscriptions", "Settings", "Update"];
+    if app.app_log_enabled {
+        tab_titles.push("App Log");
+    }
     let tab_index = match app.active_tab {
         Tab::Servers => 0,
         Tab::Subscriptions => 1,
@@ -3088,6 +3516,7 @@ fn ui(f: &mut Frame, app: &mut App) {
         Tab::Update => 3,
         Tab::Logs => 4,
     };
+    let tab_index = tab_index.min(tab_titles.len().saturating_sub(1));
     let tabs = Tabs::new(tab_titles)
         .block(Block::default().borders(Borders::ALL).title(" v2rayR "))
         .select(tab_index)
@@ -3099,15 +3528,20 @@ fn ui(f: &mut Frame, app: &mut App) {
 
     // Content
     match app.active_tab {
-        Tab::Servers => render_servers(f, app, chunks[2]),
-        Tab::Subscriptions => render_subscriptions(f, app, chunks[2]),
-        Tab::Settings => render_settings(f, app, chunks[2]),
-        Tab::Update => render_update(f, app, chunks[2]),
-        Tab::Logs => render_logs(f, chunks[2]),
+        Tab::Servers => render_servers(f, app, content_area),
+        Tab::Subscriptions => render_subscriptions(f, app, content_area),
+        Tab::Settings => render_settings(f, app, content_area),
+        Tab::Update => render_update(f, app, content_area),
+        Tab::Logs => render_app_log(f, app, content_area),
+    }
+
+    // Xray log bottom panel (below help bar)
+    if let Some(area) = xray_log_chunk {
+        render_network_log(f, app, area);
     }
 
     // Connection status bar
-    render_status_bar(f, app, chunks[3]);
+    render_status_bar(f, app, status_chunk);
 
     // Help bar (simplified - common hints only)
     let help = match app.mode {
@@ -3117,12 +3551,12 @@ fn ui(f: &mut Frame, app: &mut App) {
         Mode::Settings => " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults",
         Mode::Search => " Esc:clear  Enter:keep filter  ↑↓:navigate  Type to search...",
         Mode::RulesetSelector => " j/k/↑/↓:navigate  Enter:select  Esc:cancel",
-        Mode::Normal => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh",
+        Mode::Normal => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh  l:xray-log",
     };
     let help_bar = Paragraph::new(help)
         .style(Style::default().fg(Color::DarkGray))
         .block(Block::default().borders(Borders::ALL));
-    f.render_widget(help_bar, chunks[4]);
+    f.render_widget(help_bar, help_chunk);
 
     // Render form overlay
     match app.mode {
@@ -4276,20 +4710,139 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(paragraph, area);
 }
 
-fn render_logs(f: &mut Frame, area: Rect) {
-    let log_path = crate::utils::paths::xray_log_file();
-    let text = if log_path.exists() {
-        let content = std::fs::read_to_string(&log_path).unwrap_or_default();
-        let lines: Vec<&str> = content.lines().rev().take(100).collect();
-        lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+fn render_network_log(f: &mut Frame, app: &App, area: Rect) {
+    let lines: Vec<Line> = if app.access_log_lines.is_empty() {
+        vec![Line::from(Span::styled(
+            "No network activity yet. Connect to a server first.",
+            Style::default().fg(Color::DarkGray),
+        ))]
     } else {
-        "No logs available. Connect to a server first.".to_string()
+        app.access_log_lines
+            .iter()
+            .map(|l| {
+                let style = if l.contains("accepted") || l.contains("tunneled") {
+                    Style::default().fg(Color::Green)
+                } else if l.contains("ERROR") || l.contains("rejected") || l.contains("failed") {
+                    Style::default().fg(Color::Red)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                Line::from(Span::styled(l.as_str(), style))
+            })
+            .collect()
     };
 
-    let paragraph = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).title(" Xray Logs "))
-        .wrap(Wrap { trim: false });
+    let scroll_offset = if app.access_log_auto_scroll {
+        lines.len().saturating_sub(area.height.saturating_sub(2) as usize) as u16
+    } else {
+        app.access_log_scroll
+    };
+
+    let paragraph = Paragraph::new(lines)
+        .block(Block::default().borders(Borders::ALL).title(" Xray Log "))
+        .scroll((scroll_offset, 0));
     f.render_widget(paragraph, area);
+}
+
+fn render_app_log(f: &mut Frame, app: &App, area: Rect) {
+    if !app.app_log_enabled {
+        let p = Paragraph::new("App Log is disabled. Enable it in Settings > Logging.")
+            .block(Block::default().borders(Borders::ALL).title(" App Log "))
+            .style(Style::default().fg(Color::DarkGray));
+        f.render_widget(p, area);
+        return;
+    }
+
+    let lines: Vec<Line> = if app.app_log_lines.is_empty() {
+        vec![Line::from(Span::styled(
+            "No app log entries yet.",
+            Style::default().fg(Color::DarkGray),
+        ))]
+    } else {
+        app.app_log_lines
+            .iter()
+            .map(|raw| {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+                    let idx = v["idx"].as_u64().unwrap_or(0);
+                    let ts = v["ts"].as_str().unwrap_or("");
+                    let time = if ts.len() >= 19 { &ts[11..19] } else { ts };
+                    let level = v["level"].as_str().unwrap_or("info");
+                    let event = v["event"].as_str().unwrap_or("");
+                    let msg = v["msg"].as_str().unwrap_or("");
+
+                    let level_style = match level {
+                        "warn" => Style::default().fg(Color::Yellow),
+                        "error" => Style::default().fg(Color::Red),
+                        _ => Style::default().fg(Color::Gray),
+                    };
+
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:>4} ", idx),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(
+                            format!("[{}] ", time),
+                            Style::default().fg(Color::DarkGray),
+                        ),
+                        Span::styled(format!("[{}] ", event), level_style),
+                        Span::raw(msg.to_string()),
+                    ])
+                } else {
+                    Line::from(Span::styled(raw.as_str(), Style::default().fg(Color::Gray)))
+                }
+            })
+            .collect()
+    };
+
+    let scroll_offset = if app.app_log_auto_scroll {
+        lines.len().saturating_sub(area.height.saturating_sub(2) as usize) as u16
+    } else {
+        app.app_log_scroll
+    };
+
+    let paragraph = Paragraph::new(lines)
+        .block(Block::default().borders(Borders::ALL).title(" App Log "))
+        .scroll((scroll_offset, 0));
+    f.render_widget(paragraph, area);
+}
+
+fn settings_diff(
+    old: &crate::models::app_config::AppConfig,
+    new: &crate::models::app_config::AppConfig,
+) -> Vec<String> {
+    let mut changes = Vec::new();
+    macro_rules! check {
+        ($label:expr, $old:expr, $new:expr) => {
+            if $old != $new {
+                changes.push(format!("{}: {} → {}", $label, $old, $new));
+            }
+        };
+    }
+    check!("SOCKS port", old.inbound.socks_port, new.inbound.socks_port);
+    check!("HTTP port", old.inbound.http_port, new.inbound.http_port);
+    check!("Allow LAN", old.inbound.allow_lan, new.inbound.allow_lan);
+    check!("Sniffing", old.inbound.sniffing, new.inbound.sniffing);
+    check!("Log level", old.core.log_level, new.core.log_level);
+    check!("Stats API", old.core.enable_stats_api, new.core.enable_stats_api);
+    check!("Stats port", old.core.stats_api_port, new.core.stats_api_port);
+    check!("Default core", old.core.default_core, new.core.default_core);
+    check!("Remote DNS", old.dns.remote_dns, new.dns.remote_dns);
+    check!("Direct DNS", old.dns.direct_dns, new.dns.direct_dns);
+    check!("FakeIP", old.dns.fake_ip, new.dns.fake_ip);
+    check!("Query strategy", old.dns.query_strategy, new.dns.query_strategy);
+    check!("Domain strategy", old.routing.domain_strategy, new.routing.domain_strategy);
+    check!("Fragment", old.fragment.enabled, new.fragment.enabled);
+    check!("System proxy", old.general.system_proxy_enabled, new.general.system_proxy_enabled);
+    check!("TUN mode", old.general.tun_mode, new.general.tun_mode);
+    check!("App log", old.logging.app_log_enabled, new.logging.app_log_enabled);
+    check!("App log max lines", old.logging.app_log_max_lines, new.logging.app_log_max_lines);
+    check!("Network log", old.logging.network_log_enabled, new.logging.network_log_enabled);
+    check!("Net log max lines", old.logging.network_log_max_lines, new.logging.network_log_max_lines);
+    check!("Log key events", old.logging.app_log_key_events, new.logging.app_log_key_events);
+    check!("Ping URL", old.ping.http_ping_url, new.ping.http_ping_url);
+    check!("Ping timeout", old.ping.http_ping_timeout_secs, new.ping.http_ping_timeout_secs);
+    changes
 }
 
 #[cfg(test)]

@@ -80,8 +80,8 @@ pub fn generate_and_write(profile: &ProfileItem, config: &AppConfig) -> Result<s
 
 fn build_log(config: &AppConfig) -> LogConfig {
     LogConfig {
-        access: None,
-        error: None,
+        access: Some(crate::utils::paths::access_log_file().to_string_lossy().into_owned()),
+        error: Some(crate::utils::paths::xray_log_file().to_string_lossy().into_owned()),
         loglevel: config.core.log_level.clone(),
     }
 }

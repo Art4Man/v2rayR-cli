@@ -102,8 +102,13 @@ pub fn start(
 
     std::fs::create_dir_all(paths::log_dir())?;
 
-    let log_file =
-        std::fs::File::create(paths::xray_log_file()).context("Failed to create log file")?;
+    // Truncate access.log for a fresh session; append to xray.log to accumulate errors
+    std::fs::File::create(paths::access_log_file()).context("Failed to truncate access log")?;
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths::xray_log_file())
+        .context("Failed to open xray log file")?;
     let log_err = log_file.try_clone()?;
 
     let child = match core_type {
@@ -150,6 +155,11 @@ pub fn start(
         );
     }
 
+    crate::services::app_logger::info(
+        "core_start",
+        &format!("{} started (PID {})", core_type, pid),
+    );
+
     Ok((core_type, pid))
 }
 
@@ -161,12 +171,17 @@ pub fn stop() -> Result<()> {
     }
 
     let content = std::fs::read_to_string(&pid_path).context("Failed to read PID file")?;
-    let (_core_type, pid) = parse_pid_file(&content)?;
+    let (stopped_core, pid) = parse_pid_file(&content)?;
 
     if !is_process_alive(pid) {
         let _ = std::fs::remove_file(&pid_path);
         return Ok(());
     }
+
+    crate::services::app_logger::info(
+        "core_stop",
+        &format!("{} stopped (PID {})", stopped_core, pid),
+    );
 
     // Send SIGTERM
     unsafe {
