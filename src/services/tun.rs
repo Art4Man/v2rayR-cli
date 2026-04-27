@@ -30,7 +30,20 @@ pub fn disable_tun() -> Result<()> {
 
 /// Check if we have the privileges needed for TUN mode.
 pub fn check_privileges() -> bool {
-    unsafe { libc::geteuid() == 0 }
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[cfg(windows)]
+    {
+        false
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 // --- macOS: pf (packet filter) ---

@@ -182,10 +182,7 @@ pub fn stop() -> Result<()> {
         &format!("{} stopped (PID {})", stopped_core, pid),
     );
 
-    // Send SIGTERM
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
+    send_terminate(pid);
 
     // Wait up to 3 seconds
     for _ in 0..30 {
@@ -196,10 +193,7 @@ pub fn stop() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    // Force kill
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
+    send_kill(pid);
     std::thread::sleep(std::time::Duration::from_millis(100));
     let _ = std::fs::remove_file(&pid_path);
 
@@ -254,5 +248,57 @@ fn parse_pid_file(content: &str) -> Result<(CoreType, u32)> {
 }
 
 fn is_process_alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$p=Get-Process -Id {} -ErrorAction SilentlyContinue; if ($p) {{ exit 0 }} else {{ exit 1 }}",
+                    pid
+                ),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn send_terminate(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string()])
+            .output();
+    }
+}
+
+fn send_kill(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output();
+    }
 }

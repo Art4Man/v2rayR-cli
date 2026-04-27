@@ -22,9 +22,16 @@ fn cleanup(home: &str) {
 
 /// Helper: run the v2rayr binary with args using a specific HOME
 fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
+    let xdg_config_home = format!("{home}/.config");
+    let appdata = format!("{home}/AppData/Roaming");
+    let localappdata = format!("{home}/AppData/Local");
+
     Command::new(binary_path())
         .args(args)
         .env("HOME", home)
+        .env("XDG_CONFIG_HOME", &xdg_config_home)
+        .env("APPDATA", &appdata)
+        .env("LOCALAPPDATA", &localappdata)
         .output()
         .expect("Failed to execute binary")
 }

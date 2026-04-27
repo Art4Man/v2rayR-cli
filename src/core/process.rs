@@ -105,7 +105,7 @@ pub fn stop_background() -> Result<()> {
     }
 
     let pid_str = std::fs::read_to_string(&pid_path).context("Failed to read PID file")?;
-    let pid: i32 = pid_str.trim().parse().context("Invalid PID")?;
+    let pid: u32 = pid_str.trim().parse().context("Invalid PID")?;
 
     // Verify this is actually xray before killing
     if !is_xray_process(pid as u32) {
@@ -117,23 +117,18 @@ pub fn stop_background() -> Result<()> {
     }
 
     // Send SIGTERM
-    unsafe {
-        libc::kill(pid, libc::SIGTERM);
-    }
+    send_terminate(pid);
 
     // Wait up to 3 seconds
     for _ in 0..30 {
-        if !is_process_alive(pid as u32) {
+        if !is_process_alive(pid) {
             let _ = std::fs::remove_file(&pid_path);
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    // Force kill
-    unsafe {
-        libc::kill(pid, libc::SIGKILL);
-    }
+    send_kill(pid);
     std::thread::sleep(std::time::Duration::from_millis(100));
     let _ = std::fs::remove_file(&pid_path);
 
@@ -142,7 +137,31 @@ pub fn stop_background() -> Result<()> {
 
 /// Check if a process with the given PID is alive.
 fn is_process_alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$p=Get-Process -Id {} -ErrorAction SilentlyContinue; if ($p) {{ exit 0 }} else {{ exit 1 }}",
+                    pid
+                ),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 /// Check if a process with the given PID is alive AND is an xray process.
@@ -180,6 +199,34 @@ fn is_process_named_xray(pid: u32) -> bool {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn is_process_named_xray(_pid: u32) -> bool {
     true // on other platforms, trust kill(pid, 0)
+}
+
+fn send_terminate(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string()])
+            .output();
+    }
+}
+
+fn send_kill(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output();
+    }
 }
 
 /// Get status info about the running xray-core.
