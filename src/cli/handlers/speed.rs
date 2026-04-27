@@ -29,10 +29,7 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                 return Ok(());
             }
 
-            println!(
-                "{:<30} {:<20} {:>10}",
-                "Remarks", "Address", "Latency"
-            );
+            println!("{:<30} {:<20} {:>10}", "Remarks", "Address", "Latency");
             println!("{}", "-".repeat(62));
 
             for server in &mut servers {
@@ -70,7 +67,10 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                 }
             };
 
-            println!("Testing download speed through SOCKS5 proxy on port {}...", port);
+            println!(
+                "Testing download speed through SOCKS5 proxy on port {}...",
+                port
+            );
 
             match speed_test::download_speed_test(port, url.as_deref()).await {
                 Ok(speed) => {

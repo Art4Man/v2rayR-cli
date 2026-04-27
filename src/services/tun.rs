@@ -140,8 +140,16 @@ fn enable_linux_tun(tproxy_port: u16, server_ip: &str) -> Result<()> {
     // Redirect TCP traffic
     Command::new("iptables")
         .args([
-            "-t", "nat", "-A", "V2RAYR", "-p", "tcp", "-j", "REDIRECT",
-            "--to-ports", &port,
+            "-t",
+            "nat",
+            "-A",
+            "V2RAYR",
+            "-p",
+            "tcp",
+            "-j",
+            "REDIRECT",
+            "--to-ports",
+            &port,
         ])
         .output()
         .context("Failed to add TCP redirect rule")?;
@@ -149,8 +157,16 @@ fn enable_linux_tun(tproxy_port: u16, server_ip: &str) -> Result<()> {
     // Redirect UDP traffic
     Command::new("iptables")
         .args([
-            "-t", "nat", "-A", "V2RAYR", "-p", "udp", "-j", "REDIRECT",
-            "--to-ports", &port,
+            "-t",
+            "nat",
+            "-A",
+            "V2RAYR",
+            "-p",
+            "udp",
+            "-j",
+            "REDIRECT",
+            "--to-ports",
+            &port,
         ])
         .output()
         .context("Failed to add UDP redirect rule")?;

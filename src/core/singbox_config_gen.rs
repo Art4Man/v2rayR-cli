@@ -450,7 +450,9 @@ fn build_route(config: &AppConfig) -> Result<serde_json::Value> {
                         if r.get("rule_set").is_some() {
                             // Append to existing
                             if let Some(arr) = r["rule_set"].as_array_mut() {
-                                arr.extend(rule_set_list.into_iter().map(serde_json::Value::String));
+                                arr.extend(
+                                    rule_set_list.into_iter().map(serde_json::Value::String),
+                                );
                             }
                         } else {
                             r["rule_set"] = serde_json::json!(rule_set_list);
@@ -485,10 +487,13 @@ fn build_route(config: &AppConfig) -> Result<serde_json::Value> {
     }
 
     if config.dns.fake_ip {
-        rules.insert(0, serde_json::json!({
-            "ip_cidr": [FAKEIP_RANGE],
-            "outbound": "proxy"
-        }));
+        rules.insert(
+            0,
+            serde_json::json!({
+                "ip_cidr": [FAKEIP_RANGE],
+                "outbound": "proxy"
+            }),
+        );
     }
 
     let final_outbound = match config.routing.routing_mode {
@@ -548,7 +553,8 @@ mod tests {
 
     #[test]
     fn test_singbox_hysteria2() {
-        let mut profile = ProfileItem::new(ConfigType::Hysteria2, "hy2.example.com".to_string(), 443);
+        let mut profile =
+            ProfileItem::new(ConfigType::Hysteria2, "hy2.example.com".to_string(), 443);
         profile.password = "hy2pass".to_string();
         profile.stream_security = StreamSecurity::Tls;
         profile.sni = Some("hy2.example.com".to_string());
@@ -586,7 +592,8 @@ mod tests {
 
     #[test]
     fn test_singbox_ss() {
-        let mut profile = ProfileItem::new(ConfigType::Shadowsocks, "ss.example.com".to_string(), 8388);
+        let mut profile =
+            ProfileItem::new(ConfigType::Shadowsocks, "ss.example.com".to_string(), 8388);
         profile.username = Some("aes-256-gcm".to_string());
         profile.password = "sspass".to_string();
 

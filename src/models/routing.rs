@@ -141,17 +141,15 @@ impl RoutingRuleset {
         Self {
             id: "default-global".to_string(),
             remarks: "Global Proxy".to_string(),
-            rules: vec![
-                RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: None,
-                    ip: Some(vec!["geoip:private".to_string()]),
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-            ],
+            rules: vec![RoutingRule {
+                outbound_tag: "direct".to_string(),
+                domain: None,
+                ip: Some(vec!["geoip:private".to_string()]),
+                port: None,
+                protocol: None,
+                network: None,
+                enabled: true,
+            }],
         }
     }
 }

@@ -27,8 +27,9 @@ pub fn handle_connect(
         storage::find_server(&query)?
             .ok_or_else(|| anyhow::anyhow!("Server not found: {}", query))?
     } else if let Some(ref active_id) = config.general.active_server_id {
-        storage::find_server(active_id)?
-            .ok_or_else(|| anyhow::anyhow!("Active server not found. Select one with: v2rayr server select"))?
+        storage::find_server(active_id)?.ok_or_else(|| {
+            anyhow::anyhow!("Active server not found. Select one with: v2rayr server select")
+        })?
     } else {
         bail!("No server specified and no active server set. Use: v2rayr server select <server>");
     };

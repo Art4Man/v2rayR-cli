@@ -16,8 +16,7 @@ fn read_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Resu
     if content.trim().is_empty() {
         return Ok(T::default());
     }
-    serde_json::from_str(&content)
-        .with_context(|| format!("Failed to parse {}", path.display()))
+    serde_json::from_str(&content).with_context(|| format!("Failed to parse {}", path.display()))
 }
 
 fn write_json_file<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
@@ -25,8 +24,7 @@ fn write_json_file<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Resul
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, content)
-        .with_context(|| format!("Failed to write {}", path.display()))?;
+    std::fs::write(path, content).with_context(|| format!("Failed to write {}", path.display()))?;
     Ok(())
 }
 
@@ -209,8 +207,8 @@ pub fn export_all(dest: &Path) -> Result<FullBackup> {
 pub fn import_all(src: &Path) -> Result<FullBackup> {
     let content = std::fs::read_to_string(src)
         .with_context(|| format!("Failed to read {}", src.display()))?;
-    let backup: FullBackup = serde_json::from_str(&content)
-        .with_context(|| "Failed to parse backup file")?;
+    let backup: FullBackup =
+        serde_json::from_str(&content).with_context(|| "Failed to parse backup file")?;
 
     save_config(&backup.app_config)?;
     save_servers(&backup.servers)?;

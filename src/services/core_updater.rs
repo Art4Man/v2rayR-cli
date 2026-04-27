@@ -7,7 +7,8 @@ const XRAY_REPO: &str = "XTLS/Xray-core";
 const GITHUB_API: &str = "https://api.github.com/repos/XTLS/Xray-core/releases";
 
 const GEO_REPO: &str = "Loyalsoldier/v2ray-rules-dat";
-const GEO_GITHUB_API: &str = "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest";
+const GEO_GITHUB_API: &str =
+    "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest";
 
 /// Detect the platform-specific asset name for xray-core.
 fn asset_name() -> Result<String> {
@@ -93,11 +94,7 @@ async fn download_file(
         .user_agent("v2rayr-cli")
         .build()?;
 
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .context("Failed to download")?;
+    let resp = client.get(url).send().await.context("Failed to download")?;
 
     if !resp.status().is_success() {
         bail!("Download failed with status: {}", resp.status());
@@ -138,7 +135,10 @@ async fn download_file(
 }
 
 /// Extract xray binary and .dat files from zip archive.
-fn extract_xray_from_zip(zip_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<PathBuf> {
+fn extract_xray_from_zip(
+    zip_path: &std::path::Path,
+    dest_dir: &std::path::Path,
+) -> Result<PathBuf> {
     let file = std::fs::File::open(zip_path).context("Failed to open zip")?;
     let mut archive = zip::ZipArchive::new(file).context("Failed to read zip archive")?;
 
@@ -247,10 +247,7 @@ pub async fn update_geo_files(on_progress: impl Fn(String)) -> Result<String> {
     std::fs::create_dir_all(&bin_dir)?;
 
     let tag = fetch_latest_geo_version().await?;
-    let base_url = format!(
-        "https://github.com/{}/releases/latest/download",
-        GEO_REPO
-    );
+    let base_url = format!("https://github.com/{}/releases/latest/download", GEO_REPO);
 
     download_file(
         &format!("{}/geoip.dat", base_url),

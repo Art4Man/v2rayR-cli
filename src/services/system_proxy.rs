@@ -54,7 +54,12 @@ fn set_macos_proxy(socks_port: u16, http_port: u16) -> Result<()> {
 
     // SOCKS proxy
     Command::new("networksetup")
-        .args(["-setsocksfirewallproxy", &service, "127.0.0.1", &socks_port.to_string()])
+        .args([
+            "-setsocksfirewallproxy",
+            &service,
+            "127.0.0.1",
+            &socks_port.to_string(),
+        ])
         .output()?;
     Command::new("networksetup")
         .args(["-setsocksfirewallproxystate", &service, "on"])
@@ -62,7 +67,12 @@ fn set_macos_proxy(socks_port: u16, http_port: u16) -> Result<()> {
 
     // HTTP proxy
     Command::new("networksetup")
-        .args(["-setwebproxy", &service, "127.0.0.1", &http_port.to_string()])
+        .args([
+            "-setwebproxy",
+            &service,
+            "127.0.0.1",
+            &http_port.to_string(),
+        ])
         .output()?;
     Command::new("networksetup")
         .args(["-setwebproxystate", &service, "on"])
@@ -70,7 +80,12 @@ fn set_macos_proxy(socks_port: u16, http_port: u16) -> Result<()> {
 
     // HTTPS proxy
     Command::new("networksetup")
-        .args(["-setsecurewebproxy", &service, "127.0.0.1", &http_port.to_string()])
+        .args([
+            "-setsecurewebproxy",
+            &service,
+            "127.0.0.1",
+            &http_port.to_string(),
+        ])
         .output()?;
     Command::new("networksetup")
         .args(["-setsecurewebproxystate", &service, "on"])
@@ -99,7 +114,12 @@ fn unset_macos_proxy() -> Result<()> {
 
 fn set_linux_proxy(socks_port: u16, http_port: u16) -> Result<()> {
     // Try GNOME gsettings
-    if Command::new("which").arg("gsettings").output()?.status.success() {
+    if Command::new("which")
+        .arg("gsettings")
+        .output()?
+        .status
+        .success()
+    {
         Command::new("gsettings")
             .args(["set", "org.gnome.system.proxy", "mode", "manual"])
             .output()?;
@@ -107,19 +127,34 @@ fn set_linux_proxy(socks_port: u16, http_port: u16) -> Result<()> {
             .args(["set", "org.gnome.system.proxy.socks", "host", "127.0.0.1"])
             .output()?;
         Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy.socks", "port", &socks_port.to_string()])
+            .args([
+                "set",
+                "org.gnome.system.proxy.socks",
+                "port",
+                &socks_port.to_string(),
+            ])
             .output()?;
         Command::new("gsettings")
             .args(["set", "org.gnome.system.proxy.http", "host", "127.0.0.1"])
             .output()?;
         Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy.http", "port", &http_port.to_string()])
+            .args([
+                "set",
+                "org.gnome.system.proxy.http",
+                "port",
+                &http_port.to_string(),
+            ])
             .output()?;
         Command::new("gsettings")
             .args(["set", "org.gnome.system.proxy.https", "host", "127.0.0.1"])
             .output()?;
         Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy.https", "port", &http_port.to_string()])
+            .args([
+                "set",
+                "org.gnome.system.proxy.https",
+                "port",
+                &http_port.to_string(),
+            ])
             .output()?;
         return Ok(());
     }
@@ -133,7 +168,12 @@ fn set_linux_proxy(socks_port: u16, http_port: u16) -> Result<()> {
 }
 
 fn unset_linux_proxy() -> Result<()> {
-    if Command::new("which").arg("gsettings").output()?.status.success() {
+    if Command::new("which")
+        .arg("gsettings")
+        .output()?
+        .status
+        .success()
+    {
         Command::new("gsettings")
             .args(["set", "org.gnome.system.proxy", "mode", "none"])
             .output()?;

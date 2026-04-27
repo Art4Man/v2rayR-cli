@@ -69,69 +69,67 @@ async fn main() -> anyhow::Result<()> {
             cli::handlers::import_export::handle_export(servers, all)?;
         }
 
-        Commands::Core { command } => {
-            match command {
-                cli::app::CoreCommands::Version => {
-                    let config = services::storage::load_config()?;
-                    match core::process::find_xray_binary(config.core.xray_path.as_deref()) {
-                        Ok(path) => {
-                            let output = std::process::Command::new(&path)
-                                .arg("version")
-                                .output()?;
-                            print!("{}", String::from_utf8_lossy(&output.stdout));
-                        }
-                        Err(e) => eprintln!("{}", e),
+        Commands::Core { command } => match command {
+            cli::app::CoreCommands::Version => {
+                let config = services::storage::load_config()?;
+                match core::process::find_xray_binary(config.core.xray_path.as_deref()) {
+                    Ok(path) => {
+                        let output = std::process::Command::new(&path).arg("version").output()?;
+                        print!("{}", String::from_utf8_lossy(&output.stdout));
                     }
-                }
-                cli::app::CoreCommands::Path => {
-                    let config = services::storage::load_config()?;
-                    match core::process::find_xray_binary(config.core.xray_path.as_deref()) {
-                        Ok(path) => println!("{}", path.display()),
-                        Err(e) => eprintln!("{}", e),
-                    }
-                }
-                cli::app::CoreCommands::Install { tag } => {
-                    services::core_updater::install(tag.as_deref(), |msg| {
-                        use std::io::Write;
-                        print!("\r{:<80}", msg);
-                        let _ = std::io::stdout().flush();
-                    })
-                    .await?;
-                    println!();
-                }
-                cli::app::CoreCommands::UpdateGeo => {
-                    services::core_updater::update_geo_files(|msg| {
-                        use std::io::Write;
-                        print!("\r{:<80}", msg);
-                        let _ = std::io::stdout().flush();
-                    })
-                    .await?;
-                    println!();
-                }
-                cli::app::CoreCommands::SingboxVersion => {
-                    match services::singbox_updater::get_installed_version() {
-                        Some(ver) => println!("{}", ver),
-                        None => eprintln!("sing-box not found. Install with: v2rayr core install-singbox"),
-                    }
-                }
-                cli::app::CoreCommands::SingboxPath => {
-                    let config = services::storage::load_config()?;
-                    match core::manager::find_binary(models::profile::CoreType::Singbox, &config) {
-                        Ok(path) => println!("{}", path.display()),
-                        Err(e) => eprintln!("{}", e),
-                    }
-                }
-                cli::app::CoreCommands::InstallSingbox { tag } => {
-                    services::singbox_updater::install(tag.as_deref(), |msg| {
-                        use std::io::Write;
-                        print!("\r{:<80}", msg);
-                        let _ = std::io::stdout().flush();
-                    })
-                    .await?;
-                    println!();
+                    Err(e) => eprintln!("{}", e),
                 }
             }
-        }
+            cli::app::CoreCommands::Path => {
+                let config = services::storage::load_config()?;
+                match core::process::find_xray_binary(config.core.xray_path.as_deref()) {
+                    Ok(path) => println!("{}", path.display()),
+                    Err(e) => eprintln!("{}", e),
+                }
+            }
+            cli::app::CoreCommands::Install { tag } => {
+                services::core_updater::install(tag.as_deref(), |msg| {
+                    use std::io::Write;
+                    print!("\r{:<80}", msg);
+                    let _ = std::io::stdout().flush();
+                })
+                .await?;
+                println!();
+            }
+            cli::app::CoreCommands::UpdateGeo => {
+                services::core_updater::update_geo_files(|msg| {
+                    use std::io::Write;
+                    print!("\r{:<80}", msg);
+                    let _ = std::io::stdout().flush();
+                })
+                .await?;
+                println!();
+            }
+            cli::app::CoreCommands::SingboxVersion => {
+                match services::singbox_updater::get_installed_version() {
+                    Some(ver) => println!("{}", ver),
+                    None => {
+                        eprintln!("sing-box not found. Install with: v2rayr core install-singbox")
+                    }
+                }
+            }
+            cli::app::CoreCommands::SingboxPath => {
+                let config = services::storage::load_config()?;
+                match core::manager::find_binary(models::profile::CoreType::Singbox, &config) {
+                    Ok(path) => println!("{}", path.display()),
+                    Err(e) => eprintln!("{}", e),
+                }
+            }
+            cli::app::CoreCommands::InstallSingbox { tag } => {
+                services::singbox_updater::install(tag.as_deref(), |msg| {
+                    use std::io::Write;
+                    print!("\r{:<80}", msg);
+                    let _ = std::io::stdout().flush();
+                })
+                .await?;
+                println!();
+            }
+        },
 
         Commands::Config { command } => {
             cli::handlers::config::handle(command)?;

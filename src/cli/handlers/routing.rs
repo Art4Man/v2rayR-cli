@@ -87,8 +87,7 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 domain: domain.map(|d| d.split(',').map(|s| s.trim().to_string()).collect()),
                 ip: ip.map(|i| i.split(',').map(|s| s.trim().to_string()).collect()),
                 port,
-                protocol: protocol
-                    .map(|p| p.split(',').map(|s| s.trim().to_string()).collect()),
+                protocol: protocol.map(|p| p.split(',').map(|s| s.trim().to_string()).collect()),
                 network,
                 enabled: true,
             };

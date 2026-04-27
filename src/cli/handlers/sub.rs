@@ -43,7 +43,11 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             }
         }
 
-        SubCommands::Update { sub: query, all, proxy } => {
+        SubCommands::Update {
+            sub: query,
+            all,
+            proxy,
+        } => {
             let proxy_port = if proxy {
                 let config = storage::load_config().unwrap_or_default();
                 Some(config.inbound.socks_port)

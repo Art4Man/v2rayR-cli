@@ -7,7 +7,10 @@ use comfy_table::{ContentArrangement, Table};
 pub fn print_servers(servers: &[ProfileItem], format: &OutputFormat) {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(servers).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(servers).unwrap_or_default()
+            );
         }
         OutputFormat::Plain => {
             for s in servers {
@@ -19,14 +22,18 @@ pub fn print_servers(servers: &[ProfileItem], format: &OutputFormat) {
                     s.port,
                     s.config_type,
                     s.network,
-                    s.latency.map(|l| format!("{}ms", l)).unwrap_or_else(|| "-".to_string())
+                    s.latency
+                        .map(|l| format!("{}ms", l))
+                        .unwrap_or_else(|| "-".to_string())
                 );
             }
         }
         OutputFormat::Table => {
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec!["ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency"]);
+            table.set_header(vec![
+                "ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency",
+            ]);
 
             for s in servers {
                 table.add_row(vec![
@@ -36,7 +43,9 @@ pub fn print_servers(servers: &[ProfileItem], format: &OutputFormat) {
                     &s.config_type.to_string(),
                     &s.network.to_string(),
                     &s.stream_security.to_string(),
-                    &s.latency.map(|l| format!("{}ms", l)).unwrap_or_else(|| "-".to_string()),
+                    &s.latency
+                        .map(|l| format!("{}ms", l))
+                        .unwrap_or_else(|| "-".to_string()),
                 ]);
             }
 
@@ -81,10 +90,18 @@ pub fn print_server_detail(server: &ProfileItem) {
 pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(ruleset).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(ruleset).unwrap_or_default()
+            );
         }
         OutputFormat::Plain => {
-            println!("{}\t{}\t{} rules", ruleset.id, ruleset.remarks, ruleset.rules.len());
+            println!(
+                "{}\t{}\t{} rules",
+                ruleset.id,
+                ruleset.remarks,
+                ruleset.rules.len()
+            );
             for (i, rule) in ruleset.rules.iter().enumerate() {
                 let mut matchers = Vec::new();
                 if let Some(ref d) = rule.domain {
@@ -103,7 +120,13 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
                     matchers.push(format!("net:{}", net));
                 }
                 let status = if rule.enabled { "" } else { " [disabled]" };
-                println!("  [{}] {} -> {}{}", i, matchers.join(" "), rule.outbound_tag, status);
+                println!(
+                    "  [{}] {} -> {}{}",
+                    i,
+                    matchers.join(" "),
+                    rule.outbound_tag,
+                    status
+                );
             }
         }
         OutputFormat::Table => {
@@ -112,18 +135,36 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
 
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec!["#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Enabled"]);
+            table.set_header(vec![
+                "#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Enabled",
+            ]);
 
             for (i, rule) in ruleset.rules.iter().enumerate() {
                 table.add_row(vec![
                     &i.to_string(),
                     &rule.outbound_tag,
-                    &rule.domain.as_ref().map(|d| d.join(", ")).unwrap_or_else(|| "-".to_string()),
-                    &rule.ip.as_ref().map(|i| i.join(", ")).unwrap_or_else(|| "-".to_string()),
+                    &rule
+                        .domain
+                        .as_ref()
+                        .map(|d| d.join(", "))
+                        .unwrap_or_else(|| "-".to_string()),
+                    &rule
+                        .ip
+                        .as_ref()
+                        .map(|i| i.join(", "))
+                        .unwrap_or_else(|| "-".to_string()),
                     rule.port.as_deref().unwrap_or("-"),
-                    &rule.protocol.as_ref().map(|p| p.join(", ")).unwrap_or_else(|| "-".to_string()),
+                    &rule
+                        .protocol
+                        .as_ref()
+                        .map(|p| p.join(", "))
+                        .unwrap_or_else(|| "-".to_string()),
                     rule.network.as_deref().unwrap_or("-"),
-                    &if rule.enabled { "yes".to_string() } else { "no".to_string() },
+                    &if rule.enabled {
+                        "yes".to_string()
+                    } else {
+                        "no".to_string()
+                    },
                 ]);
             }
 
@@ -135,7 +176,10 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
 pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, format: &OutputFormat) {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(rulesets).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(rulesets).unwrap_or_default()
+            );
         }
         OutputFormat::Plain => {
             for r in rulesets {
@@ -153,7 +197,11 @@ pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, form
                     &r.id,
                     &r.remarks,
                     &r.rules.len().to_string(),
-                    &if r.id == active_id { "*".to_string() } else { String::new() },
+                    &if r.id == active_id {
+                        "*".to_string()
+                    } else {
+                        String::new()
+                    },
                 ]);
             }
 
@@ -199,9 +247,11 @@ pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
                     &url_display,
                     &s.profile_count.to_string(),
                     &s.last_updated
-                        .map(|t| chrono::DateTime::from_timestamp(t, 0)
-                            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-                            .unwrap_or_else(|| "-".to_string()))
+                        .map(|t| {
+                            chrono::DateTime::from_timestamp(t, 0)
+                                .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                                .unwrap_or_else(|| "-".to_string())
+                        })
                         .unwrap_or_else(|| "never".to_string()),
                 ]);
             }
