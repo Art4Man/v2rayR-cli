@@ -2,9 +2,13 @@ use std::path::PathBuf;
 
 /// Returns the base config directory: ~/.config/v2rayr-cli/
 pub fn config_dir() -> PathBuf {
-    let dir = dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("v2rayr-cli");
+    let dir = if let Ok(override_dir) = std::env::var("V2RAYR_CONFIG_DIR") {
+        PathBuf::from(override_dir)
+    } else {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("v2rayr-cli")
+    };
     std::fs::create_dir_all(&dir).ok();
     dir
 }

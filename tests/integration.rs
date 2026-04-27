@@ -25,6 +25,7 @@ fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
     let xdg_config_home = format!("{home}/.config");
     let appdata = format!("{home}/AppData/Roaming");
     let localappdata = format!("{home}/AppData/Local");
+    let config_dir = format!("{home}/v2rayr-cli-config");
 
     Command::new(binary_path())
         .args(args)
@@ -32,6 +33,7 @@ fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
         .env("XDG_CONFIG_HOME", &xdg_config_home)
         .env("APPDATA", &appdata)
         .env("LOCALAPPDATA", &localappdata)
+        .env("V2RAYR_CONFIG_DIR", &config_dir)
         .output()
         .expect("Failed to execute binary")
 }
