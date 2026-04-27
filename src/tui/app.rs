@@ -93,19 +93,19 @@ enum PendingAction {
 // --- Server Form ---
 
 const SERVER_FIELD_NAMES: &[&str] = &[
-    "Protocol",     // 0
-    "Remarks",      // 1
-    "Address",      // 2
-    "Port",         // 3
-    "Password",     // 4
-    "Flow",         // 5  (VLESS: xtls-rprx-vision; leave blank for others)
-    "Network",      // 6
-    "TLS",          // 7
-    "SNI",          // 8
-    "Path",         // 9
-    "Host",         // 10
-    "ALPN",         // 11
-    "Fingerprint",  // 12
+    "Protocol",    // 0
+    "Remarks",     // 1
+    "Address",     // 2
+    "Port",        // 3
+    "Password",    // 4
+    "Flow",        // 5  (VLESS: xtls-rprx-vision; leave blank for others)
+    "Network",     // 6
+    "TLS",         // 7
+    "SNI",         // 8
+    "Path",        // 9
+    "Host",        // 10
+    "ALPN",        // 11
+    "Fingerprint", // 12
 ];
 const SERVER_FIELD_COUNT: usize = 13;
 
@@ -163,7 +163,16 @@ impl ServerForm {
                 self.cycle_options(&opts, forward);
             }
             6 => {
-                let opts = ["tcp", "ws", "grpc", "h2", "httpupgrade", "kcp", "quic", "xhttp"];
+                let opts = [
+                    "tcp",
+                    "ws",
+                    "grpc",
+                    "h2",
+                    "httpupgrade",
+                    "kcp",
+                    "quic",
+                    "xhttp",
+                ];
                 self.cycle_options(&opts, forward);
             }
             7 => {
@@ -307,8 +316,7 @@ impl SubForm {
                 None
             } else {
                 // Validate regex
-                regex::Regex::new(s)
-                    .map_err(|e| anyhow::anyhow!("Invalid filter regex: {}", e))?;
+                regex::Regex::new(s).map_err(|e| anyhow::anyhow!("Invalid filter regex: {}", e))?;
                 Some(s.to_string())
             }
         };
@@ -357,15 +365,15 @@ const SETTINGS_FIELD_NAMES: &[&str] = &[
     "System Proxy", // 20
     "TUN Mode",     // 21
     // Logging
-    "App Log",              // 22
-    "App Log Max Lines",    // 23
-    "Xray Log Panel",       // 24
-    "Xray Log Max Lines",   // 25
-    "Log Key Events",       // 26
+    "App Log",            // 22
+    "App Log Max Lines",  // 23
+    "Xray Log Panel",     // 24
+    "Xray Log Max Lines", // 25
+    "Log Key Events",     // 26
     // Ping
-    "HTTP Ping URL",     // 27
-    "Custom Ping URL",   // 28
-    "Ping Timeout (s)",  // 29
+    "HTTP Ping URL",    // 27
+    "Custom Ping URL",  // 28
+    "Ping Timeout (s)", // 29
 ];
 const SETTINGS_FIELD_COUNT: usize = 30;
 
@@ -378,36 +386,36 @@ impl SettingsForm {
     fn from_config(config: &crate::models::app_config::AppConfig) -> Self {
         let bool_str = |b: bool| if b { "true" } else { "false" }.to_string();
         let fields = [
-            config.inbound.socks_port.to_string(),           // 0
-            config.inbound.http_port.to_string(),             // 1
-            bool_str(config.inbound.allow_lan),               // 2
-            bool_str(config.inbound.sniffing),                // 3
-            config.inbound.dest_override.join(","),           // 4
-            config.core.log_level.clone(),                    // 5
-            config.core.xray_path.clone().unwrap_or_default(), // 6
-            bool_str(config.core.enable_stats_api),           // 7
-            config.core.stats_api_port.to_string(),           // 8
-            config.core.default_core.to_string(),             // 9
-            config.dns.remote_dns.clone(),                    // 10
-            config.dns.direct_dns.clone(),                    // 11
+            config.inbound.socks_port.to_string(),                // 0
+            config.inbound.http_port.to_string(),                 // 1
+            bool_str(config.inbound.allow_lan),                   // 2
+            bool_str(config.inbound.sniffing),                    // 3
+            config.inbound.dest_override.join(","),               // 4
+            config.core.log_level.clone(),                        // 5
+            config.core.xray_path.clone().unwrap_or_default(),    // 6
+            bool_str(config.core.enable_stats_api),               // 7
+            config.core.stats_api_port.to_string(),               // 8
+            config.core.default_core.to_string(),                 // 9
+            config.dns.remote_dns.clone(),                        // 10
+            config.dns.direct_dns.clone(),                        // 11
             config.dns.bootstrap_dns.clone().unwrap_or_default(), // 12
-            bool_str(config.dns.fake_ip),                     // 13
-            config.dns.query_strategy.clone(),                // 14
-            config.routing.domain_strategy.clone(),           // 15
-            bool_str(config.fragment.enabled),                // 16
-            config.fragment.packets.clone(),                  // 17
-            config.fragment.length.clone(),                   // 18
-            config.fragment.interval.clone(),                 // 19
-            bool_str(config.general.system_proxy_enabled),    // 20
-            bool_str(config.general.tun_mode),                // 21
-            bool_str(config.logging.app_log_enabled),         // 22
-            config.logging.app_log_max_lines.to_string(),     // 23
-            bool_str(config.logging.network_log_enabled),     // 24
-            config.logging.network_log_max_lines.to_string(), // 25
-            bool_str(config.logging.app_log_key_events),      // 26
-            config.ping.http_ping_url.clone(),                // 27
-            config.ping.http_ping_custom_url.clone(),         // 28
-            config.ping.http_ping_timeout_secs.to_string(),   // 29
+            bool_str(config.dns.fake_ip),                         // 13
+            config.dns.query_strategy.clone(),                    // 14
+            config.routing.domain_strategy.clone(),               // 15
+            bool_str(config.fragment.enabled),                    // 16
+            config.fragment.packets.clone(),                      // 17
+            config.fragment.length.clone(),                       // 18
+            config.fragment.interval.clone(),                     // 19
+            bool_str(config.general.system_proxy_enabled),        // 20
+            bool_str(config.general.tun_mode),                    // 21
+            bool_str(config.logging.app_log_enabled),             // 22
+            config.logging.app_log_max_lines.to_string(),         // 23
+            bool_str(config.logging.network_log_enabled),         // 24
+            config.logging.network_log_max_lines.to_string(),     // 25
+            bool_str(config.logging.app_log_key_events),          // 26
+            config.ping.http_ping_url.clone(),                    // 27
+            config.ping.http_ping_custom_url.clone(),             // 28
+            config.ping.http_ping_timeout_secs.to_string(),       // 29
         ];
         Self {
             fields,
@@ -445,7 +453,15 @@ impl SettingsForm {
                 self.cycle_options(&opts, forward);
             }
             27 => {
-                let opts = ["google", "cloudflare", "apple", "gstatic", "ubuntu", "microsoft", "custom"];
+                let opts = [
+                    "google",
+                    "cloudflare",
+                    "apple",
+                    "gstatic",
+                    "ubuntu",
+                    "microsoft",
+                    "custom",
+                ];
                 self.cycle_options(&opts, forward);
             }
             _ => {}
@@ -689,10 +705,10 @@ struct App {
     display_indices: Vec<usize>,
     sort_mode: SortMode,
     // Ruleset selector state
-    ruleset_list: Vec<(String, String)>,  // (id, remarks)
+    ruleset_list: Vec<(String, String)>, // (id, remarks)
     ruleset_selected: usize,
     // Ruleset cache for status bar (avoid disk I/O every frame)
-    ruleset_cache: HashMap<String, String>,  // id -> remarks
+    ruleset_cache: HashMap<String, String>, // id -> remarks
     // Network log (access.log)
     access_log_lines: Vec<String>,
     access_log_scroll: u16,
@@ -1069,7 +1085,12 @@ impl App {
                 if self.app_log_enabled {
                     crate::services::app_logger::info(
                         "connect",
-                        &format!("Connected to '{}' via {} (PID {})", profile.label(), ct, pid),
+                        &format!(
+                            "Connected to '{}' via {} (PID {})",
+                            profile.label(),
+                            ct,
+                            pid
+                        ),
                     );
                 }
                 self.set_info(&format!(
@@ -1261,7 +1282,11 @@ impl App {
                     if self.app_log_enabled {
                         crate::services::app_logger::info(
                             "routing_mode_change",
-                            &format!("Routing mode → {} (reconnecting '{}')", mode, server.label()),
+                            &format!(
+                                "Routing mode → {} (reconnecting '{}')",
+                                mode,
+                                server.label()
+                            ),
                         );
                     }
                     let profile = server.clone();
@@ -1514,15 +1539,23 @@ impl App {
 
                 if self.app_log_enabled {
                     if is_edit {
-                        let old = form.editing_id.as_ref()
+                        let old = form
+                            .editing_id
+                            .as_ref()
                             .and_then(|id| self.servers.iter().find(|s| &s.id == id));
                         if let Some(old) = old {
                             let mut changes = Vec::new();
                             if old.remarks != profile.remarks {
-                                changes.push(format!("remarks: '{}' → '{}'", old.remarks, profile.remarks));
+                                changes.push(format!(
+                                    "remarks: '{}' → '{}'",
+                                    old.remarks, profile.remarks
+                                ));
                             }
                             if old.address != profile.address {
-                                changes.push(format!("address: {} → {}", old.address, profile.address));
+                                changes.push(format!(
+                                    "address: {} → {}",
+                                    old.address, profile.address
+                                ));
                             }
                             if old.port != profile.port {
                                 changes.push(format!("port: {} → {}", old.port, profile.port));
@@ -1531,10 +1564,16 @@ impl App {
                                 changes.push("password: changed".to_string());
                             }
                             if old.network != profile.network {
-                                changes.push(format!("network: {} → {}", old.network, profile.network));
+                                changes.push(format!(
+                                    "network: {} → {}",
+                                    old.network, profile.network
+                                ));
                             }
                             if old.stream_security != profile.stream_security {
-                                changes.push(format!("tls: {} → {}", old.stream_security, profile.stream_security));
+                                changes.push(format!(
+                                    "tls: {} → {}",
+                                    old.stream_security, profile.stream_security
+                                ));
                             }
                             if old.sni != profile.sni {
                                 changes.push(format!("sni: {:?} → {:?}", old.sni, profile.sni));
@@ -1549,7 +1588,10 @@ impl App {
                     } else {
                         crate::services::app_logger::info(
                             "server_added",
-                            &format!("Added server '{}' ({}:{})", label, profile.address, profile.port),
+                            &format!(
+                                "Added server '{}' ({}:{})",
+                                label, profile.address, profile.port
+                            ),
                         );
                     }
                 }
@@ -1665,7 +1707,8 @@ impl App {
         match form.to_config() {
             Ok(config) => match storage::save_config(&config) {
                 Ok(()) => {
-                    let app_log_toggled = old_config.logging.app_log_enabled != config.logging.app_log_enabled;
+                    let app_log_toggled =
+                        old_config.logging.app_log_enabled != config.logging.app_log_enabled;
                     if app_log_toggled {
                         let _ = std::fs::File::create(crate::utils::paths::app_log_file());
                         self.app_log_lines.clear();
@@ -1768,7 +1811,8 @@ impl App {
                             .collect();
                         self.app_log_lines = lines;
                         if self.app_log_auto_scroll && !self.app_log_lines.is_empty() {
-                            self.app_log_scroll = (self.app_log_lines.len() as u16).saturating_sub(1);
+                            self.app_log_scroll =
+                                (self.app_log_lines.len() as u16).saturating_sub(1);
                         }
                     }
                 }
@@ -1989,7 +2033,13 @@ impl App {
     }
 
     fn check_for_update(&mut self) {
-        if self.update_checking || self.update_installing || self.geo_checking || self.geo_installing || self.singbox_checking || self.singbox_installing {
+        if self.update_checking
+            || self.update_installing
+            || self.geo_checking
+            || self.geo_installing
+            || self.singbox_checking
+            || self.singbox_installing
+        {
             return;
         }
         self.update_checking = true;
@@ -2020,7 +2070,9 @@ impl App {
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let result = rt.block_on(core_updater::fetch_latest_geo_version());
-            let _ = tx3.send(UpdateMsg::GeoLatestVersion(result.map_err(|e| e.to_string())));
+            let _ = tx3.send(UpdateMsg::GeoLatestVersion(
+                result.map_err(|e| e.to_string()),
+            ));
         });
 
         // Check installed sing-box version
@@ -2034,7 +2086,9 @@ impl App {
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
             let result = rt.block_on(crate::services::singbox_updater::fetch_latest_version());
-            let _ = tx.send(UpdateMsg::SingboxLatestVersion(result.map_err(|e| e.to_string())));
+            let _ = tx.send(UpdateMsg::SingboxLatestVersion(
+                result.map_err(|e| e.to_string()),
+            ));
         });
     }
 
@@ -2061,7 +2115,11 @@ impl App {
     }
 
     fn install_geo(&mut self) {
-        if self.update_installing || self.geo_installing || self.update_checking || self.geo_checking {
+        if self.update_installing
+            || self.geo_installing
+            || self.update_checking
+            || self.geo_checking
+        {
             return;
         }
         self.geo_installing = true;
@@ -2076,12 +2134,18 @@ impl App {
             let result = rt.block_on(core_updater::update_geo_files(move |msg| {
                 let _ = tx_progress.send(UpdateMsg::Progress(msg));
             }));
-            let _ = tx.send(UpdateMsg::GeoInstallComplete(result.map_err(|e| e.to_string())));
+            let _ = tx.send(UpdateMsg::GeoInstallComplete(
+                result.map_err(|e| e.to_string()),
+            ));
         });
     }
 
     fn install_singbox(&mut self) {
-        if self.singbox_installing || self.singbox_checking || self.update_installing || self.geo_installing {
+        if self.singbox_installing
+            || self.singbox_checking
+            || self.update_installing
+            || self.geo_installing
+        {
             return;
         }
         self.singbox_installing = true;
@@ -2093,9 +2157,12 @@ impl App {
         std::thread::spawn(move || {
             let tx_progress = tx.clone();
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let result = rt.block_on(crate::services::singbox_updater::install(None, move |msg| {
-                let _ = tx_progress.send(UpdateMsg::Progress(msg));
-            }));
+            let result = rt.block_on(crate::services::singbox_updater::install(
+                None,
+                move |msg| {
+                    let _ = tx_progress.send(UpdateMsg::Progress(msg));
+                },
+            ));
             let _ = tx.send(UpdateMsg::SingboxInstallComplete(
                 result.map_err(|e| e.to_string()),
             ));
@@ -2197,7 +2264,8 @@ impl App {
                     self.download_status = None;
                     match result {
                         Ok(tag) => {
-                            self.singbox_installed_version = crate::services::singbox_updater::get_installed_version();
+                            self.singbox_installed_version =
+                                crate::services::singbox_updater::get_installed_version();
                             self.singbox_latest_version = Some(tag);
                             self.set_info_transient(
                                 "sing-box installed successfully",
@@ -2205,8 +2273,10 @@ impl App {
                             );
                         }
                         Err(e) => {
-                            self.status_message =
-                                Some(StatusMessage::Error(format!("sing-box install failed: {}", e)));
+                            self.status_message = Some(StatusMessage::Error(format!(
+                                "sing-box install failed: {}",
+                                e
+                            )));
                         }
                     }
                 }
@@ -2214,7 +2284,11 @@ impl App {
         }
 
         // Keep receiver alive as long as any operation is in progress
-        if self.update_checking || self.geo_checking || self.update_installing || self.geo_installing {
+        if self.update_checking
+            || self.geo_checking
+            || self.update_installing
+            || self.geo_installing
+        {
             self.update_rx = Some(rx);
         }
     }
@@ -2231,7 +2305,11 @@ impl App {
         } else {
             None
         };
-        let label = if proxy_port.is_some() { "proxy" } else { "direct" };
+        let label = if proxy_port.is_some() {
+            "proxy"
+        } else {
+            "direct"
+        };
         self.set_info(&format!("Checking IP via {}...", label));
         let (tx, rx) = mpsc::channel();
         self.ip_rx = Some(rx);
@@ -2249,7 +2327,10 @@ impl App {
         };
         match rx.try_recv() {
             Ok(Ok(display)) => {
-                self.set_info_transient(&format!("IP: {}", display), std::time::Duration::from_secs(8));
+                self.set_info_transient(
+                    &format!("IP: {}", display),
+                    std::time::Duration::from_secs(8),
+                );
             }
             Ok(Err(e)) => {
                 self.set_error(&format!("IP check failed: {}", e));
@@ -2281,7 +2362,9 @@ impl App {
         self.http_ping_rx = Some(rx);
         std::thread::spawn(move || {
             let rt = tokio::runtime::Runtime::new().unwrap();
-            let result = rt.block_on(crate::services::speed_test::http_ping(socks_port, &url, timeout));
+            let result = rt.block_on(crate::services::speed_test::http_ping(
+                socks_port, &url, timeout,
+            ));
             let _ = tx.send(result.map_err(|e| e.to_string()));
         });
     }
@@ -2329,10 +2412,7 @@ impl App {
     fn cache_rulesets(&mut self) {
         match storage::load_routing_rulesets() {
             Ok(rulesets) => {
-                self.ruleset_cache = rulesets
-                    .into_iter()
-                    .map(|r| (r.id, r.remarks))
-                    .collect();
+                self.ruleset_cache = rulesets.into_iter().map(|r| (r.id, r.remarks)).collect();
             }
             Err(_) => {
                 // Cache remains as-is on error; status bar uses empty string fallback
@@ -2348,10 +2428,7 @@ impl App {
                     self.set_error("No rulesets available");
                     return;
                 }
-                self.ruleset_list = rulesets
-                    .into_iter()
-                    .map(|r| (r.id, r.remarks))
-                    .collect();
+                self.ruleset_list = rulesets.into_iter().map(|r| (r.id, r.remarks)).collect();
                 self.ruleset_selected = 0;
                 self.mode = Mode::RulesetSelector;
             }
@@ -2689,7 +2766,10 @@ impl App {
         self.last_liveness_check = std::time::Instant::now();
 
         if manager::get_running_core().is_none() {
-            let core_label = self.connected_core_type.map(|c| c.to_string()).unwrap_or_else(|| "core".to_string());
+            let core_label = self
+                .connected_core_type
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "core".to_string());
             self.connected_server_id = None;
             self.connected_pid = None;
             self.connected_core_type = None;
@@ -2900,7 +2980,11 @@ fn format_key(key: KeyCode, modifiers: KeyModifiers) -> String {
 
     let key_str = match key {
         KeyCode::Char(c) => {
-            if c == ' ' { "Space".to_string() } else { c.to_string() }
+            if c == ' ' {
+                "Space".to_string()
+            } else {
+                c.to_string()
+            }
         }
         KeyCode::Enter => "Enter".to_string(),
         KeyCode::Esc => "Esc".to_string(),
@@ -2921,8 +3005,12 @@ fn format_key(key: KeyCode, modifiers: KeyModifiers) -> String {
     };
 
     let mut parts = Vec::new();
-    if ctrl { parts.push("Ctrl".to_string()); }
-    if alt  { parts.push("Alt".to_string()); }
+    if ctrl {
+        parts.push("Ctrl".to_string());
+    }
+    if alt {
+        parts.push("Alt".to_string());
+    }
     if shift && !matches!(key, KeyCode::BackTab | KeyCode::Char(_)) {
         parts.push("Shift".to_string());
     }
@@ -2996,7 +3084,10 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 if app.app_log_enabled {
                     crate::services::app_logger::info(
                         "latency_test_all",
-                        &format!("Latency test all started ({} servers)", app.display_indices.len()),
+                        &format!(
+                            "Latency test all started ({} servers)",
+                            app.display_indices.len()
+                        ),
                     );
                 }
                 app.test_all_latency();
@@ -3190,7 +3281,11 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
                 if app.app_log_enabled {
                     crate::services::app_logger::info(
                         "xray_log_toggle",
-                        if app.network_log_visible { "Xray log panel shown" } else { "Xray log panel hidden" },
+                        if app.network_log_visible {
+                            "Xray log panel shown"
+                        } else {
+                            "Xray log panel hidden"
+                        },
                     );
                 }
             }
@@ -3204,7 +3299,17 @@ fn handle_normal_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
 }
 
 fn handle_server_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
-    let field = app.server_form.as_ref().map(|f| format!("field={} ({})", f.active_field, SERVER_FIELD_NAMES.get(f.active_field).unwrap_or(&"?"))).unwrap_or_default();
+    let field = app
+        .server_form
+        .as_ref()
+        .map(|f| {
+            format!(
+                "field={} ({})",
+                f.active_field,
+                SERVER_FIELD_NAMES.get(f.active_field).unwrap_or(&"?")
+            )
+        })
+        .unwrap_or_default();
     log_key(app, key, modifiers, "ServerForm", &field);
 
     // Ctrl+S or Ctrl+Enter = save from any position
@@ -3269,7 +3374,17 @@ fn handle_server_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers
 }
 
 fn handle_sub_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
-    let field = app.sub_form.as_ref().map(|f| format!("field={} ({})", f.active_field, SUB_FIELD_NAMES.get(f.active_field).unwrap_or(&"?"))).unwrap_or_default();
+    let field = app
+        .sub_form
+        .as_ref()
+        .map(|f| {
+            format!(
+                "field={} ({})",
+                f.active_field,
+                SUB_FIELD_NAMES.get(f.active_field).unwrap_or(&"?")
+            )
+        })
+        .unwrap_or_default();
     log_key(app, key, modifiers, "SubForm", &field);
 
     // Ctrl+S or Ctrl+Enter = save from any position
@@ -3315,7 +3430,17 @@ fn handle_sub_form_input(app: &mut App, key: KeyCode, modifiers: KeyModifiers) {
 }
 
 fn handle_settings_input(app: &mut App, key: KeyCode) {
-    let field = app.settings_form.as_ref().map(|f| format!("field={} ({})", f.active_field, SETTINGS_FIELD_NAMES.get(f.active_field).unwrap_or(&"?"))).unwrap_or_default();
+    let field = app
+        .settings_form
+        .as_ref()
+        .map(|f| {
+            format!(
+                "field={} ({})",
+                f.active_field,
+                SETTINGS_FIELD_NAMES.get(f.active_field).unwrap_or(&"?")
+            )
+        })
+        .unwrap_or_default();
     log_key(app, key, KeyModifiers::NONE, "Settings", &field);
 
     let form = match app.settings_form.as_mut() {
@@ -3551,7 +3676,9 @@ fn ui(f: &mut Frame, app: &mut App) {
         Mode::Settings => " Esc:cancel  F2:save  j/k/↑/↓:move  ←/→:cycle  r:reset defaults",
         Mode::Search => " Esc:clear  Enter:keep filter  ↑↓:navigate  Type to search...",
         Mode::RulesetSelector => " j/k/↑/↓:navigate  Enter:select  Esc:cancel",
-        Mode::Normal => " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh  l:xray-log",
+        Mode::Normal => {
+            " q:quit  Tab:switch  j/k:move  a:add  e:edit  x:del  r:refresh  l:xray-log"
+        }
     };
     let help_bar = Paragraph::new(help)
         .style(Style::default().fg(Color::DarkGray))
@@ -3859,11 +3986,20 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 
         let text = format!(
             " Connected: {} | PID: {} | SOCKS:{} | HTTP:{}{}{}{}",
-            server_name, pid, config.inbound.socks_port, config.inbound.http_port, tun_indicator, routing_indicator, ruleset_indicator
+            server_name,
+            pid,
+            config.inbound.socks_port,
+            config.inbound.http_port,
+            tun_indicator,
+            routing_indicator,
+            ruleset_indicator
         );
         (text, Style::default().fg(Color::Green))
     } else {
-        let text = format!(" Disconnected{}{}{}", tun_indicator, routing_indicator, ruleset_indicator);
+        let text = format!(
+            " Disconnected{}{}{}",
+            tun_indicator, routing_indicator, ruleset_indicator
+        );
         (text, Style::default().fg(Color::Red))
     };
 
@@ -3983,7 +4119,11 @@ fn render_servers(f: &mut Frame, app: &mut App, area: Rect) {
             let core_label = match s.core_override {
                 None => String::new(),
                 Some(ct) => {
-                    let raw_indicator = if s.raw_config(ct).is_some() { "/raw" } else { "" };
+                    let raw_indicator = if s.raw_config(ct).is_some() {
+                        "/raw"
+                    } else {
+                        ""
+                    };
                     format!("[{}{}]", ct.label(), raw_indicator)
                 }
             };
@@ -4494,9 +4634,10 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default().fg(Color::White).bold()
     };
-    lines.push(Line::from(vec![
-        Span::styled(format!("  {} Xray Core", xray_marker), xray_style),
-    ]));
+    lines.push(Line::from(vec![Span::styled(
+        format!("  {} Xray Core", xray_marker),
+        xray_style,
+    )]));
     lines.push(Line::from(vec![
         Span::raw("      "),
         Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
@@ -4533,13 +4674,13 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("      "),
         Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
         if app.update_installing {
-            let label = app
-                .download_status
-                .as_deref()
-                .unwrap_or("Installing...");
+            let label = app.download_status.as_deref().unwrap_or("Installing...");
             Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
         } else if app.installed_version.is_none() {
-            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+            Span::styled(
+                "Not installed — press i to install",
+                Style::default().fg(Color::Red),
+            )
         } else if let (Some(installed), Some(latest)) =
             (&app.installed_version, &app.latest_version)
         {
@@ -4568,12 +4709,10 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default().fg(Color::White).bold()
     };
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("  {} Geo Files  (geoip.dat + geosite.dat)", geo_marker),
-            geo_style,
-        ),
-    ]));
+    lines.push(Line::from(vec![Span::styled(
+        format!("  {} Geo Files  (geoip.dat + geosite.dat)", geo_marker),
+        geo_style,
+    )]));
     lines.push(Line::from(vec![
         Span::raw("      "),
         Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
@@ -4610,15 +4749,18 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("      "),
         Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
         if app.geo_installing {
-            let label = app
-                .download_status
-                .as_deref()
-                .unwrap_or("Downloading...");
+            let label = app.download_status.as_deref().unwrap_or("Downloading...");
             Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
         } else if !app.geo_installed {
-            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+            Span::styled(
+                "Not installed — press i to install",
+                Style::default().fg(Color::Red),
+            )
         } else {
-            Span::styled("Installed — press i to update", Style::default().fg(Color::Green))
+            Span::styled(
+                "Installed — press i to update",
+                Style::default().fg(Color::Green),
+            )
         },
     ]));
 
@@ -4632,9 +4774,10 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default().fg(Color::White).bold()
     };
-    lines.push(Line::from(vec![
-        Span::styled(format!("  {} sing-box", singbox_marker), singbox_style),
-    ]));
+    lines.push(Line::from(vec![Span::styled(
+        format!("  {} sing-box", singbox_marker),
+        singbox_style,
+    )]));
     lines.push(Line::from(vec![
         Span::raw("      "),
         Span::styled("Installed:  ", Style::default().fg(Color::DarkGray)),
@@ -4670,13 +4813,13 @@ fn render_update(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("      "),
         Span::styled("Status:     ", Style::default().fg(Color::DarkGray)),
         if app.singbox_installing {
-            let label = app
-                .download_status
-                .as_deref()
-                .unwrap_or("Installing...");
+            let label = app.download_status.as_deref().unwrap_or("Installing...");
             Span::styled(label.to_string(), Style::default().fg(Color::Yellow))
         } else if app.singbox_installed_version.is_none() {
-            Span::styled("Not installed — press i to install", Style::default().fg(Color::Red))
+            Span::styled(
+                "Not installed — press i to install",
+                Style::default().fg(Color::Red),
+            )
         } else if let (Some(installed), Some(latest)) =
             (&app.singbox_installed_version, &app.singbox_latest_version)
         {
@@ -4733,7 +4876,9 @@ fn render_network_log(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let scroll_offset = if app.access_log_auto_scroll {
-        lines.len().saturating_sub(area.height.saturating_sub(2) as usize) as u16
+        lines
+            .len()
+            .saturating_sub(area.height.saturating_sub(2) as usize) as u16
     } else {
         app.access_log_scroll
     };
@@ -4777,14 +4922,8 @@ fn render_app_log(f: &mut Frame, app: &App, area: Rect) {
                     };
 
                     Line::from(vec![
-                        Span::styled(
-                            format!("{:>4} ", idx),
-                            Style::default().fg(Color::DarkGray),
-                        ),
-                        Span::styled(
-                            format!("[{}] ", time),
-                            Style::default().fg(Color::DarkGray),
-                        ),
+                        Span::styled(format!("{:>4} ", idx), Style::default().fg(Color::DarkGray)),
+                        Span::styled(format!("[{}] ", time), Style::default().fg(Color::DarkGray)),
                         Span::styled(format!("[{}] ", event), level_style),
                         Span::raw(msg.to_string()),
                     ])
@@ -4796,7 +4935,9 @@ fn render_app_log(f: &mut Frame, app: &App, area: Rect) {
     };
 
     let scroll_offset = if app.app_log_auto_scroll {
-        lines.len().saturating_sub(area.height.saturating_sub(2) as usize) as u16
+        lines
+            .len()
+            .saturating_sub(area.height.saturating_sub(2) as usize) as u16
     } else {
         app.app_log_scroll
     };
@@ -4824,24 +4965,68 @@ fn settings_diff(
     check!("Allow LAN", old.inbound.allow_lan, new.inbound.allow_lan);
     check!("Sniffing", old.inbound.sniffing, new.inbound.sniffing);
     check!("Log level", old.core.log_level, new.core.log_level);
-    check!("Stats API", old.core.enable_stats_api, new.core.enable_stats_api);
-    check!("Stats port", old.core.stats_api_port, new.core.stats_api_port);
+    check!(
+        "Stats API",
+        old.core.enable_stats_api,
+        new.core.enable_stats_api
+    );
+    check!(
+        "Stats port",
+        old.core.stats_api_port,
+        new.core.stats_api_port
+    );
     check!("Default core", old.core.default_core, new.core.default_core);
     check!("Remote DNS", old.dns.remote_dns, new.dns.remote_dns);
     check!("Direct DNS", old.dns.direct_dns, new.dns.direct_dns);
     check!("FakeIP", old.dns.fake_ip, new.dns.fake_ip);
-    check!("Query strategy", old.dns.query_strategy, new.dns.query_strategy);
-    check!("Domain strategy", old.routing.domain_strategy, new.routing.domain_strategy);
+    check!(
+        "Query strategy",
+        old.dns.query_strategy,
+        new.dns.query_strategy
+    );
+    check!(
+        "Domain strategy",
+        old.routing.domain_strategy,
+        new.routing.domain_strategy
+    );
     check!("Fragment", old.fragment.enabled, new.fragment.enabled);
-    check!("System proxy", old.general.system_proxy_enabled, new.general.system_proxy_enabled);
+    check!(
+        "System proxy",
+        old.general.system_proxy_enabled,
+        new.general.system_proxy_enabled
+    );
     check!("TUN mode", old.general.tun_mode, new.general.tun_mode);
-    check!("App log", old.logging.app_log_enabled, new.logging.app_log_enabled);
-    check!("App log max lines", old.logging.app_log_max_lines, new.logging.app_log_max_lines);
-    check!("Network log", old.logging.network_log_enabled, new.logging.network_log_enabled);
-    check!("Net log max lines", old.logging.network_log_max_lines, new.logging.network_log_max_lines);
-    check!("Log key events", old.logging.app_log_key_events, new.logging.app_log_key_events);
+    check!(
+        "App log",
+        old.logging.app_log_enabled,
+        new.logging.app_log_enabled
+    );
+    check!(
+        "App log max lines",
+        old.logging.app_log_max_lines,
+        new.logging.app_log_max_lines
+    );
+    check!(
+        "Network log",
+        old.logging.network_log_enabled,
+        new.logging.network_log_enabled
+    );
+    check!(
+        "Net log max lines",
+        old.logging.network_log_max_lines,
+        new.logging.network_log_max_lines
+    );
+    check!(
+        "Log key events",
+        old.logging.app_log_key_events,
+        new.logging.app_log_key_events
+    );
     check!("Ping URL", old.ping.http_ping_url, new.ping.http_ping_url);
-    check!("Ping timeout", old.ping.http_ping_timeout_secs, new.ping.http_ping_timeout_secs);
+    check!(
+        "Ping timeout",
+        old.ping.http_ping_timeout_secs,
+        new.ping.http_ping_timeout_secs
+    );
     changes
 }
 

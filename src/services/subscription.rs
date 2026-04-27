@@ -10,11 +10,8 @@ pub async fn fetch_subscription(
     sub: &SubItem,
     proxy_port: Option<u16>,
 ) -> Result<Vec<ProfileItem>> {
-    let mut builder = reqwest::Client::builder().user_agent(
-        sub.user_agent
-            .as_deref()
-            .unwrap_or("v2rayr-cli/0.1.0"),
-    );
+    let mut builder = reqwest::Client::builder()
+        .user_agent(sub.user_agent.as_deref().unwrap_or("v2rayr-cli/0.1.0"));
 
     if let Some(port) = proxy_port {
         let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", port))
@@ -43,8 +40,7 @@ pub fn parse_subscription_content(
     filter: Option<&str>,
 ) -> Result<Vec<ProfileItem>> {
     // Try base64 decode first
-    let text = base64_util::decode_flexible(content.trim())
-        .unwrap_or_else(|| content.to_string());
+    let text = base64_util::decode_flexible(content.trim()).unwrap_or_else(|| content.to_string());
 
     let filter_regex = filter
         .map(|f| regex::Regex::new(f))
@@ -78,10 +74,7 @@ pub fn parse_subscription_content(
 
 /// Update subscription: fetch, parse, and upsert servers.
 /// If `proxy_port` is Some, route through local SOCKS5 proxy.
-pub async fn update_subscription(
-    sub: &mut SubItem,
-    proxy_port: Option<u16>,
-) -> Result<usize> {
+pub async fn update_subscription(sub: &mut SubItem, proxy_port: Option<u16>) -> Result<usize> {
     let new_profiles = fetch_subscription(sub, proxy_port).await?;
     let count = new_profiles.len();
 

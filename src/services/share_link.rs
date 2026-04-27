@@ -48,10 +48,10 @@ pub fn parse_multiple(text: &str) -> Vec<Result<ProfileItem>> {
 
 fn parse_vmess(uri: &str) -> Result<ProfileItem> {
     let encoded = uri.strip_prefix("vmess://").context("Invalid vmess URI")?;
-    let json_str = base64_util::decode_flexible(encoded)
-        .context("Failed to decode vmess base64")?;
-    let v: serde_json::Value = serde_json::from_str(&json_str)
-        .context("Failed to parse vmess JSON")?;
+    let json_str =
+        base64_util::decode_flexible(encoded).context("Failed to decode vmess base64")?;
+    let v: serde_json::Value =
+        serde_json::from_str(&json_str).context("Failed to parse vmess JSON")?;
 
     let address = v["add"].as_str().unwrap_or_default().to_string();
     let port: u16 = match &v["port"] {
@@ -146,8 +146,8 @@ fn parse_shadowsocks(uri: &str) -> Result<ProfileItem> {
     // or legacy: base64(method:password@address:port)
     if let Some((encoded, host_port)) = main.split_once('@') {
         // SIP002 format
-        let decoded = base64_util::decode_flexible(encoded)
-            .context("Failed to decode ss base64")?;
+        let decoded =
+            base64_util::decode_flexible(encoded).context("Failed to decode ss base64")?;
         let (method, password) = decoded
             .split_once(':')
             .context("Invalid ss userinfo format")?;
@@ -160,14 +160,11 @@ fn parse_shadowsocks(uri: &str) -> Result<ProfileItem> {
         Ok(profile)
     } else {
         // Legacy format: base64(method:password@address:port)
-        let decoded = base64_util::decode_flexible(main)
-            .context("Failed to decode ss base64")?;
+        let decoded = base64_util::decode_flexible(main).context("Failed to decode ss base64")?;
         let (userinfo, host_port) = decoded
             .rsplit_once('@')
             .context("Invalid legacy ss format")?;
-        let (method, password) = userinfo
-            .split_once(':')
-            .context("Invalid ss userinfo")?;
+        let (method, password) = userinfo.split_once(':').context("Invalid ss userinfo")?;
         let (address, port) = parse_host_port(host_port)?;
 
         let mut profile = ProfileItem::new(ConfigType::Shadowsocks, address, port);
@@ -192,7 +189,9 @@ fn to_ss_link(profile: &ProfileItem) -> Result<String> {
 // --- Trojan ---
 
 fn parse_trojan(uri: &str) -> Result<ProfileItem> {
-    let without_scheme = uri.strip_prefix("trojan://").context("Invalid trojan URI")?;
+    let without_scheme = uri
+        .strip_prefix("trojan://")
+        .context("Invalid trojan URI")?;
     let (main, remarks) = split_fragment(without_scheme);
 
     let (password, rest) = main.split_once('@').context("Missing @ in trojan URI")?;
@@ -229,7 +228,8 @@ fn parse_hysteria2(uri: &str) -> Result<ProfileItem> {
     let without_scheme = if let Some(s) = uri.strip_prefix("hysteria2://") {
         s
     } else {
-        uri.strip_prefix("hy2://").context("Invalid hysteria2 URI")?
+        uri.strip_prefix("hy2://")
+            .context("Invalid hysteria2 URI")?
     };
 
     let (main, remarks) = split_fragment(without_scheme);
@@ -414,7 +414,9 @@ fn split_query(s: &str) -> (&str, String) {
 fn parse_host_port(s: &str) -> Result<(String, u16)> {
     // Handle [ipv6]:port
     if let Some(rest) = s.strip_prefix('[') {
-        let (ipv6, port_str) = rest.split_once("]:").context("Invalid IPv6 address format")?;
+        let (ipv6, port_str) = rest
+            .split_once("]:")
+            .context("Invalid IPv6 address format")?;
         let port: u16 = port_str.parse().context("Invalid port number")?;
         return Ok((ipv6.to_string(), port));
     }
@@ -505,9 +507,7 @@ fn build_query_params(profile: &ProfileItem) -> String {
 }
 
 fn non_empty_str(v: &serde_json::Value) -> Option<String> {
-    v.as_str()
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+    v.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string())
 }
 
 fn url_decode(s: &str) -> String {
@@ -826,7 +826,8 @@ mod tests {
 
     #[test]
     fn test_roundtrip_tuic() {
-        let link = "tuic://uuid@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr#TestTUIC";
+        let link =
+            "tuic://uuid@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr#TestTUIC";
         let profile = parse(link).unwrap();
         let exported = to_link(&profile).unwrap();
         let re_parsed = parse(&exported).unwrap();
@@ -837,13 +838,17 @@ mod tests {
 
     #[test]
     fn test_parse_multiple_with_hy2() {
-        let text = "vless://uuid@a.com:443?type=tcp&security=none#A\nhy2://pass@b.com:443?sni=b.com#B\n";
+        let text =
+            "vless://uuid@a.com:443?type=tcp&security=none#A\nhy2://pass@b.com:443?sni=b.com#B\n";
         let results = parse_multiple(text);
         assert_eq!(results.len(), 2);
         assert!(results[0].is_ok());
         assert!(results[1].is_ok());
         assert_eq!(results[0].as_ref().unwrap().config_type, ConfigType::VLESS);
-        assert_eq!(results[1].as_ref().unwrap().config_type, ConfigType::Hysteria2);
+        assert_eq!(
+            results[1].as_ref().unwrap().config_type,
+            ConfigType::Hysteria2
+        );
     }
 
     // --- VLESS flow ---
@@ -889,7 +894,8 @@ mod tests {
 
     #[test]
     fn test_parse_splithttp_alias() {
-        let link = "vless://uuid@example.com:443?type=splithttp&security=tls&sni=example.com#Splithttp";
+        let link =
+            "vless://uuid@example.com:443?type=splithttp&security=tls&sni=example.com#Splithttp";
         let profile = parse(link).unwrap();
         assert_eq!(profile.network, Network::Xhttp);
     }

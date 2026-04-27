@@ -41,10 +41,7 @@ pub fn tcp_ping_avg(address: &str, port: u16, count: u32, timeout_ms: u64) -> Op
 
 /// Download speed test through a SOCKS5 proxy.
 /// Returns speed in MB/s.
-pub async fn download_speed_test(
-    socks_port: u16,
-    test_url: Option<&str>,
-) -> Result<f64> {
+pub async fn download_speed_test(socks_port: u16, test_url: Option<&str>) -> Result<f64> {
     let url = test_url.unwrap_or(DEFAULT_TEST_URL);
     let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", socks_port))?;
 

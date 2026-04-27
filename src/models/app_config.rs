@@ -175,7 +175,10 @@ impl std::str::FromStr for RoutingMode {
             "rule" => Ok(RoutingMode::Rule),
             "global" => Ok(RoutingMode::Global),
             "direct" => Ok(RoutingMode::Direct),
-            _ => Err(anyhow::anyhow!("Invalid routing mode: {}. Valid: rule, global, direct", s)),
+            _ => Err(anyhow::anyhow!(
+                "Invalid routing mode: {}. Valid: rule, global, direct",
+                s
+            )),
         }
     }
 }
@@ -295,14 +298,14 @@ impl PingConfig {
     /// Returns the actual URL to use for HTTP ping.
     pub fn effective_url(&self) -> &str {
         match self.http_ping_url.as_str() {
-            "google"     => "https://www.google.com/generate_204",
+            "google" => "https://www.google.com/generate_204",
             "cloudflare" => "https://cp.cloudflare.com/generate_204",
-            "apple"      => "https://captive.apple.com/hotspot-detect.html",
-            "gstatic"    => "https://connectivitycheck.gstatic.com/generate_204",
-            "ubuntu"     => "http://connectivity-check.ubuntu.com",
-            "microsoft"  => "https://www.msftconnecttest.com/connecttest.txt",
-            "custom"     => self.http_ping_custom_url.as_str(),
-            _            => "https://www.google.com/generate_204",
+            "apple" => "https://captive.apple.com/hotspot-detect.html",
+            "gstatic" => "https://connectivitycheck.gstatic.com/generate_204",
+            "ubuntu" => "http://connectivity-check.ubuntu.com",
+            "microsoft" => "https://www.msftconnecttest.com/connecttest.txt",
+            "custom" => self.http_ping_custom_url.as_str(),
+            _ => "https://www.google.com/generate_204",
         }
     }
 }

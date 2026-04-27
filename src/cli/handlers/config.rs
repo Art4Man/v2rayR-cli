@@ -15,19 +15,27 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
 
             match key.as_str() {
                 "inbound.socks_port" => {
-                    config.inbound.socks_port = value.parse().map_err(|_| anyhow::anyhow!("Invalid port"))?;
+                    config.inbound.socks_port =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid port"))?;
                 }
                 "inbound.http_port" => {
-                    config.inbound.http_port = value.parse().map_err(|_| anyhow::anyhow!("Invalid port"))?;
+                    config.inbound.http_port =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid port"))?;
                 }
                 "inbound.allow_lan" => {
-                    config.inbound.allow_lan = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.inbound.allow_lan =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "inbound.sniffing" => {
-                    config.inbound.sniffing = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.inbound.sniffing =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "inbound.dest_override" => {
-                    let items: Vec<String> = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                    let items: Vec<String> = value
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
                     let valid = ["http", "tls", "quic", "fakedns"];
                     for item in &items {
                         if !valid.contains(&item.as_str()) {
@@ -43,7 +51,8 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                     config.core.xray_path = Some(value);
                 }
                 "core.enable_stats_api" => {
-                    config.core.enable_stats_api = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.core.enable_stats_api =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "dns.remote_dns" => {
                     config.dns.remote_dns = value;
@@ -55,7 +64,8 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                     config.dns.bootstrap_dns = if value.is_empty() { None } else { Some(value) };
                 }
                 "dns.fake_ip" => {
-                    config.dns.fake_ip = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.dns.fake_ip =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "dns.query_strategy" => {
                     config.dns.query_strategy = value;
@@ -67,16 +77,21 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                     config.routing.active_ruleset = value;
                 }
                 "routing.mode" => {
-                    config.routing.routing_mode = value.parse().map_err(|e: anyhow::Error| anyhow::anyhow!("{}", e))?;
+                    config.routing.routing_mode = value
+                        .parse()
+                        .map_err(|e: anyhow::Error| anyhow::anyhow!("{}", e))?;
                 }
                 "general.tun_mode" => {
-                    config.general.tun_mode = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.general.tun_mode =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "general.system_proxy_enabled" => {
-                    config.general.system_proxy_enabled = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.general.system_proxy_enabled =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "fragment.enabled" => {
-                    config.fragment.enabled = value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
+                    config.fragment.enabled =
+                        value.parse().map_err(|_| anyhow::anyhow!("Invalid bool"))?;
                 }
                 "fragment.packets" => {
                     config.fragment.packets = value;

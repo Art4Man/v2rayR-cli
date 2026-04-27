@@ -110,7 +110,10 @@ pub fn stop_background() -> Result<()> {
     // Verify this is actually xray before killing
     if !is_xray_process(pid as u32) {
         let _ = std::fs::remove_file(&pid_path);
-        bail!("Stale PID file (process {} is not xray-core). Cleaned up.", pid);
+        bail!(
+            "Stale PID file (process {} is not xray-core). Cleaned up.",
+            pid
+        );
     }
 
     // Send SIGTERM

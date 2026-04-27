@@ -28,17 +28,29 @@ pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<XrayConfig>
                 .find(|r| r.id == config.routing.active_ruleset)
                 .cloned()
                 .unwrap_or_else(RoutingRuleset::default_bypass_cn);
-            xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
+            xray.outbounds = vec![
+                proxy_outbound,
+                build_direct_outbound(),
+                build_block_outbound(),
+            ];
             xray.routing = Some(build_routing(&active_ruleset, config));
         }
         RoutingMode::Global => {
             let global_ruleset = RoutingRuleset::default_global();
-            xray.outbounds = vec![proxy_outbound, build_direct_outbound(), build_block_outbound()];
+            xray.outbounds = vec![
+                proxy_outbound,
+                build_direct_outbound(),
+                build_block_outbound(),
+            ];
             xray.routing = Some(build_routing(&global_ruleset, config));
         }
         RoutingMode::Direct => {
             // Direct mode: direct outbound first (xray uses first outbound as default)
-            xray.outbounds = vec![build_direct_outbound(), proxy_outbound, build_block_outbound()];
+            xray.outbounds = vec![
+                build_direct_outbound(),
+                proxy_outbound,
+                build_block_outbound(),
+            ];
             let mut rules = vec![];
             if config.dns.fake_ip {
                 rules.push(RoutingRuleObject {
@@ -80,8 +92,16 @@ pub fn generate_and_write(profile: &ProfileItem, config: &AppConfig) -> Result<s
 
 fn build_log(config: &AppConfig) -> LogConfig {
     LogConfig {
-        access: Some(crate::utils::paths::access_log_file().to_string_lossy().into_owned()),
-        error: Some(crate::utils::paths::xray_log_file().to_string_lossy().into_owned()),
+        access: Some(
+            crate::utils::paths::access_log_file()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        error: Some(
+            crate::utils::paths::xray_log_file()
+                .to_string_lossy()
+                .into_owned(),
+        ),
         loglevel: config.core.log_level.clone(),
     }
 }
@@ -121,9 +141,12 @@ fn build_dns(config: &AppConfig) -> DnsObject {
 
     // FakeIP — add fakedns as first server when enabled
     if config.dns.fake_ip {
-        servers.insert(0, serde_json::json!({
-            "address": "fakedns"
-        }));
+        servers.insert(
+            0,
+            serde_json::json!({
+                "address": "fakedns"
+            }),
+        );
     }
 
     DnsObject {
@@ -222,10 +245,14 @@ fn build_proxy_outbound(profile: &ProfileItem, config: &AppConfig) -> Result<Out
         ConfigType::Socks => build_socks_outbound(profile),
         ConfigType::Http => build_http_outbound(profile),
         ConfigType::Hysteria2 => {
-            anyhow::bail!("Hysteria2 requires sing-box core. Set core override to sing-box for this server.")
+            anyhow::bail!(
+                "Hysteria2 requires sing-box core. Set core override to sing-box for this server."
+            )
         }
         ConfigType::Tuic => {
-            anyhow::bail!("TUIC requires sing-box core. Set core override to sing-box for this server.")
+            anyhow::bail!(
+                "TUIC requires sing-box core. Set core override to sing-box for this server."
+            )
         }
     };
 
@@ -404,16 +431,20 @@ fn build_stream_settings(profile: &ProfileItem, config: &AppConfig) -> StreamSet
                     .clone()
                     .unwrap_or_else(|| profile.address.clone()),
                 allow_insecure: profile.allow_insecure,
-                alpn: profile.alpn.as_ref().map(|a| {
-                    a.split(',').map(|s| s.trim().to_string()).collect()
-                }),
+                alpn: profile
+                    .alpn
+                    .as_ref()
+                    .map(|a| a.split(',').map(|s| s.trim().to_string()).collect()),
                 fingerprint: profile.fingerprint.clone(),
             });
         }
         StreamSecurity::Reality => {
             stream.reality_settings = Some(RealitySettingsObject {
                 server_name: profile.sni.clone().unwrap_or_default(),
-                fingerprint: profile.fingerprint.clone().unwrap_or_else(|| "chrome".to_string()),
+                fingerprint: profile
+                    .fingerprint
+                    .clone()
+                    .unwrap_or_else(|| "chrome".to_string()),
                 public_key: profile.public_key.clone().unwrap_or_default(),
                 short_id: profile.short_id.clone().unwrap_or_default(),
                 spider_x: profile.spider_x.clone(),
@@ -476,16 +507,19 @@ fn build_routing(ruleset: &RoutingRuleset, config: &AppConfig) -> RoutingObject 
         .collect();
 
     if config.dns.fake_ip {
-        rules.insert(0, RoutingRuleObject {
-            rule_type: "field".to_string(),
-            outbound_tag: "proxy".to_string(),
-            domain: None,
-            ip: Some(vec![FAKEIP_RANGE.to_string()]),
-            port: None,
-            protocol: None,
-            network: None,
-            inbound_tag: None,
-        });
+        rules.insert(
+            0,
+            RoutingRuleObject {
+                rule_type: "field".to_string(),
+                outbound_tag: "proxy".to_string(),
+                domain: None,
+                ip: Some(vec![FAKEIP_RANGE.to_string()]),
+                port: None,
+                protocol: None,
+                network: None,
+                inbound_tag: None,
+            },
+        );
     }
 
     RoutingObject {
@@ -591,7 +625,8 @@ mod tests {
 
     #[test]
     fn test_ss_outbound() {
-        let mut profile = ProfileItem::new(ConfigType::Shadowsocks, "ss.example.com".to_string(), 8388);
+        let mut profile =
+            ProfileItem::new(ConfigType::Shadowsocks, "ss.example.com".to_string(), 8388);
         profile.username = Some("aes-256-gcm".to_string());
         profile.password = "sspass".to_string();
 
@@ -605,7 +640,8 @@ mod tests {
 
     #[test]
     fn test_trojan_outbound() {
-        let mut profile = ProfileItem::new(ConfigType::Trojan, "trojan.example.com".to_string(), 443);
+        let mut profile =
+            ProfileItem::new(ConfigType::Trojan, "trojan.example.com".to_string(), 443);
         profile.password = "trojan-pass".to_string();
         profile.stream_security = StreamSecurity::Tls;
         profile.sni = Some("trojan.example.com".to_string());
@@ -791,7 +827,10 @@ mod tests {
         // Remote DNS should target non-CN domains
         let remote = &dns.servers[0];
         assert_eq!(remote["address"], "https://cloudflare-dns.com/dns-query");
-        assert!(remote["domains"][0].as_str().unwrap().contains("geolocation-!cn"));
+        assert!(remote["domains"][0]
+            .as_str()
+            .unwrap()
+            .contains("geolocation-!cn"));
 
         // Direct DNS should target CN domains
         let direct = &dns.servers[1];
@@ -821,10 +860,7 @@ mod tests {
 
         let inbounds = build_inbounds(&config);
         let sniff = inbounds[0].sniffing.as_ref().unwrap();
-        assert_eq!(
-            sniff.dest_override,
-            vec!["http", "tls", "quic", "fakedns"]
-        );
+        assert_eq!(sniff.dest_override, vec!["http", "tls", "quic", "fakedns"]);
     }
 
     #[test]
@@ -852,7 +888,11 @@ mod tests {
         let routing = build_routing(&global_ruleset, &config);
         assert_eq!(routing.rules.len(), 1);
         assert_eq!(routing.rules[0].outbound_tag, "direct");
-        assert!(routing.rules[0].ip.as_ref().unwrap().contains(&"geoip:private".to_string()));
+        assert!(routing.rules[0]
+            .ip
+            .as_ref()
+            .unwrap()
+            .contains(&"geoip:private".to_string()));
 
         // Proxy outbound should still be first
         assert_eq!(proxy_outbound.tag, "proxy");
@@ -907,7 +947,11 @@ mod tests {
 
         let inbounds = build_inbounds(&config);
         let sniff = inbounds[0].sniffing.as_ref().unwrap();
-        let fakedns_count = sniff.dest_override.iter().filter(|&x| x == "fakedns").count();
+        let fakedns_count = sniff
+            .dest_override
+            .iter()
+            .filter(|&x| x == "fakedns")
+            .count();
         assert_eq!(fakedns_count, 1);
     }
 
@@ -940,10 +984,7 @@ mod tests {
         // First rule should be the FakeIP rule
         assert_eq!(routing.rules[0].rule_type, "field");
         assert_eq!(routing.rules[0].outbound_tag, "proxy");
-        assert_eq!(
-            routing.rules[0].ip,
-            Some(vec![FAKEIP_RANGE.to_string()])
-        );
+        assert_eq!(routing.rules[0].ip, Some(vec![FAKEIP_RANGE.to_string()]));
     }
 
     #[test]
@@ -956,10 +997,10 @@ mod tests {
         let routing = build_routing(&ruleset, &config);
 
         // First rule should NOT be the FakeIP rule
-        let has_fakeip_rule = routing
-            .rules
-            .iter()
-            .any(|r| r.ip.as_ref().map_or(false, |ips| ips.contains(&FAKEIP_RANGE.to_string())));
+        let has_fakeip_rule = routing.rules.iter().any(|r| {
+            r.ip.as_ref()
+                .map_or(false, |ips| ips.contains(&FAKEIP_RANGE.to_string()))
+        });
         assert!(!has_fakeip_rule);
     }
 
@@ -1006,8 +1047,7 @@ mod tests {
 
         // 2. Verify fakedns is first in destOverride
         assert_eq!(
-            socks_sniffing.dest_override[0],
-            "fakedns",
+            socks_sniffing.dest_override[0], "fakedns",
             "fakedns should be first in destOverride"
         );
         assert!(
@@ -1018,10 +1058,16 @@ mod tests {
         // 3. Verify FakeIP routing rule is injected
         assert!(!xray.routing.is_none(), "Routing should be configured");
         let routing = xray.routing.as_ref().unwrap();
-        assert!(!routing.rules.is_empty(), "Routing rules should not be empty");
+        assert!(
+            !routing.rules.is_empty(),
+            "Routing rules should not be empty"
+        );
 
         let fakeip_rule = &routing.rules[0];
-        assert_eq!(fakeip_rule.rule_type, "field", "First rule should be field type");
+        assert_eq!(
+            fakeip_rule.rule_type, "field",
+            "First rule should be field type"
+        );
         assert_eq!(
             fakeip_rule.outbound_tag, "proxy",
             "FakeIP rule should route to proxy outbound"
@@ -1029,7 +1075,8 @@ mod tests {
         assert_eq!(
             fakeip_rule.ip,
             Some(vec![FAKEIP_RANGE.to_string()]),
-            "FakeIP rule should match {}", FAKEIP_RANGE
+            "FakeIP rule should match {}",
+            FAKEIP_RANGE
         );
 
         // Also verify JSON serialization for manual inspection

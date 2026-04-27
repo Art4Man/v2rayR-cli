@@ -91,11 +91,7 @@ async fn download_file(
         .user_agent("v2rayr-cli")
         .build()?;
 
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .context("Failed to download")?;
+    let resp = client.get(url).send().await.context("Failed to download")?;
 
     if !resp.status().is_success() {
         bail!("Download failed with status: {}", resp.status());
@@ -180,11 +176,8 @@ fn extract_singbox_from_tar_gz(
 /// Get the installed sing-box version string.
 pub fn get_installed_version() -> Option<String> {
     let config = crate::services::storage::load_config().ok()?;
-    let bin = crate::core::manager::find_binary(
-        crate::models::profile::CoreType::Singbox,
-        &config,
-    )
-    .ok()?;
+    let bin = crate::core::manager::find_binary(crate::models::profile::CoreType::Singbox, &config)
+        .ok()?;
     let output = std::process::Command::new(&bin)
         .arg("version")
         .output()
@@ -214,7 +207,13 @@ pub async fn install(version: Option<&str>, on_progress: impl Fn(String)) -> Res
 
     let tar_path = bin_dir.join("singbox-download.tar.gz");
 
-    download_file(&download_url, &tar_path, &format!("sing-box {}", tag), &on_progress).await?;
+    download_file(
+        &download_url,
+        &tar_path,
+        &format!("sing-box {}", tag),
+        &on_progress,
+    )
+    .await?;
 
     on_progress("Extracting sing-box...".to_string());
     let singbox_path = extract_singbox_from_tar_gz(&tar_path, &bin_dir)?;

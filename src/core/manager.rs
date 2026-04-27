@@ -69,8 +69,7 @@ pub fn generate_config(
     match core_type {
         CoreType::Xray => config_gen::generate_and_write(profile, config),
         CoreType::Singbox => {
-            let singbox_config =
-                crate::core::singbox_config_gen::generate(profile, config)?;
+            let singbox_config = crate::core::singbox_config_gen::generate(profile, config)?;
             let path = paths::config_dir().join("singbox_config.json");
             let json = serde_json::to_string_pretty(&singbox_config)?;
             if let Some(parent) = path.parent() {
