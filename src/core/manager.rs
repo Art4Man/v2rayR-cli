@@ -283,7 +283,7 @@ fn send_terminate(pid: u32) {
 
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string()])
             .output();
     }
@@ -297,7 +297,7 @@ fn send_kill(pid: u32) {
 
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = std::process::Command::new("taskkill")
             .args(["/F", "/PID", &pid.to_string()])
             .output();
     }
