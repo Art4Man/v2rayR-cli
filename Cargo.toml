@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0"
 description = "Terminal-based V2Ray/Xray client"
+repository = "https://github.com/Art4Man/v2rayR-cli"
+homepage = "https://github.com/Art4Man/v2rayR-cli"
 
 [[bin]]
 name = "v2rayr"
@@ -57,3 +59,8 @@ tar = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
