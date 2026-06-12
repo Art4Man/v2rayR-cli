@@ -177,6 +177,16 @@ pub fn stop() -> Result<()> {
         return Ok(());
     }
 
+    // Verify this is actually the core process before killing (guards against PID reuse)
+    if !is_process_named_core(pid, stopped_core) {
+        let _ = std::fs::remove_file(&pid_path);
+        bail!(
+            "Stale PID file (process {} is not {}). Cleaned up.",
+            pid,
+            stopped_core
+        );
+    }
+
     crate::services::app_logger::info(
         "core_stop",
         &format!("{} stopped (PID {})", stopped_core, pid),
@@ -210,7 +220,7 @@ pub fn get_running_core() -> Option<(CoreType, u32)> {
     let content = std::fs::read_to_string(&pid_path).ok()?;
     let (core_type, pid) = parse_pid_file(&content).ok()?;
 
-    if is_process_alive(pid) {
+    if is_process_alive(pid) && is_process_named_core(pid, core_type) {
         Some((core_type, pid))
     } else {
         let _ = std::fs::remove_file(&pid_path);
@@ -272,6 +282,46 @@ fn is_process_alive(pid: u32) -> bool {
     #[cfg(not(any(unix, windows)))]
     {
         false
+    }
+}
+
+/// Check that the process with this PID actually runs the expected core binary.
+/// Guards against PID reuse where an unrelated process inherits the same PID.
+#[cfg(target_os = "macos")]
+fn is_process_named_core(pid: u32, core_type: CoreType) -> bool {
+    let expected = core_binary_name(core_type);
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output();
+    match output {
+        Ok(out) => {
+            let name = String::from_utf8_lossy(&out.stdout);
+            let name = name.trim();
+            name == expected || name.ends_with(&format!("/{}", expected))
+        }
+        Err(_) => true, // if ps fails, fall back to trusting kill(pid, 0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_process_named_core(pid: u32, core_type: CoreType) -> bool {
+    match std::fs::read_to_string(format!("/proc/{}/comm", pid)) {
+        Ok(name) => name.trim() == core_binary_name(core_type),
+        Err(_) => true, // if /proc read fails, fall back to trusting kill(pid, 0)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn is_process_named_core(_pid: u32, _core_type: CoreType) -> bool {
+    true // on other platforms, trust the liveness check alone
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn core_binary_name(ct: CoreType) -> &'static str {
+    match ct {
+        CoreType::Xray => "xray",
+        CoreType::Singbox => "sing-box",
+        CoreType::Mihomo => "mihomo",
     }
 }
 
