@@ -8,6 +8,14 @@ use std::process::Command;
 ///
 /// Requires root/sudo privileges.
 pub fn enable_tun(tproxy_port: u16, server_ip: &str) -> Result<()> {
+    // The address is embedded in firewall rules running as root; reject anything
+    // that isn't a plain IP/hostname (e.g. whitespace could inject extra pf rules).
+    if !is_safe_address(server_ip) {
+        bail!(
+            "Refusing to use server address {:?} in firewall rules",
+            server_ip
+        );
+    }
     if cfg!(target_os = "macos") {
         enable_macos_tun(tproxy_port, server_ip)
     } else if cfg!(target_os = "linux") {
@@ -26,6 +34,13 @@ pub fn disable_tun() -> Result<()> {
     } else {
         bail!("TUN mode not supported on this platform")
     }
+}
+
+fn is_safe_address(addr: &str) -> bool {
+    !addr.is_empty()
+        && addr
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_' | '[' | ']'))
 }
 
 /// Check if we have the privileges needed for TUN mode.
