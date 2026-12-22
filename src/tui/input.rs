@@ -2,7 +2,7 @@ use crate::models::app_config::RoutingMode;
 use crate::services::app_logger;
 use crate::tui::app::{App, Mode, Tab};
 use crate::tui::form::Outcome;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 const PAGE: isize = 15;
 
@@ -54,7 +54,44 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-pub fn handle_paste(app: &mut App, text: &str) {
+/// Text of a paste that arrived as key presses, which is what Windows terminals send.
+/// Nobody types a link or JSON within one frame, and its letters must not run as commands.
+pub fn typed_paste(events: &[Event]) -> Option<String> {
+    let mut text = String::new();
+    for event in events {
+        let Event::Key(key) = event else { continue };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+            KeyCode::Enter => text.push('\n'),
+            // The Ctrl+V itself
+            KeyCode::Char(_) => {}
+            _ => return None,
+        }
+    }
+    (text.len() >= 8 && text.contains(':')).then_some(text)
+}
+
+pub fn handle_events(app: &mut App, events: Vec<Event>) {
+    if let Some(text) = typed_paste(&events) {
+        handle_paste(app, &text);
+        return;
+    }
+    for event in events {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => handle_key(app, key),
+            Event::Paste(text) => handle_paste(app, &text),
+            _ => {}
+        }
+        if app.should_quit {
+            return;
+        }
+    }
+}
+
+fn handle_paste(app: &mut App, text: &str) {
     match (&app.mode, &mut app.form) {
         (Mode::Form, Some(form)) => form.insert(text),
         (Mode::Search, _) => {
@@ -225,5 +262,22 @@ fn handle_subscriptions(app: &mut App, code: KeyCode) {
         KeyCode::Char('u') => app.update_selected_sub(false),
         KeyCode::Char('U') => app.update_all_subs(),
         _ => handle_server(app, code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_typed_at_once_is_a_paste() {
+        let keys = |text: &str| -> Vec<Event> {
+            let key = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            text.chars().map(key).collect()
+        };
+        let link = "vless://id@example.org:443#x";
+        assert_eq!(typed_paste(&keys(link)).as_deref(), Some(link));
+        assert_eq!(typed_paste(&keys("jjjjjjjjjjjj")), None);
+        assert_eq!(typed_paste(&keys("/a:b")), None);
     }
 }

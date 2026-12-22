@@ -10,7 +10,7 @@ use crate::tui::form::{Form, Target};
 use crate::tui::{input, ui};
 use crate::utils::{fields, http, paths, text::truncate};
 use anyhow::{bail, Context, Result};
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -316,20 +316,8 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<
             terminal.draw(|frame| ui::draw(frame, app))?;
         }
         if event::poll(TICK)? {
-            // Drain bursts (key repeat, pasted text) before drawing again
-            loop {
-                app.dirty = true;
-                match event::read()? {
-                    Event::Key(key) if key.kind != KeyEventKind::Release => {
-                        input::handle_key(app, key)
-                    }
-                    Event::Paste(text) => input::handle_paste(app, &text),
-                    _ => {}
-                }
-                if app.should_quit || !event::poll(Duration::ZERO)? {
-                    break;
-                }
-            }
+            app.dirty = true;
+            input::handle_events(app, read_burst()?);
         }
         app.tick();
         if let Some(action) = app.next_action() {
@@ -350,6 +338,22 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<
         }
     }
     Ok(())
+}
+
+/// Everything typed since the last draw, so key repeat and pasted text cost one redraw.
+fn read_burst() -> Result<Vec<Event>> {
+    let mut events = vec![event::read()?];
+    loop {
+        // The rest of a long paste may still be on its way
+        let wait = match input::typed_paste(&events) {
+            Some(_) => Duration::from_millis(30),
+            None => Duration::ZERO,
+        };
+        if !event::poll(wait)? {
+            return Ok(events);
+        }
+        events.push(event::read()?);
+    }
 }
 
 /// Runs a future on the calling (background) thread.
