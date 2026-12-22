@@ -1,5 +1,5 @@
-pub mod config_gen;
 pub mod geodat;
 pub mod manager;
-pub mod process;
+pub mod plan;
 pub mod singbox_config_gen;
+pub mod xray_config_gen;

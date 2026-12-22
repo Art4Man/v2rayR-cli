@@ -1,354 +1,265 @@
-use crate::core::{config_gen, process};
+use crate::core::{plan, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{CoreType, ProfileItem};
-use crate::utils::paths;
+use crate::services::{app_logger, system_proxy, tun};
+use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
-use std::process::Stdio;
+use serde_json::Value;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
-/// Find the binary for a given core type.
-pub fn find_binary(core_type: CoreType, config: &AppConfig) -> Result<PathBuf> {
-    match core_type {
-        CoreType::Xray => process::find_xray_binary(config.core.xray_path.as_deref()),
-        CoreType::Singbox => find_singbox_binary(config.core.singbox_path.as_deref()),
-        CoreType::Mihomo => {
-            bail!("Mihomo core is not yet supported")
-        }
-    }
+/// Loading large geo files can take a while on slow machines.
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub core: CoreType,
+    pub pid: u32,
+    /// Problems that did not prevent the connection itself.
+    pub warnings: Vec<String>,
 }
 
-/// Find the sing-box binary: custom path → bin dir → $PATH.
-fn find_singbox_binary(custom_path: Option<&str>) -> Result<PathBuf> {
-    if let Some(path) = custom_path {
-        let p = PathBuf::from(path);
-        if p.exists() {
-            return Ok(p);
+/// Finds a core binary: custom path, then our bin directory, then `$PATH`.
+pub fn find_binary(core: CoreType, config: &AppConfig) -> Result<PathBuf> {
+    let (name, custom, hint) = match core {
+        CoreType::Xray => ("xray", &config.core.xray_path, "core install"),
+        CoreType::Singbox => (
+            "sing-box",
+            &config.core.singbox_path,
+            "core install-singbox",
+        ),
+        CoreType::Mihomo => bail!("The mihomo core is not supported. Use xray or sing-box"),
+    };
+    if let Some(path) = custom.as_deref().filter(|p| !p.is_empty()) {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
         }
+        bail!(
+            "Configured {} path does not exist: {}",
+            core,
+            path.display()
+        );
     }
 
-    let bin_path = paths::bin_dir().join("sing-box");
-    if bin_path.exists() {
-        return Ok(bin_path);
-    }
-
-    if let Ok(output) = std::process::Command::new("which").arg("sing-box").output() {
-        if output.status.success() {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !path.is_empty() {
-                return Ok(PathBuf::from(path));
-            }
-        }
-    }
-
-    bail!("sing-box not found. Install with: v2rayr core install-singbox")
+    let file = format!("{}{}", name, std::env::consts::EXE_SUFFIX);
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    std::iter::once(paths::bin_dir())
+        .chain(std::env::split_paths(&search))
+        .map(|dir| dir.join(&file))
+        .find(|p| p.is_file())
+        .with_context(|| format!("{} not found. Install it with: v2rayr {}", core, hint))
 }
 
-/// Generate the config file for the given core, returning its path.
-/// Checks raw config first, then dispatches to the appropriate generator.
-pub fn generate_config(
-    profile: &ProfileItem,
-    config: &AppConfig,
-    core_type: CoreType,
-) -> Result<PathBuf> {
-    // Check for raw config first
-    if let Some(raw) = profile.raw_config(core_type) {
-        let filename = match core_type {
-            CoreType::Xray => "generated_config.json",
-            CoreType::Singbox => "singbox_config.json",
-            CoreType::Mihomo => "mihomo_config.yaml",
-        };
-        let path = paths::config_dir().join(filename);
-        let json = serde_json::to_string_pretty(raw)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, json).context("Failed to write raw config")?;
-        return Ok(path);
-    }
+/// Starts the core for `profile`, then applies TUN and the system proxy as configured.
+/// The previous connection is only dropped once the new configuration is known to be buildable.
+pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
+    let plan = plan::build(profile, config)?;
+    let core = plan.core;
+    let binary = find_binary(core, config)?;
 
-    match core_type {
-        CoreType::Xray => config_gen::generate_and_write(profile, config),
-        CoreType::Singbox => {
-            let singbox_config = crate::core::singbox_config_gen::generate(profile, config)?;
-            let path = paths::config_dir().join("singbox_config.json");
-            let json = serde_json::to_string_pretty(&singbox_config)?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, json).context("Failed to write sing-box config")?;
-            Ok(path)
-        }
-        CoreType::Mihomo => {
-            bail!("Mihomo config generation is not yet supported")
-        }
-    }
-}
-
-/// Start a core process. Stops any existing core first.
-/// Returns (core_type, pid).
-pub fn start(
-    profile: &ProfileItem,
-    config: &AppConfig,
-    core_type: CoreType,
-) -> Result<(CoreType, u32)> {
-    // Stop existing process if running
-    if get_running_core().is_some() {
-        stop()?;
-    }
-
-    let config_path = generate_config(profile, config, core_type)?;
-    let binary = find_binary(core_type, config)?;
-
-    std::fs::create_dir_all(paths::log_dir())?;
-
-    // Truncate access.log for a fresh session; append to xray.log to accumulate errors
-    std::fs::File::create(paths::access_log_file()).context("Failed to truncate access log")?;
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths::xray_log_file())
-        .context("Failed to open xray log file")?;
-    let log_err = log_file.try_clone()?;
-
-    let child = match core_type {
-        CoreType::Xray => std::process::Command::new(&binary)
-            .args(["run", "-config"])
-            .arg(&config_path)
-            .env("XRAY_LOCATION_ASSET", paths::bin_dir())
-            .stdin(Stdio::null())
-            .stdout(log_file)
-            .stderr(log_err)
-            .spawn()
-            .context("Failed to start xray-core")?,
-        CoreType::Singbox => std::process::Command::new(&binary)
-            .args(["run", "-c"])
-            .arg(&config_path)
-            .stdin(Stdio::null())
-            .stdout(log_file)
-            .stderr(log_err)
-            .spawn()
-            .context("Failed to start sing-box")?,
-        CoreType::Mihomo => {
-            bail!("Mihomo core is not yet supported")
-        }
+    let raw = profile.raw_config(core).filter(|r| is_full_config(r));
+    let core_config = match raw {
+        Some(raw) => raw.clone(),
+        None => build_config(&plan, config)?,
+    };
+    let tun = if config.general.tun_mode {
+        let singbox =
+            find_binary(CoreType::Singbox, config).context("TUN mode is provided by sing-box")?;
+        tun::ensure_authorized()?;
+        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary)?;
+        Some((singbox, tun_config))
+    } else {
+        None
     };
 
-    let pid = child.id();
+    disconnect()?;
 
-    // Write PID file with core type prefix
-    let pid_content = format!("{}:{}", core_type_to_prefix(core_type), pid);
-    std::fs::write(paths::pid_file(), &pid_content).context("Failed to write PID file")?;
-
-    std::mem::forget(child);
-
-    // Brief check that it didn't crash immediately
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    if !is_process_alive(pid) {
-        let _ = std::fs::remove_file(paths::pid_file());
-        let log = std::fs::read_to_string(paths::xray_log_file()).unwrap_or_default();
-        let last_lines: String = log.lines().rev().take(5).collect::<Vec<_>>().join("\n");
-        bail!(
-            "{} exited immediately. Last log output:\n{}",
-            core_type,
-            last_lines
-        );
+    let ports: &[u16] = if raw.is_some() {
+        &[]
+    } else {
+        &[config.inbound.socks_port, config.inbound.http_port]
+    };
+    for port in ports {
+        if TcpListener::bind(("127.0.0.1", *port)).is_err() {
+            bail!("Port {} is already used by another program", port);
+        }
     }
 
-    crate::services::app_logger::info(
-        "core_start",
-        &format!("{} started (PID {})", core_type, pid),
-    );
+    let config_path = paths::config_dir().join(match core {
+        CoreType::Singbox => "singbox_config.json",
+        _ => "generated_config.json",
+    });
+    write_config(&config_path, &core_config)?;
 
-    Ok((core_type, pid))
+    std::fs::create_dir_all(paths::log_dir())?;
+    std::fs::File::create(paths::access_log_file()).context("Failed to reset access log")?;
+    let child = spawn(core, &binary, &config_path, &paths::xray_log_file())?;
+    let pid = child.id();
+    process::write_pid_file(&paths::pid_file(), core_prefix(core), pid, &binary)?;
+    if let Err(e) = wait_until_ready(child, ports.first().copied(), &paths::xray_log_file()) {
+        let _ = std::fs::remove_file(paths::pid_file());
+        return Err(e.context(format!("{} failed to start", core)));
+    }
+    app_logger::info("core_start", &format!("{} started (PID {})", core, pid));
+
+    let mut warnings = Vec::new();
+    if let Some((singbox, tun_config)) = tun {
+        if let Err(e) = tun::start(&singbox, &tun_config) {
+            // The user asked for everything to be tunneled; anything less would leak traffic
+            let _ = disconnect();
+            return Err(e.context("TUN mode failed to start"));
+        }
+    }
+    if config.general.system_proxy_enabled {
+        if let Err(e) = system_proxy::enable(config.inbound.socks_port, config.inbound.http_port) {
+            warnings.push(format!("System proxy was not set: {:#}", e));
+        }
+    }
+    Ok(Session {
+        core,
+        pid,
+        warnings,
+    })
 }
 
-/// Stop the currently running core process.
-pub fn stop() -> Result<()> {
-    let pid_path = paths::pid_file();
-    if !pid_path.exists() {
-        bail!("No running core found (no PID file)");
+/// Undoes everything `connect` did. Returns false when nothing was running.
+pub fn disconnect() -> Result<bool> {
+    if tun::is_running() {
+        tun::ensure_authorized()?;
     }
-
-    let content = std::fs::read_to_string(&pid_path).context("Failed to read PID file")?;
-    let (stopped_core, pid) = parse_pid_file(&content)?;
-
-    if !is_process_alive(pid) {
-        let _ = std::fs::remove_file(&pid_path);
-        return Ok(());
+    let proxy = system_proxy::disable_if_ours();
+    let tun = tun::stop();
+    let stopped = process::stop(&paths::pid_file())?;
+    if stopped {
+        app_logger::info("core_stop", "Core stopped");
     }
+    tun?;
+    proxy?;
+    Ok(stopped)
+}
 
-    // Verify this is actually the core process before killing (guards against PID reuse)
-    if !is_process_named_core(pid, stopped_core) {
-        let _ = std::fs::remove_file(&pid_path);
-        bail!(
-            "Stale PID file (process {} is not {}). Cleaned up.",
-            pid,
-            stopped_core
-        );
-    }
-
-    crate::services::app_logger::info(
-        "core_stop",
-        &format!("{} stopped (PID {})", stopped_core, pid),
-    );
-
-    send_terminate(pid);
-
-    // Wait up to 3 seconds
-    for _ in 0..30 {
-        if !is_process_alive(pid) {
-            let _ = std::fs::remove_file(&pid_path);
-            return Ok(());
+/// Clears the system proxy and TUN if the core died without being disconnected.
+/// Best effort: stopping TUN may need a password nobody can enter right now.
+pub fn cleanup_after_crash() {
+    if get_running_core().is_none() {
+        let results = [system_proxy::disable_if_ours(), tun::stop()];
+        for error in results.into_iter().filter_map(Result::err) {
+            app_logger::error("cleanup", &format!("{:#}", error));
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
 
-    send_kill(pid);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let _ = std::fs::remove_file(&pid_path);
+pub fn get_running_core() -> Option<(CoreType, u32)> {
+    let running = process::running(&paths::pid_file())?;
+    let core = match running.label.as_str() {
+        "singbox" => CoreType::Singbox,
+        _ => CoreType::Xray,
+    };
+    Some((core, running.pid))
+}
 
+fn core_prefix(core: CoreType) -> &'static str {
+    match core {
+        CoreType::Singbox => "singbox",
+        _ => "xray",
+    }
+}
+
+pub fn is_full_config(raw: &Value) -> bool {
+    raw.get("outbounds").is_some()
+}
+
+pub fn build_config(plan: &plan::Plan, config: &AppConfig) -> Result<Value> {
+    match plan.core {
+        CoreType::Singbox => singbox_config_gen::generate(plan, config),
+        _ => xray_config_gen::generate(plan, config),
+    }
+}
+
+pub fn write_config(path: &Path, config: &Value) -> Result<()> {
+    paths::write_atomic(path, serde_json::to_string_pretty(config)?.as_bytes())
+}
+
+/// Spawns a core detached from the terminal, with its output going to `log`.
+pub fn spawn(core: CoreType, binary: &Path, config: &Path, log: &Path) -> Result<Child> {
+    let log = std::fs::File::create(log)
+        .with_context(|| format!("Failed to create {}", log.display()))?;
+    let mut command = Command::new(binary);
+    match core {
+        CoreType::Singbox => command.args(["--disable-color", "run", "-c"]),
+        _ => command.args(["run", "-c"]),
+    };
+    command
+        .arg(config)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    if paths::bin_dir().join("geosite.dat").exists() {
+        command.env("XRAY_LOCATION_ASSET", paths::bin_dir());
+    }
+    process::detach(&mut command);
+    command
+        .spawn()
+        .with_context(|| format!("Failed to run {}", binary.display()))
+}
+
+/// Waits until the core accepts connections on `port`. A thread keeps reaping the child
+/// afterwards, otherwise a dead core would linger as a zombie and still look alive.
+fn wait_until_ready(mut child: Child, port: Option<u16>, log: &Path) -> Result<()> {
+    let result = wait_for_port(&mut child, port, log);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return result;
+    }
+    std::thread::spawn(move || child.wait());
     Ok(())
 }
 
-/// Get the currently running core type and PID.
-pub fn get_running_core() -> Option<(CoreType, u32)> {
-    let pid_path = paths::pid_file();
-    if !pid_path.exists() {
-        return None;
-    }
-
-    let content = std::fs::read_to_string(&pid_path).ok()?;
-    let (core_type, pid) = parse_pid_file(&content).ok()?;
-
-    if is_process_alive(pid) && is_process_named_core(pid, core_type) {
-        Some((core_type, pid))
-    } else {
-        let _ = std::fs::remove_file(&pid_path);
-        None
-    }
-}
-
-fn core_type_to_prefix(ct: CoreType) -> &'static str {
-    match ct {
-        CoreType::Xray => "xray",
-        CoreType::Singbox => "singbox",
-        CoreType::Mihomo => "mihomo",
-    }
-}
-
-fn prefix_to_core_type(prefix: &str) -> CoreType {
-    match prefix {
-        "singbox" => CoreType::Singbox,
-        "mihomo" => CoreType::Mihomo,
-        _ => CoreType::Xray,
-    }
-}
-
-/// Parse PID file content. Supports both "core:pid" and plain "pid" (backward compat).
-fn parse_pid_file(content: &str) -> Result<(CoreType, u32)> {
-    let content = content.trim();
-    if let Some((prefix, pid_str)) = content.split_once(':') {
-        let pid: u32 = pid_str.parse().context("Invalid PID")?;
-        Ok((prefix_to_core_type(prefix), pid))
-    } else {
-        // Backward compatible: plain number = xray
-        let pid: u32 = content.parse().context("Invalid PID")?;
-        Ok((CoreType::Xray, pid))
-    }
-}
-
-fn is_process_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        unsafe { libc::kill(pid as i32, 0) == 0 }
-    }
-
-    #[cfg(windows)]
-    {
-        std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "$p=Get-Process -Id {} -ErrorAction SilentlyContinue; if ($p) {{ exit 0 }} else {{ exit 1 }}",
-                    pid
-                ),
-            ])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        false
-    }
-}
-
-/// Check that the process with this PID actually runs the expected core binary.
-/// Guards against PID reuse where an unrelated process inherits the same PID.
-#[cfg(target_os = "macos")]
-fn is_process_named_core(pid: u32, core_type: CoreType) -> bool {
-    let expected = core_binary_name(core_type);
-    let output = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output();
-    match output {
-        Ok(out) => {
-            let name = String::from_utf8_lossy(&out.stdout);
-            let name = name.trim();
-            name == expected || name.ends_with(&format!("/{}", expected))
+pub fn wait_for_port(child: &mut Child, port: Option<u16>, log: &Path) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            bail!("{}", failure_reason(log));
         }
-        Err(_) => true, // if ps fails, fall back to trusting kill(pid, 0)
+        match port {
+            Some(port) => {
+                let address = SocketAddr::from(([127, 0, 0, 1], port));
+                if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+                    return Ok(());
+                }
+            }
+            None if started.elapsed() > Duration::from_secs(1) => return Ok(()),
+            None => {}
+        }
+        if started.elapsed() > START_TIMEOUT {
+            bail!(
+                "No response after {}s. {}",
+                START_TIMEOUT.as_secs(),
+                failure_reason(log)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-#[cfg(target_os = "linux")]
-fn is_process_named_core(pid: u32, core_type: CoreType) -> bool {
-    match std::fs::read_to_string(format!("/proc/{}/comm", pid)) {
-        Ok(name) => name.trim() == core_binary_name(core_type),
-        Err(_) => true, // if /proc read fails, fall back to trusting kill(pid, 0)
-    }
+/// The error a core stopped with, if its log has one.
+pub fn fatal_error(log: &Path) -> Option<String> {
+    let bytes = std::fs::read(log).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().rev().find(|l| {
+        ["Failed to", "FATAL", "panic:"]
+            .iter()
+            .any(|w| l.contains(w))
+    })?;
+    // Xray chains causes with " > "; the last ones are what matters
+    let parts: Vec<&str> = line.split(" > ").collect();
+    Some(parts[parts.len().saturating_sub(2)..].join(": "))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn is_process_named_core(_pid: u32, _core_type: CoreType) -> bool {
-    true // on other platforms, trust the liveness check alone
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn core_binary_name(ct: CoreType) -> &'static str {
-    match ct {
-        CoreType::Xray => "xray",
-        CoreType::Singbox => "sing-box",
-        CoreType::Mihomo => "mihomo",
-    }
-}
-
-fn send_terminate(pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
-
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string()])
-            .output();
-    }
-}
-
-fn send_kill(pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGKILL);
-    }
-
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .output();
-    }
+pub fn failure_reason(log: &Path) -> String {
+    fatal_error(log).unwrap_or_else(|| format!("See {}", log.display()))
 }
