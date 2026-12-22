@@ -115,8 +115,3 @@ pub fn access_log_file() -> PathBuf {
 pub fn app_log_file() -> PathBuf {
     log_dir().join("app.log")
 }
-
-/// Path to the generated xray config
-pub fn generated_config_file() -> PathBuf {
-    config_dir().join("generated_config.json")
-}

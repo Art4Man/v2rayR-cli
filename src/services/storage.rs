@@ -20,12 +20,30 @@ fn read_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Resu
 }
 
 fn write_json_file<T: serde::Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
-    let content = serde_json::to_string_pretty(data)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, content).with_context(|| format!("Failed to write {}", path.display()))?;
-    Ok(())
+    paths::write_atomic(path, serde_json::to_string_pretty(data)?.as_bytes())
+}
+
+/// Held while a file is read, changed and written back, so that a CLI command and the TUI
+/// (or a background update) cannot overwrite each other's changes.
+fn lock() -> Result<std::fs::File> {
+    let path = paths::config_dir().join(".lock");
+    let file = std::fs::File::create(&path)
+        .with_context(|| format!("Failed to create {}", path.display()))?;
+    file.lock().context("Failed to lock the config directory")?;
+    Ok(file)
+}
+
+/// Loads, changes and saves a file under the lock. `change` must not call back into storage
+/// functions that modify data. Nothing is written when `change` fails.
+fn modify<T, R>(path: &Path, change: impl FnOnce(&mut T) -> Result<R>) -> Result<R>
+where
+    T: serde::de::DeserializeOwned + serde::Serialize + Default,
+{
+    let _lock = lock()?;
+    let mut data: T = read_json_file(path)?;
+    let result = change(&mut data)?;
+    write_json_file(path, &data)?;
+    Ok(result)
 }
 
 // --- Servers ---
@@ -34,44 +52,90 @@ pub fn load_servers() -> Result<Vec<ProfileItem>> {
     read_json_file(&paths::servers_file())
 }
 
-pub fn save_servers(servers: &[ProfileItem]) -> Result<()> {
-    write_json_file(&paths::servers_file(), &servers)
+pub fn modify_servers<R>(change: impl FnOnce(&mut Vec<ProfileItem>) -> Result<R>) -> Result<R> {
+    modify(&paths::servers_file(), change)
 }
 
-pub fn add_server(server: ProfileItem) -> Result<()> {
-    let mut servers = load_servers()?;
-    servers.push(server);
-    save_servers(&servers)
+pub fn add_servers(new: Vec<ProfileItem>) -> Result<()> {
+    modify_servers(|servers| {
+        servers.extend(new);
+        Ok(())
+    })
 }
 
-pub fn remove_server(id: &str) -> Result<bool> {
-    let mut servers = load_servers()?;
-    let len_before = servers.len();
-    servers.retain(|s| s.id != id);
-    if servers.len() == len_before {
-        return Ok(false);
-    }
-    save_servers(&servers)?;
-    Ok(true)
+/// Removes servers by id and returns how many existed.
+pub fn remove_servers(ids: &[String]) -> Result<usize> {
+    modify_servers(|servers| {
+        let before = servers.len();
+        servers.retain(|s| !ids.contains(&s.id));
+        Ok(before - servers.len())
+    })
 }
 
+/// Removes servers identical to an earlier one and returns their names.
+pub fn dedupe_servers(keep_id: Option<&str>) -> Result<Vec<String>> {
+    modify_servers(|servers| {
+        let mut kept: Vec<ProfileItem> = Vec::with_capacity(servers.len());
+        let mut removed = Vec::new();
+        for server in servers.drain(..) {
+            match kept.iter().position(|k| k.is_duplicate_of(&server)) {
+                // The active server must survive under its own id
+                Some(i) if keep_id == Some(server.id.as_str()) => {
+                    removed.push(kept[i].label());
+                    kept[i] = server;
+                }
+                Some(_) => removed.push(server.label()),
+                None => kept.push(server),
+            }
+        }
+        *servers = kept;
+        Ok(removed)
+    })
+}
+
+pub fn save_latencies(results: &[(String, Option<u32>)]) -> Result<()> {
+    let results: std::collections::HashMap<&str, Option<u32>> =
+        results.iter().map(|(id, ms)| (id.as_str(), *ms)).collect();
+    modify_servers(|servers| {
+        for server in servers.iter_mut() {
+            if let Some(latency) = results.get(server.id.as_str()) {
+                server.latency = *latency;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Finds a server by list number (as shown by `server list`), id, name, or id prefix.
 pub fn find_server(query: &str) -> Result<Option<ProfileItem>> {
-    let servers = load_servers()?;
-    let found = servers
-        .into_iter()
-        .find(|s| s.id == query || s.remarks == query || s.id.starts_with(query));
-    Ok(found)
+    let mut servers = load_servers()?;
+    let index = servers
+        .iter()
+        .position(|s| s.id == query || s.remarks == query)
+        .or_else(|| {
+            query
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .filter(|n| *n < servers.len())
+        })
+        .or_else(|| {
+            (query.len() >= 4)
+                .then(|| servers.iter().position(|s| s.id.starts_with(query)))
+                .flatten()
+        });
+    Ok(index.map(|i| servers.swap_remove(i)))
 }
 
-pub fn update_server(updated: &ProfileItem) -> Result<bool> {
-    let mut servers = load_servers()?;
-    if let Some(existing) = servers.iter_mut().find(|s| s.id == updated.id) {
+pub fn update_server(updated: &ProfileItem) -> Result<()> {
+    modify_servers(|servers| {
+        let existing = servers
+            .iter_mut()
+            .find(|s| s.id == updated.id)
+            .context("The server no longer exists")?;
         *existing = updated.clone();
-        save_servers(&servers)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+        Ok(())
+    })
 }
 
 // --- Subscriptions ---
@@ -80,31 +144,41 @@ pub fn load_subscriptions() -> Result<Vec<SubItem>> {
     read_json_file(&paths::subscriptions_file())
 }
 
-pub fn save_subscriptions(subs: &[SubItem]) -> Result<()> {
-    write_json_file(&paths::subscriptions_file(), &subs)
+pub fn modify_subscriptions<R>(change: impl FnOnce(&mut Vec<SubItem>) -> Result<R>) -> Result<R> {
+    modify(&paths::subscriptions_file(), change)
+}
+
+pub fn modify_subscription(id: &str, change: impl FnOnce(&mut SubItem)) -> Result<()> {
+    modify_subscriptions(|subs| {
+        let sub = subs
+            .iter_mut()
+            .find(|s| s.id == id)
+            .context("The subscription no longer exists")?;
+        change(sub);
+        Ok(())
+    })
 }
 
 pub fn add_subscription(sub: SubItem) -> Result<()> {
-    let mut subs = load_subscriptions()?;
-    subs.push(sub);
-    save_subscriptions(&subs)
+    modify_subscriptions(|subs| {
+        subs.push(sub);
+        Ok(())
+    })
 }
 
 pub fn remove_subscription(id: &str) -> Result<bool> {
-    let mut subs = load_subscriptions()?;
-    let len_before = subs.len();
-    subs.retain(|s| s.id != id);
-    if subs.len() == len_before {
-        return Ok(false);
+    let removed = modify_subscriptions(|subs| {
+        let before = subs.len();
+        subs.retain(|s| s.id != id);
+        Ok(subs.len() < before)
+    })?;
+    if removed {
+        modify_servers(|servers| {
+            servers.retain(|s| s.subscription_id.as_deref() != Some(id));
+            Ok(())
+        })?;
     }
-    save_subscriptions(&subs)?;
-
-    // Remove associated servers
-    let mut servers = load_servers()?;
-    servers.retain(|s| s.subscription_id.as_deref() != Some(id));
-    save_servers(&servers)?;
-
-    Ok(true)
+    Ok(removed)
 }
 
 pub fn find_subscription(query: &str) -> Result<Option<SubItem>> {
@@ -118,65 +192,59 @@ pub fn find_subscription(query: &str) -> Result<Option<SubItem>> {
 // --- App Config ---
 
 pub fn load_config() -> Result<AppConfig> {
-    read_json_file(&paths::config_file())
+    let mut config: AppConfig = read_json_file(&paths::config_file())?;
+    // Offered by earlier versions, but no core knows them
+    if matches!(
+        config.dns.query_strategy.as_str(),
+        "UseIPv4v6" | "UseIPv6v4"
+    ) {
+        config.dns.query_strategy = "UseIP".to_string();
+    }
+    Ok(config)
+}
+
+pub fn modify_config<R>(change: impl FnOnce(&mut AppConfig) -> Result<R>) -> Result<R> {
+    let _lock = lock()?;
+    let mut config = load_config()?;
+    let result = change(&mut config)?;
+    write_json_file(&paths::config_file(), &config)?;
+    Ok(result)
 }
 
 pub fn save_config(config: &AppConfig) -> Result<()> {
+    let _lock = lock()?;
     write_json_file(&paths::config_file(), config)
 }
 
 // --- Routing ---
 
+/// Loads all rulesets, adding any built-in preset that is missing from the file.
 pub fn load_routing_rulesets() -> Result<Vec<RoutingRuleset>> {
-    let path = paths::config_dir().join("routing_rulesets.json");
-    let mut rulesets: Vec<RoutingRuleset> = read_json_file(&path)?;
-
-    if rulesets.is_empty() {
-        let defaults = vec![
-            RoutingRuleset::default_bypass_cn(),
-            RoutingRuleset::default_bypass_iran(),
-            RoutingRuleset::default_bypass_russia(),
-            RoutingRuleset::default_global(),
-        ];
-        write_json_file(&path, &defaults)?;
-        return Ok(defaults);
-    }
-
-    // Migration: ensure all default presets exist
-    let required_ids = vec![
-        "default-bypass-cn",
-        "default-bypass-iran",
-        "default-bypass-russia",
-        "default-global",
-    ];
-
-    let mut modified = false;
-    for required_id in required_ids {
-        if !rulesets.iter().any(|r| r.id == required_id) {
-            match required_id {
-                "default-bypass-iran" => {
-                    rulesets.push(RoutingRuleset::default_bypass_iran());
-                    modified = true;
-                }
-                "default-bypass-russia" => {
-                    rulesets.push(RoutingRuleset::default_bypass_russia());
-                    modified = true;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if modified {
-        write_json_file(&path, &rulesets)?;
-    }
-
+    let mut rulesets: Vec<RoutingRuleset> = read_json_file(&paths::routing_file())?;
+    add_missing_presets(&mut rulesets);
     Ok(rulesets)
 }
 
-pub fn save_routing_rulesets(rulesets: &[RoutingRuleset]) -> Result<()> {
-    let path = paths::config_dir().join("routing_rulesets.json");
-    write_json_file(&path, rulesets)
+fn add_missing_presets(rulesets: &mut Vec<RoutingRuleset>) {
+    for preset in [
+        RoutingRuleset::default_bypass_cn(),
+        RoutingRuleset::default_bypass_iran(),
+        RoutingRuleset::default_bypass_russia(),
+        RoutingRuleset::default_global(),
+    ] {
+        if !rulesets.iter().any(|r| r.id == preset.id) {
+            rulesets.push(preset);
+        }
+    }
+}
+
+pub fn modify_routing_rulesets<R>(
+    change: impl FnOnce(&mut Vec<RoutingRuleset>) -> Result<R>,
+) -> Result<R> {
+    modify(&paths::routing_file(), |rulesets| {
+        add_missing_presets(rulesets);
+        change(rulesets)
+    })
 }
 
 // --- Backup / Restore ---
@@ -210,10 +278,11 @@ pub fn import_all(src: &Path) -> Result<FullBackup> {
     let backup: FullBackup =
         serde_json::from_str(&content).with_context(|| "Failed to parse backup file")?;
 
-    save_config(&backup.app_config)?;
-    save_servers(&backup.servers)?;
-    save_subscriptions(&backup.subscriptions)?;
-    save_routing_rulesets(&backup.routing_rulesets)?;
+    let _lock = lock()?;
+    write_json_file(&paths::config_file(), &backup.app_config)?;
+    write_json_file(&paths::servers_file(), &backup.servers)?;
+    write_json_file(&paths::subscriptions_file(), &backup.subscriptions)?;
+    write_json_file(&paths::routing_file(), &backup.routing_rulesets)?;
 
     Ok(backup)
 }
