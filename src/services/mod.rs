@@ -1,4 +1,5 @@
 pub mod app_logger;
+pub mod autostart;
 pub mod config_parser;
 pub mod core_updater;
 pub mod ip_check;

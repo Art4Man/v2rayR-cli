@@ -64,6 +64,12 @@ pub enum Commands {
         action: Toggle,
     },
 
+    /// Connect automatically at login
+    Autostart {
+        #[arg(value_enum, default_value = "status")]
+        action: Toggle,
+    },
+
     /// Switch to a different server
     Switch {
         /// Server ID or name

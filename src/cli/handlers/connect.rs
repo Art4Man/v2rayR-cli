@@ -3,7 +3,7 @@ use crate::cli::output;
 use crate::core::manager;
 use crate::models::app_config::{AppConfig, OutputFormat};
 use crate::models::profile::ProfileItem;
-use crate::services::{storage, system_proxy, tun};
+use crate::services::{autostart, storage, system_proxy, tun};
 use anyhow::{bail, Context, Result};
 
 pub fn handle_connect(
@@ -122,6 +122,26 @@ pub fn handle_proxy(action: Toggle) -> Result<()> {
     } else {
         println!("The system proxy will be set when you connect");
     }
+    Ok(())
+}
+
+pub fn handle_autostart(action: Toggle) -> Result<()> {
+    match action {
+        Toggle::On => {
+            let config = storage::load_config()?;
+            active_server(&config)?;
+            autostart::enable()?;
+            if config.general.tun_mode {
+                eprintln!(
+                    "Warning: TUN mode asks for administrator rights, which is not possible at \
+                     login. Turn it off for autostart: v2rayr config set general.tun_mode false"
+                );
+            }
+        }
+        Toggle::Off => autostart::disable()?,
+        Toggle::Status => {}
+    }
+    println!("Autostart: {}", on_off(autostart::is_enabled()));
     Ok(())
 }
 
