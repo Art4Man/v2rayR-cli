@@ -1,302 +1,371 @@
-use crate::utils::paths;
+use crate::core::manager;
+use crate::models::app_config::AppConfig;
+use crate::models::profile::CoreType;
+use crate::services::storage;
+use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
-use std::path::PathBuf;
+use ring::digest::{digest, SHA256};
+use std::io::Read;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
-const XRAY_REPO: &str = "XTLS/Xray-core";
-const GITHUB_API: &str = "https://api.github.com/repos/XTLS/Xray-core/releases";
+/// Releases the config generators are tested against. Cores remove config options between
+/// releases, so a plain install uses these rather than whatever is newest.
+const TESTED_XRAY: &str = "v26.12.22";
+const TESTED_SINGBOX: &str = "v1.14.10";
 
 const GEO_REPO: &str = "Loyalsoldier/v2ray-rules-dat";
-const GEO_GITHUB_API: &str =
-    "https://api.github.com/repos/Loyalsoldier/v2ray-rules-dat/releases/latest";
+const GEO_FILES: [&str; 2] = ["geoip.dat", "geosite.dat"];
 
-/// Detect the platform-specific asset name for xray-core.
-fn asset_name() -> Result<String> {
-    let os = if cfg!(target_os = "macos") {
-        "macos"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else {
-        bail!("Unsupported OS for auto-install")
-    };
-
-    let arch = if cfg!(target_arch = "x86_64") {
-        "64"
-    } else if cfg!(target_arch = "aarch64") {
-        "arm64-v8a"
-    } else {
-        bail!("Unsupported architecture for auto-install")
-    };
-
-    Ok(format!("Xray-{}-{}.zip", os, arch))
-}
-
-fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.0} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{} B", bytes)
+fn repo(core: CoreType) -> Result<&'static str> {
+    match core {
+        CoreType::Xray => Ok("XTLS/Xray-core"),
+        CoreType::Singbox => Ok("SagerNet/sing-box"),
+        CoreType::Mihomo => bail!("The mihomo core is not supported"),
     }
 }
 
-/// Fetch release info from GitHub API.
-async fn fetch_release(version: Option<&str>) -> Result<(String, String)> {
-    let client = reqwest::Client::builder()
-        .user_agent("v2rayr-cli")
-        .build()?;
+pub fn recommended_version(core: CoreType) -> &'static str {
+    match core {
+        CoreType::Singbox => TESTED_SINGBOX,
+        _ => TESTED_XRAY,
+    }
+}
 
-    let url = match version {
-        Some(tag) => format!("{}/tags/{}", GITHUB_API, tag),
-        None => format!("{}/latest", GITHUB_API),
+fn asset_name(core: CoreType, tag: &str) -> Result<String> {
+    use std::env::consts::{ARCH, OS};
+    let version = tag.trim_start_matches('v');
+    let unsupported = || format!("No prebuilt {} for {} {}", core, OS, ARCH);
+    if core == CoreType::Singbox {
+        let os = match OS {
+            "macos" => "darwin",
+            "linux" | "windows" => OS,
+            _ => bail!("{}", unsupported()),
+        };
+        let arch = match ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            "x86" => "386",
+            "arm" => "armv7",
+            _ => bail!("{}", unsupported()),
+        };
+        let extension = if OS == "windows" { "zip" } else { "tar.gz" };
+        Ok(format!(
+            "sing-box-{}-{}-{}.{}",
+            version, os, arch, extension
+        ))
+    } else {
+        if !matches!(OS, "macos" | "linux" | "windows") {
+            bail!("{}", unsupported());
+        }
+        let arch = match ARCH {
+            "x86_64" => "64",
+            "aarch64" => "arm64-v8a",
+            "x86" => "32",
+            "arm" => "arm32-v7a",
+            _ => bail!("{}", unsupported()),
+        };
+        Ok(format!("Xray-{}-{}.zip", OS, arch))
+    }
+}
+
+/// GitHub is blocked in some networks, so downloads go through the proxy while connected.
+fn client() -> Result<reqwest::Client> {
+    let proxy_port = match manager::get_running_core() {
+        Some(_) => Some(storage::load_config()?.inbound.socks_port),
+        None => None,
     };
+    Ok(http::client(proxy_port)?
+        .read_timeout(Duration::from_secs(30))
+        .build()?)
+}
 
-    let resp: serde_json::Value = client
+struct Release {
+    tag: String,
+    assets: Vec<serde_json::Value>,
+}
+
+async fn fetch_release(client: &reqwest::Client, repo: &str, tag: Option<&str>) -> Result<Release> {
+    let url = match tag {
+        Some(tag) => format!(
+            "https://api.github.com/repos/{}/releases/tags/{}",
+            repo, tag
+        ),
+        None => format!("https://api.github.com/repos/{}/releases/latest", repo),
+    };
+    let response = client
         .get(&url)
         .send()
         .await
-        .context("Failed to reach GitHub API")?
+        .context("Failed to reach GitHub")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!(
+            "Release {} of {} does not exist",
+            tag.unwrap_or("latest"),
+            repo
+        );
+    }
+    let release: serde_json::Value = response
+        .error_for_status()
+        .context("GitHub refused the request")?
         .json()
         .await
-        .context("Failed to parse GitHub API response")?;
-
-    let tag = resp["tag_name"]
-        .as_str()
-        .context("Missing tag_name in release")?
-        .to_string();
-
-    let asset = asset_name()?;
-    let download_url = resp["assets"]
-        .as_array()
-        .context("Missing assets in release")?
-        .iter()
-        .find(|a| a["name"].as_str() == Some(&asset))
-        .and_then(|a| a["browser_download_url"].as_str())
-        .context(format!(
-            "Asset '{}' not found in release {}. Check https://github.com/{}/releases",
-            asset, tag, XRAY_REPO
-        ))?
-        .to_string();
-
-    Ok((tag, download_url))
+        .context("Unexpected answer from GitHub")?;
+    Ok(Release {
+        tag: release["tag_name"]
+            .as_str()
+            .context("Release has no tag")?
+            .to_string(),
+        assets: release["assets"].as_array().cloned().unwrap_or_default(),
+    })
 }
 
-/// Download a file from URL to a path, reporting progress via callback.
-/// The callback receives a human-readable status string on each chunk.
-async fn download_file(
-    url: &str,
-    dest: &std::path::Path,
-    label: &str,
-    on_progress: impl Fn(String),
-) -> Result<()> {
-    let client = reqwest::Client::builder()
-        .user_agent("v2rayr-cli")
-        .build()?;
+impl Release {
+    /// Downloads an asset into memory and checks it against the SHA-256 published by GitHub.
+    async fn download(
+        &self,
+        client: &reqwest::Client,
+        name: &str,
+        on_progress: &impl Fn(String),
+    ) -> Result<Vec<u8>> {
+        let asset = self
+            .assets
+            .iter()
+            .find(|a| a["name"] == name)
+            .with_context(|| format!("{} is not part of release {}", name, self.tag))?;
+        let url = asset["browser_download_url"]
+            .as_str()
+            .context("Asset has no download URL")?;
+        let expected = asset["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .with_context(|| format!("GitHub published no checksum for {}", name))?;
 
-    let resp = client.get(url).send().await.context("Failed to download")?;
-
-    if !resp.status().is_success() {
-        bail!("Download failed with status: {}", resp.status());
-    }
-
-    let content_length = resp.content_length();
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut buf: Vec<u8> = Vec::new();
-
-    if let Some(total) = content_length {
-        buf.reserve(total as usize);
-    }
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("Failed to read download chunk")?;
-        downloaded += chunk.len() as u64;
-        buf.extend_from_slice(&chunk);
-
-        let msg = match content_length {
-            Some(total) if total > 0 => {
-                let pct = downloaded * 100 / total;
-                format!(
-                    "Downloading {} — {}/{} ({}%)",
-                    label,
-                    format_bytes(downloaded),
-                    format_bytes(total),
-                    pct
-                )
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("Failed to download {}", name))?;
+        let total = response.content_length().filter(|t| *t > 0);
+        let mut stream = response.bytes_stream();
+        let mut data = Vec::new();
+        let mut reported = u64::MAX;
+        while let Some(chunk) = stream.next().await {
+            data.extend_from_slice(
+                &chunk.with_context(|| format!("Download of {} broke off", name))?,
+            );
+            let size = data.len() as u64;
+            let step = total.map_or(size >> 20, |t| size * 100 / t);
+            if step != reported {
+                reported = step;
+                on_progress(match total {
+                    Some(t) => format!(
+                        "Downloading {} — {:.1}/{:.1} MB ({}%)",
+                        name,
+                        size as f64 / 1048576.0,
+                        t as f64 / 1048576.0,
+                        step
+                    ),
+                    None => format!("Downloading {} — {} MB", name, step),
+                });
             }
-            _ => format!("Downloading {} — {}", label, format_bytes(downloaded)),
-        };
-        on_progress(msg);
-    }
-
-    std::fs::write(dest, &buf).context("Failed to write downloaded file")?;
-    Ok(())
-}
-
-/// Extract xray binary and .dat files from zip archive.
-fn extract_xray_from_zip(
-    zip_path: &std::path::Path,
-    dest_dir: &std::path::Path,
-) -> Result<PathBuf> {
-    let file = std::fs::File::open(zip_path).context("Failed to open zip")?;
-    let mut archive = zip::ZipArchive::new(file).context("Failed to read zip archive")?;
-
-    let xray_dest = dest_dir.join("xray");
-    let mut found_xray = false;
-    let mut extracted_dats: Vec<String> = Vec::new();
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
-
-        if entry.is_dir() {
-            continue;
         }
 
-        if name == "xray" || name == "xray.exe" {
-            let mut outfile = std::fs::File::create(&xray_dest)?;
-            std::io::copy(&mut entry, &mut outfile)?;
+        let actual: String = digest(&SHA256, &data)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
+        if !actual.eq_ignore_ascii_case(expected) {
+            bail!("Checksum mismatch for {}, the download was discarded", name);
+        }
+        Ok(data)
+    }
+}
 
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&xray_dest, std::fs::Permissions::from_mode(0o755))?;
+/// Returns the contents of the archive members named in `wanted`, ignoring their directories.
+fn extract(archive: &[u8], is_zip: bool, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut found = Vec::new();
+    let mut keep = |path: &Path, reader: &mut dyn Read| -> Result<()> {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if wanted.contains(&name) {
+                let mut data = Vec::new();
+                reader.read_to_end(&mut data)?;
+                found.push((name.to_string(), data));
             }
-
-            found_xray = true;
         }
-
-        if name.ends_with(".dat") {
-            let dat_name = std::path::Path::new(&name)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&name);
-            let dat_dest = dest_dir.join(dat_name);
-            let mut outfile = std::fs::File::create(&dat_dest)?;
-            std::io::copy(&mut entry, &mut outfile)?;
-            extracted_dats.push(dat_name.to_string());
+        Ok(())
+    };
+    if is_zip {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive))
+            .context("Downloaded archive is damaged")?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i)?;
+            if entry.is_file() {
+                let path = std::path::PathBuf::from(entry.name());
+                keep(&path, &mut entry)?;
+            }
         }
-    }
-
-    if !found_xray {
-        bail!("'xray' binary not found inside the zip archive");
-    }
-
-    for dat in &extracted_dats {
-        println!("  Extracted: {}", dat);
-    }
-
-    Ok(xray_dest)
-}
-
-/// Get the installed xray-core version string.
-pub fn get_installed_version() -> Option<String> {
-    let config = crate::services::storage::load_config().ok()?;
-    let xray_bin = crate::core::process::find_xray_binary(config.core.xray_path.as_deref()).ok()?;
-    let output = std::process::Command::new(&xray_bin)
-        .arg("version")
-        .output()
-        .ok()?;
-    if output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.lines().next().map(|s| s.to_string())
     } else {
-        None
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+        for entry in tar.entries().context("Downloaded archive is damaged")? {
+            let mut entry = entry.context("Downloaded archive is damaged")?;
+            if entry.header().entry_type().is_file() {
+                let path = entry.path()?.to_path_buf();
+                keep(&path, &mut entry)?;
+            }
+        }
     }
+    Ok(found)
 }
 
-/// Fetch the latest release tag from GitHub without downloading.
-pub async fn fetch_latest_version() -> Result<String> {
-    let (tag, _) = fetch_release(None).await?;
-    Ok(tag)
+/// Installs a core. `tag` is a release tag, `latest`, or `None` for the tested version.
+pub async fn install(
+    core: CoreType,
+    tag: Option<&str>,
+    on_progress: impl Fn(String),
+) -> Result<String> {
+    on_progress(format!("Fetching {} release info...", core));
+    let client = client()?;
+    let tag = match tag {
+        None => Some(recommended_version(core)),
+        Some("latest") => None,
+        Some(tag) => Some(tag),
+    };
+    let release = fetch_release(&client, repo(core)?, tag).await?;
+    let asset = asset_name(core, &release.tag)?;
+    let archive = release.download(&client, &asset, &on_progress).await?;
+
+    on_progress(format!("Installing {}...", core));
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let binary = match core {
+        CoreType::Singbox => format!("sing-box{}", suffix),
+        _ => format!("xray{}", suffix),
+    };
+    let files = extract(
+        &archive,
+        asset.ends_with(".zip"),
+        &[&binary, GEO_FILES[0], GEO_FILES[1]],
+    )?;
+
+    let bin_dir = paths::bin_dir();
+    std::fs::create_dir_all(&bin_dir)?;
+    let mut version = None;
+    for (name, data) in files {
+        if name == binary {
+            version = Some(replace_binary(&bin_dir, &name, &data)?);
+        } else if !bin_dir.join(&name).exists() {
+            paths::write_atomic(&bin_dir.join(&name), &data)?;
+        }
+    }
+    let version = version.with_context(|| format!("{} was not found in {}", binary, asset))?;
+    if !get_geo_files_status() {
+        update_geo_files(&on_progress).await?;
+    }
+    on_progress(format!("Installed: {}", version));
+    Ok(release.tag)
 }
 
-/// Check whether geo data files exist in the asset directory.
+/// Checks that the new binary runs before it replaces the old one.
+fn replace_binary(dir: &Path, name: &str, data: &[u8]) -> Result<String> {
+    // The name keeps its extension because Windows only runs *.exe
+    let fresh = dir.join(format!("new-{}", name));
+    let _ = std::fs::remove_file(&fresh);
+    std::fs::write(&fresh, data).context("Failed to write the new binary")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let version = match binary_version(&fresh) {
+        Ok(version) => version,
+        Err(e) => {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(e.context("The downloaded core does not run on this system"));
+        }
+    };
+
+    let target = dir.join(name);
+    if cfg!(windows) && target.exists() {
+        // A running .exe can be renamed but not overwritten
+        let old = dir.join(format!("old-{}", name));
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&target, &old).context("Failed to move the old core aside")?;
+    }
+    std::fs::rename(&fresh, &target).context("Failed to install the new core")?;
+    Ok(version)
+}
+
+fn binary_version(binary: &Path) -> Result<String> {
+    let output = process::run(Command::new(binary).arg("version"))?;
+    Ok(output.lines().next().unwrap_or("unknown").to_string())
+}
+
+pub fn get_installed_version(core: CoreType, config: &AppConfig) -> Option<String> {
+    binary_version(&manager::find_binary(core, config).ok()?).ok()
+}
+
 pub fn get_geo_files_status() -> bool {
-    let bin_dir = paths::bin_dir();
-    bin_dir.join("geoip.dat").exists() && bin_dir.join("geosite.dat").exists()
+    GEO_FILES.iter().all(|f| paths::bin_dir().join(f).exists())
 }
 
-/// Fetch the latest geo files release tag from GitHub.
+fn geo_version_file() -> std::path::PathBuf {
+    paths::bin_dir().join("geo.version")
+}
+
+/// Release the geo files came from; `None` when they are missing.
+pub fn get_geo_version() -> Option<String> {
+    get_geo_files_status().then(|| {
+        std::fs::read_to_string(geo_version_file()).unwrap_or_else(|_| "unknown".to_string())
+    })
+}
+
 pub async fn fetch_latest_geo_version() -> Result<String> {
-    let client = reqwest::Client::builder()
-        .user_agent("v2rayr-cli")
-        .build()?;
-
-    let resp: serde_json::Value = client
-        .get(GEO_GITHUB_API)
-        .send()
-        .await
-        .context("Failed to reach GitHub API for geo files")?
-        .json()
-        .await
-        .context("Failed to parse geo release response")?;
-
-    let tag = resp["tag_name"]
-        .as_str()
-        .context("Missing tag_name in geo release")?
-        .to_string();
-
-    Ok(tag)
+    Ok(fetch_release(&client()?, GEO_REPO, None).await?.tag)
 }
 
-/// Download geoip.dat and geosite.dat from the latest Loyalsoldier release.
 pub async fn update_geo_files(on_progress: impl Fn(String)) -> Result<String> {
-    let bin_dir = paths::bin_dir();
-    std::fs::create_dir_all(&bin_dir)?;
-
-    let tag = fetch_latest_geo_version().await?;
-    let base_url = format!("https://github.com/{}/releases/latest/download", GEO_REPO);
-
-    download_file(
-        &format!("{}/geoip.dat", base_url),
-        &bin_dir.join("geoip.dat"),
-        "geoip.dat",
-        &on_progress,
-    )
-    .await?;
-
-    download_file(
-        &format!("{}/geosite.dat", base_url),
-        &bin_dir.join("geosite.dat"),
-        "geosite.dat",
-        &on_progress,
-    )
-    .await?;
-
-    Ok(tag)
+    let client = client()?;
+    let release = fetch_release(&client, GEO_REPO, None).await?;
+    for name in GEO_FILES {
+        let data = release.download(&client, name, &on_progress).await?;
+        paths::write_atomic(&paths::bin_dir().join(name), &data)?;
+    }
+    paths::write_atomic(&geo_version_file(), release.tag.as_bytes())?;
+    on_progress(format!("Geo files updated to {}", release.tag));
+    Ok(release.tag)
 }
 
-/// Install xray-core: download and extract to bin directory.
-pub async fn install(version: Option<&str>, on_progress: impl Fn(String)) -> Result<String> {
-    on_progress("Fetching release info...".to_string());
-    let (tag, download_url) = fetch_release(version).await?;
-    on_progress(format!("Release: {} — starting download...", tag));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
 
-    let bin_dir = paths::bin_dir();
-    std::fs::create_dir_all(&bin_dir)?;
+    #[test]
+    fn extracts_only_wanted_files_from_both_formats() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in ["dir/xray", "../evil", "README.md"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"data").unwrap();
+        }
+        let zip = zip.finish().unwrap().into_inner();
+        let files = extract(&zip, true, &["xray"]).unwrap();
+        assert_eq!(files, vec![("xray".to_string(), b"data".to_vec())]);
 
-    let zip_path = bin_dir.join("xray-download.zip");
-
-    download_file(&download_url, &zip_path, &asset_name()?, &on_progress).await?;
-
-    on_progress("Extracting xray-core...".to_string());
-    let xray_path = extract_xray_from_zip(&zip_path, &bin_dir)?;
-
-    let _ = std::fs::remove_file(&zip_path);
-
-    on_progress(format!("Verifying {}...", xray_path.display()));
-    let output = std::process::Command::new(&xray_path)
-        .arg("version")
-        .output()
-        .context("Failed to run installed xray-core")?;
-
-    if output.status.success() {
-        let version_str = String::from_utf8_lossy(&output.stdout);
-        let first_line = version_str.lines().next().unwrap_or("unknown");
-        on_progress(format!("Installed: {}", first_line));
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4);
+        tar.append_data(&mut header, "sing-box-1/sing-box", &b"data"[..])
+            .unwrap();
+        let tar = tar.into_inner().unwrap().finish().unwrap();
+        assert_eq!(extract(&tar, false, &["sing-box"]).unwrap().len(), 1);
+        assert!(extract(b"junk", false, &["sing-box"]).is_err());
     }
-
-    Ok(tag)
 }
