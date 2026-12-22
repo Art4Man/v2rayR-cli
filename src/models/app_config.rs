@@ -1,7 +1,7 @@
 use crate::models::profile::CoreType;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     #[serde(default)]
     pub inbound: InboundConfig,
@@ -21,18 +21,50 @@ pub struct AppConfig {
     pub logging: LoggingConfig,
 }
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            inbound: InboundConfig::default(),
-            core: CoreConfig::default(),
-            dns: DnsConfig::default(),
-            general: GeneralConfig::default(),
-            routing: RoutingPrefs::default(),
-            fragment: FragmentConfig::default(),
-            ping: PingConfig::default(),
-            logging: LoggingConfig::default(),
+pub const LOG_LEVELS: &[&str] = &["debug", "info", "warning", "error", "none"];
+pub const QUERY_STRATEGIES: &[&str] = &["UseIP", "UseIPv4", "UseIPv6"];
+pub const DOMAIN_STRATEGIES: &[&str] = &["AsIs", "IPIfNonMatch", "IPOnDemand"];
+
+impl AppConfig {
+    /// Checks values that serde accepts but the cores would not.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let one_of = |key: &str, value: &str, valid: &[&str]| {
+            if valid.contains(&value) {
+                return Ok(());
+            }
+            anyhow::bail!("Invalid {}: '{}'. Valid: {}", key, value, valid.join(", "))
+        };
+        one_of("core.log_level", &self.core.log_level, LOG_LEVELS)?;
+        one_of(
+            "dns.query_strategy",
+            &self.dns.query_strategy,
+            QUERY_STRATEGIES,
+        )?;
+        one_of(
+            "routing.domain_strategy",
+            &self.routing.domain_strategy,
+            DOMAIN_STRATEGIES,
+        )?;
+        for protocol in &self.inbound.dest_override {
+            one_of(
+                "inbound.dest_override",
+                protocol,
+                &["http", "tls", "quic", "fakedns"],
+            )?;
         }
+        let mut ports = vec![self.inbound.socks_port, self.inbound.http_port];
+        if self.core.enable_stats_api {
+            ports.push(self.core.stats_api_port);
+        }
+        for (i, port) in ports.iter().enumerate() {
+            if *port == 0 || ports[..i].contains(port) {
+                anyhow::bail!("The SOCKS, HTTP and stats ports must be different and not 0");
+            }
+        }
+        if self.core.default_core == CoreType::Mihomo {
+            anyhow::bail!("The mihomo core is not supported. Use xray or singbox");
+        }
+        Ok(())
     }
 }
 

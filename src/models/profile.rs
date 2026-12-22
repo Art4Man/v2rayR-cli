@@ -24,8 +24,7 @@ impl CoreType {
     pub fn next(self) -> Option<Self> {
         match self {
             Self::Xray => Some(Self::Singbox),
-            Self::Singbox => Some(Self::Mihomo),
-            Self::Mihomo => None,
+            Self::Singbox | Self::Mihomo => None,
         }
     }
 
@@ -49,6 +48,9 @@ pub enum ConfigType {
     Http,
     Hysteria2,
     Tuic,
+    WireGuard,
+    AnyTls,
+    Group,
 }
 
 impl fmt::Display for ConfigType {
@@ -62,6 +64,9 @@ impl fmt::Display for ConfigType {
             Self::Http => write!(f, "http"),
             Self::Hysteria2 => write!(f, "hysteria2"),
             Self::Tuic => write!(f, "tuic"),
+            Self::WireGuard => write!(f, "wireguard"),
+            Self::AnyTls => write!(f, "anytls"),
+            Self::Group => write!(f, "group"),
         }
     }
 }
@@ -78,18 +83,22 @@ impl ConfigType {
             Self::Http => "http",
             Self::Hysteria2 => "hysteria2",
             Self::Tuic => "tuic",
+            Self::WireGuard => "wireguard",
+            Self::AnyTls => "anytls",
+            Self::Group => "group",
         }
     }
 
     /// Returns true if this protocol requires sing-box core.
     pub fn requires_singbox(&self) -> bool {
-        matches!(self, Self::Hysteria2 | Self::Tuic)
+        matches!(self, Self::Hysteria2 | Self::Tuic | Self::AnyTls)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Network {
+    #[default]
     Tcp,
     Kcp,
     Ws,
@@ -115,15 +124,10 @@ impl fmt::Display for Network {
     }
 }
 
-impl Default for Network {
-    fn default() -> Self {
-        Self::Tcp
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamSecurity {
+    #[default]
     None,
     Tls,
     Reality,
@@ -139,13 +143,7 @@ impl fmt::Display for StreamSecurity {
     }
 }
 
-impl Default for StreamSecurity {
-    fn default() -> Self {
-        Self::None
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProfileItem {
     pub id: String,
     pub config_type: ConfigType,
@@ -215,6 +213,47 @@ pub struct ProfileItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_relay_mode: Option<String>,
 
+    /// TUIC user id (the TUIC password lives in `password`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+    /// VLESS post-quantum encryption string; `none` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhttp_extra: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_cert_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_verify: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_authority: Option<String>,
+    /// Hysteria2 port hopping, e.g. `20000-30000`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hop_ports: Option<String>,
+    /// SIP002 plugin string, e.g. `obfs-local;obfs=http`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ss_plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_address: Option<String>,
+    /// Three comma separated bytes (Cloudflare WARP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_reserved: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_preshared_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_mtu: Option<u32>,
+    /// Id of a server this one is dialed through (proxy chain).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Server ids belonging to a `ConfigType::Group`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+    /// Subscription whose servers all belong to a `ConfigType::Group`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_sub: Option<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -263,6 +302,22 @@ impl ProfileItem {
             down_mbps: None,
             congestion_control: None,
             udp_relay_mode: None,
+            uuid: None,
+            encryption: None,
+            xhttp_extra: None,
+            pinned_cert_sha256: None,
+            ech: None,
+            mldsa65_verify: None,
+            grpc_authority: None,
+            hop_ports: None,
+            ss_plugin: None,
+            wg_address: None,
+            wg_reserved: None,
+            wg_preshared_key: None,
+            wg_mtu: None,
+            via: None,
+            members: Vec::new(),
+            member_sub: None,
             subscription_id: None,
             latency: None,
             speed: None,
@@ -287,15 +342,88 @@ impl ProfileItem {
         if let Some(core) = self.core_override {
             return core;
         }
-        if self.config_type.requires_singbox() {
+        if self.requires_singbox() {
             return CoreType::Singbox;
+        }
+        if matches!(self.network, Network::Xhttp | Network::Kcp)
+            || self.encryption.is_some()
+            || self.pinned_cert_sha256.is_some()
+            || self.mldsa65_verify.is_some()
+        {
+            return CoreType::Xray;
         }
         default_core
     }
 
-    /// Returns true if a raw config exists for any core.
-    pub fn has_raw_config(&self) -> bool {
-        self.raw_xray.is_some() || self.raw_singbox.is_some() || self.raw_mihomo.is_some()
+    /// Current Xray removed certificate-skipping, H2, QUIC, and unencrypted connections to
+    /// public servers, and it never had Shadowsocks plugins.
+    fn requires_singbox(&self) -> bool {
+        self.config_type.requires_singbox()
+            || self.ss_plugin.is_some()
+            || matches!(self.network, Network::H2 | Network::Quic)
+            || (!matches!(self.network, Network::Xhttp | Network::Kcp)
+                && (self.skips_cert_check() || self.is_unencrypted_to_public()))
+    }
+
+    fn skips_cert_check(&self) -> bool {
+        self.allow_insecure
+            && self.pinned_cert_sha256.is_none()
+            && self.stream_security == StreamSecurity::Tls
+    }
+
+    fn is_unencrypted_to_public(&self) -> bool {
+        let is_local = match self.address.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(ip)) => {
+                ip.is_private() || ip.is_loopback() || ip.is_link_local()
+            }
+            Ok(std::net::IpAddr::V6(ip)) => {
+                ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+            }
+            Err(_) => self.address == "localhost",
+        };
+        matches!(self.config_type, ConfigType::VLESS | ConfigType::Trojan)
+            && self.stream_security == StreamSecurity::None
+            && self.encryption.is_none()
+            && !is_local
+    }
+
+    /// Whether both profiles describe the same server. Names, test results and settings the
+    /// user adds locally (core, chain, multiplexing, custom configs) do not count.
+    pub fn same_endpoint(&self, other: &Self) -> bool {
+        self.port == other.port
+            && self.address == other.address
+            && self.password == other.password
+            && self.without_local_settings() == other.without_local_settings()
+    }
+
+    fn without_local_settings(&self) -> Self {
+        Self {
+            id: String::new(),
+            remarks: String::new(),
+            core_override: None,
+            raw_xray: None,
+            raw_singbox: None,
+            raw_mihomo: None,
+            via: None,
+            mux_enabled: false,
+            mux_concurrency: None,
+            subscription_id: None,
+            latency: None,
+            speed: None,
+            sort_order: 0,
+            created_at: 0,
+            updated_at: 0,
+            ..self.clone()
+        }
+    }
+
+    /// Whether one of the two profiles can be deleted without losing anything.
+    pub fn is_duplicate_of(&self, other: &Self) -> bool {
+        self.same_endpoint(other)
+            && self.via == other.via
+            && self.core_override == other.core_override
+            && self.raw_xray == other.raw_xray
+            && self.raw_singbox == other.raw_singbox
     }
 
     /// Returns the raw config for the given core type, if any.

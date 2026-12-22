@@ -10,6 +10,7 @@ pub struct SubItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Minutes between automatic updates; never updated automatically when unset.
     pub auto_update_interval: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_updated: Option<i64>,
@@ -36,5 +37,16 @@ impl SubItem {
             filter: None,
             profile_count: 0,
         }
+    }
+
+    /// Whether the automatic update interval has passed.
+    pub fn is_due(&self, now: i64) -> bool {
+        let Some(minutes) = self.auto_update_interval.filter(|m| *m > 0) else {
+            return false;
+        };
+        let next = self
+            .last_updated
+            .map_or(0, |t| t.saturating_add_unsigned(minutes.saturating_mul(60)));
+        self.enabled && now >= next
     }
 }
