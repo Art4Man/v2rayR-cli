@@ -1,6 +1,7 @@
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::utils::base64_util;
 use anyhow::{bail, Context, Result};
+use qrcode::{render::unicode::Dense1x2, QrCode};
 
 /// Parse a share link URI into a ProfileItem.
 pub fn parse(uri: &str) -> Result<ProfileItem> {
@@ -652,6 +653,18 @@ fn build_link(
         query.join("&"),
         url_encode(&profile.remarks)
     )
+}
+
+/// Renders a QR code with block characters, dark on light so that phones can read it.
+pub fn qr_text(link: &str) -> Result<String> {
+    let code = QrCode::with_error_correction_level(link, qrcode::EcLevel::L)
+        .ok()
+        .context("The link is too long for a QR code")?;
+    Ok(code
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Dark)
+        .light_color(Dense1x2::Light)
+        .build())
 }
 
 #[cfg(test)]

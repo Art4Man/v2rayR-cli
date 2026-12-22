@@ -52,7 +52,7 @@ pub fn handle_import(uris: Vec<String>, clipboard: bool, file: Option<String>) -
     Ok(())
 }
 
-pub fn handle_export(servers: Vec<String>, all: bool) -> Result<()> {
+pub fn handle_export(servers: Vec<String>, all: bool, qr: bool) -> Result<()> {
     let profiles = if all || servers.is_empty() {
         storage::load_servers()?
     } else {
@@ -69,10 +69,26 @@ pub fn handle_export(servers: Vec<String>, all: bool) -> Result<()> {
     }
 
     for profile in &profiles {
-        match share_link::to_link(profile) {
-            Ok(link) => println!("{}", link),
+        let result = share_link::to_link(profile).and_then(|link| {
+            Ok(match qr {
+                true => format!(
+                    "{}\n{}",
+                    profile.label(),
+                    black_on_white(&share_link::qr_text(&link)?)
+                ),
+                false => link,
+            })
+        });
+        match result {
+            Ok(text) => println!("{}", text),
             Err(e) => eprintln!("# Cannot export '{}': {:#}", profile.label(), e),
         }
     }
     Ok(())
+}
+
+/// Scanners need dark modules on a light background, whatever the terminal theme is.
+fn black_on_white(qr: &str) -> String {
+    let line = |l| format!("\x1b[38;5;16;48;5;231m{}\x1b[0m\n", l);
+    qr.lines().map(line).collect()
 }

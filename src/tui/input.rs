@@ -25,7 +25,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("a / e / x", "add / edit / delete"),
             ("Space / A / Esc", "mark / mark all shown / clear marks"),
             ("n", "group the marked servers, uses the fastest"),
-            ("Ctrl+V / y", "paste / copy link"),
+            ("Ctrl+V / y / Q", "paste / copy link / show QR code"),
             ("/ / s", "search / sort"),
             ("D", "remove duplicates"),
             ("Ctrl+R / Ctrl+T", "TCP ping: selected / all shown"),
@@ -81,7 +81,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Form => handle_form(app, key),
         Mode::Search => handle_search(app, key),
         Mode::Rulesets => handle_rulesets(app, key),
-        Mode::Help => app.mode = Mode::Normal,
+        Mode::Help | Mode::Qr(..) => app.mode = Mode::Normal,
     }
 }
 
@@ -189,6 +189,7 @@ fn handle_server(app: &mut App, code: KeyCode) {
         KeyCode::Char('e') => app.open_edit_form(),
         KeyCode::Char('x') | KeyCode::Delete => app.delete_selected(),
         KeyCode::Char('y') => app.copy_links(),
+        KeyCode::Char('Q') => app.show_qr(),
         KeyCode::Char('p') => app.test_servers(false, true),
         KeyCode::Char('P') => app.test_servers(true, true),
         KeyCode::Char('C') => app.cycle_core(),

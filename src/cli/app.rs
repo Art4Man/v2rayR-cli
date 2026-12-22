@@ -92,6 +92,10 @@ pub enum Commands {
         /// Export all servers
         #[arg(long)]
         all: bool,
+
+        /// Show QR codes for scanning with a phone
+        #[arg(long)]
+        qr: bool,
     },
 
     /// Manage the xray and sing-box cores

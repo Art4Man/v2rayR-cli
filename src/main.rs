@@ -65,8 +65,8 @@ async fn main() -> anyhow::Result<()> {
             cli::handlers::import_export::handle_import(uris, clipboard, file)?;
         }
 
-        Commands::Export { servers, all } => {
-            cli::handlers::import_export::handle_export(servers, all)?;
+        Commands::Export { servers, all, qr } => {
+            cli::handlers::import_export::handle_export(servers, all, qr)?;
         }
 
         Commands::Core { command } => {

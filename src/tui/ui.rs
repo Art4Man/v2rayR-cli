@@ -5,7 +5,7 @@ use crate::tui::app::{App, Mode, SortMode, Status, Tab, COMPONENTS};
 use crate::tui::form::{Field, Form};
 use crate::tui::input::HELP;
 use crate::utils::paths;
-use crate::utils::text::local_time;
+use crate::utils::text::{local_time, truncate};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Clear, Paragraph, Row, Table, Tabs, Wrap};
 
@@ -49,6 +49,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         Mode::Rulesets => draw_rulesets(f, app),
         Mode::Help => draw_help(f, app.tab),
+        Mode::Qr(title, qr) => draw_qr(f, title, qr),
         _ => {}
     }
 }
@@ -74,7 +75,7 @@ fn hints_for(app: &App) -> &'static str {
         (Mode::Form, _) => " ↑↓ move  ←→ change  F2 or Ctrl+S save  Esc cancel",
         (Mode::Search, _) => " Type to filter  ↑↓ move  Enter keep  Esc clear",
         (Mode::Rulesets, _) => " ↑↓ move  Enter choose  Esc cancel",
-        (Mode::Help, _) => " Press any key to close",
+        (Mode::Help | Mode::Qr(..), _) => " Press any key to close",
         (_, Tab::Servers) => {
             " Enter connect  d disconnect  p delay  Space mark  / search  t TUN  S proxy  ? all keys"
         }
@@ -576,6 +577,28 @@ fn draw_help(f: &mut Frame, tab: Tab) {
     let area = popup(f, 78, lines.len() as u16 + 2);
     let block = Block::bordered().title(" Keys ");
     f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+fn draw_qr(f: &mut Frame, title: &str, qr: &str) {
+    let width = qr.lines().next().map_or(0, |l| l.chars().count()) as u16;
+    let height = qr.lines().count() as u16;
+    let screen = f.area();
+    if width > screen.width || height > screen.height {
+        let area = popup(f, 60, 4);
+        let text = format!("The code needs {} columns and {} lines.", width, height);
+        let block = Block::bordered().title(" Terminal too small ");
+        f.render_widget(Paragraph::new(text).block(block), area);
+        return;
+    }
+    let area = popup(f, width, height);
+    // Fixed colours: scanners need dark modules on a light background in any theme
+    let style = Style::new().fg(Color::Black).bg(Color::White);
+    f.render_widget(Paragraph::new(qr.to_string()).style(style), area);
+    if area.y > 0 {
+        let above = Rect::new(area.x, area.y - 1, area.width, 1);
+        f.render_widget(Clear, above);
+        f.render_widget(Paragraph::new(truncate(title, width as usize)), above);
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {

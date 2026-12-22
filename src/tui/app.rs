@@ -45,6 +45,8 @@ pub enum Mode {
     Search,
     Rulesets,
     Help,
+    /// Title and QR code text
+    Qr(String, String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1217,6 +1219,16 @@ impl App {
             .context("Failed to write to the clipboard");
         if self.check(result).is_some() {
             self.notify(format!("Copied {} link(s)", links.len()));
+        }
+    }
+
+    pub fn show_qr(&mut self) {
+        let Some(server) = self.selected_server().cloned() else {
+            return;
+        };
+        let qr = share_link::to_link(&server).and_then(|link| share_link::qr_text(&link));
+        if let Some(qr) = self.check(qr) {
+            self.mode = Mode::Qr(server.label(), qr);
         }
     }
 
