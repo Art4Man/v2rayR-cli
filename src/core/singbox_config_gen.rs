@@ -1,510 +1,697 @@
+use crate::core::geodat;
+use crate::core::plan::{Node, Plan};
+use crate::core::xray_config_gen::{wireguard_addresses, wireguard_reserved};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
-use crate::models::routing::RoutingRuleset;
-use crate::services::storage;
-use anyhow::{bail, Result};
+use crate::models::routing::RoutingRule;
+use crate::utils::paths;
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::net::IpAddr;
 
-const FAKEIP_RANGE: &str = "198.18.0.0/15";
+const PROBE_INTERVAL: &str = "1m";
 
-/// Generate a sing-box JSON config from a ProfileItem and AppConfig.
-pub fn generate(profile: &ProfileItem, config: &AppConfig) -> Result<serde_json::Value> {
-    let mut sb = serde_json::json!({});
+pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
+    let mut outbounds = Vec::new();
+    let mut endpoints = Vec::new();
+    for (i, node) in plan.nodes.iter().enumerate() {
+        push_node(&mut outbounds, &mut endpoints, node, &plan.tag(i), config)?;
+    }
+    if plan.is_group() {
+        let tags: Vec<String> = (0..plan.nodes.len()).map(|i| plan.tag(i)).collect();
+        outbounds.push(json!({
+            "type": "urltest",
+            "tag": "proxy",
+            "outbounds": tags,
+            "url": config.ping.effective_url(),
+            "interval": PROBE_INTERVAL
+        }));
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
-    sb["log"] = build_log(config);
-    sb["dns"] = build_dns(config);
-    sb["inbounds"] = build_inbounds(config);
-
-    let proxy_outbound = build_proxy_outbound(profile)?;
-    let direct_outbound = serde_json::json!({ "type": "direct", "tag": "direct" });
-    let block_outbound = serde_json::json!({ "type": "block", "tag": "block" });
-
-    sb["outbounds"] = match config.routing.routing_mode {
-        RoutingMode::Rule | RoutingMode::Global => {
-            serde_json::json!([proxy_outbound, direct_outbound, block_outbound])
+    let mut rule_sets = RuleSets::default();
+    let dns = build_dns(plan, config, &mut rule_sets)?;
+    let mut rules = Vec::new();
+    if config.inbound.sniffing {
+        rules.push(json!({ "action": "sniff" }));
+    }
+    let mut resolve = config.routing.domain_strategy != "AsIs";
+    for rule in &plan.rules {
+        if resolve && rule.ip.is_some() {
+            rules.push(json!({ "action": "resolve" }));
+            resolve = false;
         }
-        RoutingMode::Direct => {
-            serde_json::json!([direct_outbound, proxy_outbound, block_outbound])
-        }
+        rules.push(build_rule(rule, &mut rule_sets)?);
+    }
+
+    let last = if config.routing.routing_mode == RoutingMode::Direct {
+        "direct"
+    } else {
+        "proxy"
     };
-
-    sb["route"] = build_route(config)?;
-
-    // Clash API for traffic stats
+    let mut sb = json!({
+        "log": build_log(config),
+        "dns": dns,
+        "inbounds": build_inbounds(config),
+        "outbounds": outbounds,
+        "route": {
+            "rules": rules,
+            "rule_set": rule_sets.0,
+            "final": last,
+            "default_domain_resolver": "direct-dns"
+        }
+    });
+    if !endpoints.is_empty() {
+        sb["endpoints"] = json!(endpoints);
+    }
     if config.core.enable_stats_api {
-        sb["experimental"] = serde_json::json!({
+        sb["experimental"] = json!({
             "clash_api": {
-                "external_controller": format!("127.0.0.1:{}", config.core.stats_api_port)
+                "external_controller": format!("127.0.0.1:{}", config.core.stats_api_port),
+                "access_control_allow_origin": ["http://127.0.0.1"]
             }
         });
     }
-
     Ok(sb)
 }
 
-fn build_log(config: &AppConfig) -> serde_json::Value {
+/// One SOCKS inbound per server, so many servers can be measured with a single core process.
+pub fn generate_probe(plans: &[(Plan, u16)], config: &AppConfig) -> Result<Value> {
+    let mut inbounds = Vec::new();
+    let mut outbounds = Vec::new();
+    let mut endpoints = Vec::new();
+    let mut rules = Vec::new();
+    for (i, (plan, port)) in plans.iter().enumerate() {
+        let node = plan.nodes.first().context("Empty plan")?;
+        let tag = format!("probe-{}", i);
+        push_node(&mut outbounds, &mut endpoints, node, &tag, config)?;
+        inbounds.push(json!({
+            "type": "socks",
+            "tag": format!("in-{}", i),
+            "listen": "127.0.0.1",
+            "listen_port": port
+        }));
+        rules.push(json!({ "inbound": [format!("in-{}", i)], "outbound": tag }));
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+    Ok(json!({
+        "log": { "level": "warn" },
+        "dns": { "servers": [bootstrap_server(config)?] },
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "endpoints": endpoints,
+        "route": { "rules": rules, "final": "direct", "default_domain_resolver": "direct-dns" }
+    }))
+}
+
+/// System-wide TUN front end. It hands all traffic to the local SOCKS port of whichever core
+/// is running, which keeps TUN independent of the server's protocol and identical on every OS.
+pub fn generate_tun(
+    plan: &Plan,
+    config: &AppConfig,
+    core_binary: &std::path::Path,
+) -> Result<Value> {
+    let mut rule_sets = RuleSets::default();
+    let mut dns = build_dns(plan, config, &mut rule_sets)?;
+    if config.dns.fake_ip {
+        if let Some(servers) = dns["servers"].as_array_mut() {
+            servers.push(json!({
+                "type": "fakeip",
+                "tag": "fakeip",
+                "inet4_range": "198.18.0.0/15",
+                "inet6_range": "fc00::/18"
+            }));
+        }
+        if let Some(rules) = dns["rules"].as_array_mut() {
+            rules.push(json!({ "query_type": ["A", "AAAA"], "server": "fakeip" }));
+        }
+    }
+
+    let addresses = plan.server_addresses();
+    let (ips, domains) = split_hosts(&addresses);
+    let mut rules = vec![
+        // Traffic of the core itself must bypass the tunnel or it would loop forever
+        json!({
+            "process_name": ["xray", "xray.exe", "sing-box", "sing-box.exe"],
+            "outbound": "direct"
+        }),
+        json!({ "process_path": [core_binary], "outbound": "direct" }),
+    ];
+    if !ips.is_empty() {
+        rules.push(json!({ "ip_cidr": ips, "outbound": "direct" }));
+    }
+    rules.push(json!({ "action": "sniff" }));
+    rules.push(json!({
+        "type": "logical",
+        "mode": "or",
+        "rules": [{ "protocol": "dns" }, { "port": 53 }],
+        "action": "hijack-dns"
+    }));
+    if !domains.is_empty() {
+        rules.push(json!({ "domain": domains, "outbound": "direct" }));
+    }
+    rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
+
+    Ok(json!({
+        "log": {
+            "level": "warn",
+            "timestamp": true,
+            "output": paths::log_dir().join("tun.log")
+        },
+        "dns": dns,
+        "inbounds": [{
+            "type": "tun",
+            "tag": "tun-in",
+            "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
+            "auto_route": true,
+            "strict_route": true
+        }],
+        "outbounds": [
+            {
+                "type": "socks",
+                "tag": "proxy",
+                "server": "127.0.0.1",
+                "server_port": config.inbound.socks_port
+            },
+            { "type": "direct", "tag": "direct" }
+        ],
+        "route": {
+            "rules": rules,
+            "rule_set": rule_sets.0,
+            "final": "proxy",
+            "auto_detect_interface": true,
+            "find_process": true,
+            "default_domain_resolver": "direct-dns"
+        }
+    }))
+}
+
+fn split_hosts(hosts: &[String]) -> (Vec<&String>, Vec<&String>) {
+    hosts.iter().partition(|h| h.parse::<IpAddr>().is_ok())
+}
+
+fn push_node(
+    outbounds: &mut Vec<Value>,
+    endpoints: &mut Vec<Value>,
+    node: &Node,
+    tag: &str,
+    config: &AppConfig,
+) -> Result<()> {
+    let mut push = |profile: &ProfileItem, tag: &str, detour: Option<&str>| -> Result<()> {
+        let mut outbound = build_outbound(profile, tag, config)?;
+        if let Some(detour) = detour {
+            outbound["detour"] = json!(detour);
+        }
+        if outbound["type"] == "wireguard" {
+            endpoints.push(outbound);
+        } else {
+            outbounds.push(outbound);
+        }
+        Ok(())
+    };
+    match &node.via {
+        Some(via) => {
+            let front = format!("front-{}", tag);
+            push(&node.profile, tag, Some(&front))?;
+            push(via, &front, None)
+        }
+        None => push(&node.profile, tag, None),
+    }
+}
+
+fn build_log(config: &AppConfig) -> Value {
     let level = match config.core.log_level.as_str() {
         "debug" => "debug",
         "info" => "info",
-        "warning" | "warn" => "warn",
         "error" | "none" => "error",
         _ => "warn",
     };
-    serde_json::json!({
-        "level": level,
-        "timestamp": true,
-        "output": crate::utils::paths::access_log_file().to_string_lossy().into_owned()
-    })
+    json!({ "level": level, "timestamp": true, "output": paths::access_log_file() })
 }
 
-fn build_dns(config: &AppConfig) -> serde_json::Value {
-    let mut servers = vec![];
-    let mut rules = vec![];
-
-    // Remote DNS for proxied domains
-    if !config.dns.remote_dns.is_empty() {
-        servers.push(serde_json::json!({
-            "tag": "remote",
-            "address": config.dns.remote_dns,
-            "detour": "proxy"
-        }));
+/// Resolver that needs no other resolver, used for server names and DoH host names.
+fn bootstrap_server(config: &AppConfig) -> Result<Value> {
+    let candidates = [
+        config.dns.bootstrap_dns.as_deref(),
+        Some(config.dns.direct_dns.as_str()),
+    ];
+    for address in candidates.into_iter().flatten() {
+        if let Ok(server) = dns_server("direct-dns", address) {
+            if server["domain_resolver"].is_null() {
+                return Ok(server);
+            }
+        }
     }
-
-    // Direct DNS for direct domains
-    if !config.dns.direct_dns.is_empty() {
-        servers.push(serde_json::json!({
-            "tag": "direct-dns",
-            "address": config.dns.direct_dns,
-            "detour": "direct"
-        }));
-        rules.push(serde_json::json!({
-            "rule_set": ["geosite-cn"],
-            "server": "direct-dns"
-        }));
-    }
-
-    if servers.is_empty() {
-        servers.push(serde_json::json!({
-            "tag": "default",
-            "address": "1.1.1.1"
-        }));
-    }
-
-    let mut dns = serde_json::json!({
-        "servers": servers,
-        "rules": rules
-    });
-
-    if config.dns.fake_ip {
-        dns["fakeip"] = serde_json::json!({
-            "enabled": true,
-            "inet4_range": FAKEIP_RANGE
-        });
-    }
-
-    dns
+    Ok(json!({ "type": "local", "tag": "direct-dns" }))
 }
 
-fn build_inbounds(config: &AppConfig) -> serde_json::Value {
+/// Parses `1.1.1.1`, `tcp://1.1.1.1:53`, `https://host/path`, `tls://host`, `quic://`, `h3://`.
+fn dns_server(tag: &str, address: &str) -> Result<Value> {
+    let address = address.trim();
+    if address.is_empty() {
+        bail!("Empty DNS server");
+    }
+    if matches!(address, "local" | "localhost") {
+        return Ok(json!({ "type": "local", "tag": tag }));
+    }
+    let with_scheme = if address.contains("://") {
+        address.to_string()
+    } else if address.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("udp://[{}]", address)
+    } else {
+        format!("udp://{}", address)
+    };
+    // Xray's `https+local://` means "query directly"; the detour already decides that here
+    let with_scheme = with_scheme.replacen("+local://", "://", 1);
+    let (scheme, rest) = with_scheme.split_once("://").unwrap_or_default();
+    if !matches!(scheme, "udp" | "tcp" | "tls" | "https" | "quic" | "h3") {
+        bail!("Unsupported DNS server: {}", address);
+    }
+    // `url` only exposes default ports and hosts properly for http(s)
+    let url = url::Url::parse(&format!("http://{}", rest))
+        .with_context(|| format!("Invalid DNS server: {}", address))?;
+    let host = url
+        .host_str()
+        .with_context(|| format!("Invalid DNS server: {}", address))?
+        .trim_matches(['[', ']']);
+
+    let mut server = json!({ "type": scheme, "tag": tag, "server": host });
+    if let Some(port) = url.port() {
+        server["server_port"] = json!(port);
+    }
+    if matches!(scheme, "https" | "h3") && url.path().len() > 1 {
+        server["path"] = json!(url.path());
+    }
+    if host.parse::<IpAddr>().is_err() {
+        server["domain_resolver"] = json!("direct-dns");
+    }
+    Ok(server)
+}
+
+fn build_dns(plan: &Plan, config: &AppConfig, rule_sets: &mut RuleSets) -> Result<Value> {
+    let mut servers = vec![bootstrap_server(config)?];
+    let mut rules = Vec::new();
+
+    let hosts = plan.server_addresses();
+    let (_, domains) = split_hosts(&hosts);
+    if !domains.is_empty() {
+        rules.push(json!({ "domain": domains, "server": "direct-dns" }));
+    }
+    for rule in plan.rules.iter().filter(|r| r.outbound_tag == "direct") {
+        if let Some(domains) = &rule.domain {
+            let mut matcher = domain_matcher(domains, rule_sets)?;
+            matcher["server"] = json!("direct-dns");
+            rules.push(matcher);
+        }
+    }
+
+    let proxied = config.routing.routing_mode != RoutingMode::Direct;
+    let last = if proxied && !config.dns.remote_dns.trim().is_empty() {
+        let mut remote = dns_server("remote-dns", &config.dns.remote_dns)?;
+        remote["detour"] = json!("proxy");
+        servers.push(remote);
+        "remote-dns"
+    } else {
+        "direct-dns"
+    };
+
+    let strategy = match config.dns.query_strategy.as_str() {
+        "UseIPv4" => "ipv4_only",
+        "UseIPv6" => "ipv6_only",
+        _ => "prefer_ipv4",
+    };
+    Ok(json!({ "servers": servers, "rules": rules, "final": last, "strategy": strategy }))
+}
+
+fn build_inbounds(config: &AppConfig) -> Value {
     let listen = if config.inbound.allow_lan {
         "0.0.0.0"
     } else {
         "127.0.0.1"
     };
-
-    let mut inbounds = vec![
-        serde_json::json!({
+    json!([
+        {
             "type": "socks",
             "tag": "socks-in",
             "listen": listen,
-            "listen_port": config.inbound.socks_port,
-            "sniff": config.inbound.sniffing
-        }),
-        serde_json::json!({
+            "listen_port": config.inbound.socks_port
+        },
+        {
             "type": "http",
             "tag": "http-in",
             "listen": listen,
-            "listen_port": config.inbound.http_port,
-            "sniff": config.inbound.sniffing
-        }),
-    ];
-
-    if config.general.tun_mode {
-        let tproxy_port = config.inbound.socks_port.wrapping_add(100);
-        inbounds.push(serde_json::json!({
-            "type": "redirect",
-            "tag": "tproxy-in",
-            "listen": "127.0.0.1",
-            "listen_port": tproxy_port,
-            "sniff": true
-        }));
-    }
-
-    serde_json::json!(inbounds)
-}
-
-fn build_proxy_outbound(profile: &ProfileItem) -> Result<serde_json::Value> {
-    match profile.config_type {
-        ConfigType::VMess => build_vmess(profile),
-        ConfigType::VLESS => build_vless(profile),
-        ConfigType::Shadowsocks => build_ss(profile),
-        ConfigType::Trojan => build_trojan(profile),
-        ConfigType::Hysteria2 => build_hysteria2(profile),
-        ConfigType::Tuic => build_tuic(profile),
-        ConfigType::Socks => build_socks(profile),
-        ConfigType::Http => build_http(profile),
-    }
-}
-
-fn build_vmess(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "vmess",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port,
-        "uuid": profile.password,
-        "security": "auto",
-        "alter_id": 0
-    });
-    apply_transport(&mut ob, profile);
-    apply_tls(&mut ob, profile);
-    apply_mux(&mut ob, profile);
-    Ok(ob)
-}
-
-fn build_vless(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "vless",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port,
-        "uuid": profile.password
-    });
-    apply_transport(&mut ob, profile);
-    apply_tls(&mut ob, profile);
-    apply_mux(&mut ob, profile);
-    Ok(ob)
-}
-
-fn build_ss(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let method = profile.username.as_deref().unwrap_or("aes-256-gcm");
-    let mut ob = serde_json::json!({
-        "type": "shadowsocks",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port,
-        "method": method,
-        "password": profile.password
-    });
-    apply_mux(&mut ob, profile);
-    Ok(ob)
-}
-
-fn build_trojan(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "trojan",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port,
-        "password": profile.password
-    });
-    apply_transport(&mut ob, profile);
-    apply_tls(&mut ob, profile);
-    apply_mux(&mut ob, profile);
-    Ok(ob)
-}
-
-fn build_hysteria2(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "hysteria2",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port,
-        "password": profile.password
-    });
-
-    if let Some(ref obfs_type) = profile.obfs {
-        let mut obfs = serde_json::json!({ "type": obfs_type });
-        if let Some(ref obfs_pw) = profile.obfs_password {
-            obfs["password"] = serde_json::json!(obfs_pw);
+            "listen_port": config.inbound.http_port
         }
-        ob["obfs"] = obfs;
-    }
-
-    if let Some(up) = profile.up_mbps {
-        ob["up_mbps"] = serde_json::json!(up);
-    }
-    if let Some(down) = profile.down_mbps {
-        ob["down_mbps"] = serde_json::json!(down);
-    }
-
-    apply_tls(&mut ob, profile);
-    Ok(ob)
+    ])
 }
 
-fn build_tuic(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "tuic",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port,
-        "uuid": profile.password,
-        "password": profile.password
-    });
+#[derive(Default)]
+struct RuleSets(Vec<Value>);
 
-    if let Some(ref cc) = profile.congestion_control {
-        ob["congestion_control"] = serde_json::json!(cc);
-    }
-    if let Some(ref udp_mode) = profile.udp_relay_mode {
-        ob["udp_relay_mode"] = serde_json::json!(udp_mode);
-    }
-
-    apply_tls(&mut ob, profile);
-    Ok(ob)
-}
-
-fn build_socks(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "socks",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port
-    });
-    if let Some(ref user) = profile.username {
-        ob["username"] = serde_json::json!(user);
-        ob["password"] = serde_json::json!(profile.password);
-    }
-    Ok(ob)
-}
-
-fn build_http(profile: &ProfileItem) -> Result<serde_json::Value> {
-    let mut ob = serde_json::json!({
-        "type": "http",
-        "tag": "proxy",
-        "server": profile.address,
-        "server_port": profile.port
-    });
-    if let Some(ref user) = profile.username {
-        ob["username"] = serde_json::json!(user);
-        ob["password"] = serde_json::json!(profile.password);
-    }
-    apply_tls(&mut ob, profile);
-    Ok(ob)
-}
-
-fn apply_transport(ob: &mut serde_json::Value, profile: &ProfileItem) {
-    let transport = match profile.network {
-        Network::Ws => {
-            let mut t = serde_json::json!({
-                "type": "ws",
-                "path": profile.path.as_deref().unwrap_or("/")
-            });
-            if let Some(ref host) = profile.host {
-                t["headers"] = serde_json::json!({ "Host": host });
-            }
-            Some(t)
-        }
-        Network::Grpc => Some(serde_json::json!({
-            "type": "grpc",
-            "service_name": profile.path.as_deref().unwrap_or("")
-        })),
-        Network::H2 => {
-            let mut t = serde_json::json!({
-                "type": "http",
-                "path": profile.path.as_deref().unwrap_or("/")
-            });
-            if let Some(ref host) = profile.host {
-                t["host"] = serde_json::json!([host]);
-            }
-            Some(t)
-        }
-        Network::HttpUpgrade => {
-            let mut t = serde_json::json!({
-                "type": "httpupgrade",
-                "path": profile.path.as_deref().unwrap_or("/")
-            });
-            if let Some(ref host) = profile.host {
-                t["host"] = serde_json::json!(host);
-            }
-            Some(t)
-        }
-        Network::Xhttp => {
-            let mut t = serde_json::json!({
-                "type": "xhttp",
-                "path": profile.path.as_deref().unwrap_or("/")
-            });
-            if let Some(ref host) = profile.host {
-                t["host"] = serde_json::json!(host);
-            }
-            Some(t)
-        }
-        _ => None,
-    };
-
-    if let Some(t) = transport {
-        ob["transport"] = t;
-    }
-}
-
-fn apply_tls(ob: &mut serde_json::Value, profile: &ProfileItem) {
-    match profile.stream_security {
-        StreamSecurity::Tls => {
-            let mut tls = serde_json::json!({
-                "enabled": true,
-                "server_name": profile.sni.as_deref().unwrap_or(&profile.address)
-            });
-            if profile.allow_insecure {
-                tls["insecure"] = serde_json::json!(true);
-            }
-            if let Some(ref alpn) = profile.alpn {
-                let alpn_list: Vec<&str> = alpn.split(',').map(|s| s.trim()).collect();
-                tls["alpn"] = serde_json::json!(alpn_list);
-            }
-            if let Some(ref fp) = profile.fingerprint {
-                tls["utls"] = serde_json::json!({ "enabled": true, "fingerprint": fp });
-            }
-            ob["tls"] = tls;
-        }
-        StreamSecurity::Reality => {
-            let mut tls = serde_json::json!({
-                "enabled": true,
-                "server_name": profile.sni.as_deref().unwrap_or("")
-            });
-            let mut reality = serde_json::json!({ "enabled": true });
-            if let Some(ref pbk) = profile.public_key {
-                reality["public_key"] = serde_json::json!(pbk);
-            }
-            if let Some(ref sid) = profile.short_id {
-                reality["short_id"] = serde_json::json!(sid);
-            }
-            tls["reality"] = reality;
-            if let Some(ref fp) = profile.fingerprint {
-                tls["utls"] = serde_json::json!({ "enabled": true, "fingerprint": fp });
-            }
-            ob["tls"] = tls;
-        }
-        StreamSecurity::None => {}
-    }
-}
-
-fn apply_mux(ob: &mut serde_json::Value, profile: &ProfileItem) {
-    if profile.mux_enabled {
-        ob["multiplex"] = serde_json::json!({ "enabled": true });
-    }
-}
-
-fn build_route(config: &AppConfig) -> Result<serde_json::Value> {
-    let mut rules: Vec<serde_json::Value> = Vec::new();
-
-    match config.routing.routing_mode {
-        RoutingMode::Rule => {
-            let rulesets = storage::load_routing_rulesets()?;
-            let active_ruleset = rulesets
-                .iter()
-                .find(|r| r.id == config.routing.active_ruleset)
-                .cloned()
-                .unwrap_or_else(RoutingRuleset::default_bypass_cn);
-
-            for rule in &active_ruleset.rules {
-                if !rule.enabled {
-                    continue;
-                }
-                let mut r = serde_json::json!({
-                    "outbound": rule.outbound_tag
-                });
-                if let Some(ref domains) = rule.domain {
-                    // Convert xray geosite format to sing-box rule_set or domain
-                    let mut domain_list = vec![];
-                    let mut rule_set_list = vec![];
-                    for d in domains {
-                        if d.starts_with("geosite:") {
-                            rule_set_list.push(d.clone());
-                        } else if let Some(suffix) = d.strip_prefix("domain:") {
-                            domain_list.push(suffix.to_string());
-                        } else if let Some(full) = d.strip_prefix("full:") {
-                            domain_list.push(full.to_string());
-                        } else {
-                            domain_list.push(d.clone());
-                        }
-                    }
-                    if !domain_list.is_empty() {
-                        r["domain"] = serde_json::json!(domain_list);
-                    }
-                    if !rule_set_list.is_empty() {
-                        r["rule_set"] = serde_json::json!(rule_set_list);
-                    }
-                }
-                if let Some(ref ips) = rule.ip {
-                    let mut ip_list = vec![];
-                    let mut rule_set_list = vec![];
-                    for ip in ips {
-                        if ip.starts_with("geoip:") {
-                            rule_set_list.push(ip.clone());
-                        } else {
-                            ip_list.push(ip.clone());
-                        }
-                    }
-                    if !ip_list.is_empty() {
-                        r["ip_cidr"] = serde_json::json!(ip_list);
-                    }
-                    if !rule_set_list.is_empty() {
-                        if r.get("rule_set").is_some() {
-                            // Append to existing
-                            if let Some(arr) = r["rule_set"].as_array_mut() {
-                                arr.extend(
-                                    rule_set_list.into_iter().map(serde_json::Value::String),
-                                );
-                            }
-                        } else {
-                            r["rule_set"] = serde_json::json!(rule_set_list);
-                        }
-                    }
-                }
-                if let Some(ref port) = rule.port {
-                    // sing-box expects port as number or array
-                    if let Ok(p) = port.parse::<u16>() {
-                        r["port"] = serde_json::json!([p]);
-                    }
-                }
-                if let Some(ref protocol) = rule.protocol {
-                    r["protocol"] = serde_json::json!(protocol);
-                }
-                if let Some(ref network) = rule.network {
-                    r["network"] = serde_json::json!(network);
-                }
-                rules.push(r);
-            }
-        }
-        RoutingMode::Global => {
-            // Only private IPs direct
-            rules.push(serde_json::json!({
-                "ip_is_private": true,
-                "outbound": "direct"
+impl RuleSets {
+    fn add(&mut self, reference: &str) -> Result<String> {
+        let tag = reference.replace(':', "-");
+        if !self.0.iter().any(|r| r["tag"] == tag.as_str()) {
+            self.0.push(json!({
+                "type": "local",
+                "tag": tag,
+                "format": "source",
+                "path": geodat::rule_set_file(reference)?
             }));
         }
-        RoutingMode::Direct => {
-            // Everything goes direct by default (direct is first outbound)
+        Ok(tag)
+    }
+}
+
+fn push_to(rule: &mut Value, key: &str, value: Value) {
+    match rule[key].as_array_mut() {
+        Some(list) => list.push(value),
+        None => rule[key] = json!([value]),
+    }
+}
+
+/// Translates xray domain patterns, where a bare string is a substring match.
+fn domain_matcher(domains: &[String], rule_sets: &mut RuleSets) -> Result<Value> {
+    let mut rule = json!({});
+    for domain in domains {
+        match domain.split_once(':') {
+            Some(("geosite", _)) => {
+                let tag = rule_sets.add(domain)?;
+                push_to(&mut rule, "rule_set", json!(tag));
+            }
+            Some(("domain", v)) => push_to(&mut rule, "domain_suffix", json!(v)),
+            Some(("full", v)) => push_to(&mut rule, "domain", json!(v)),
+            Some(("regexp", v)) => push_to(&mut rule, "domain_regex", json!(v)),
+            Some(("keyword", v)) => push_to(&mut rule, "domain_keyword", json!(v)),
+            Some(_) => bail!("sing-box cannot use the domain rule '{}'", domain),
+            None => push_to(&mut rule, "domain_keyword", json!(domain)),
         }
     }
+    Ok(rule)
+}
 
-    if config.dns.fake_ip {
-        rules.insert(
-            0,
-            serde_json::json!({
-                "ip_cidr": [FAKEIP_RANGE],
-                "outbound": "proxy"
-            }),
-        );
+fn ip_matcher(ips: &[String], rule_sets: &mut RuleSets) -> Result<Value> {
+    let mut rule = json!({});
+    for ip in ips {
+        if ip == "geoip:private" {
+            rule["ip_is_private"] = json!(true);
+        } else if ip.starts_with("geoip:") {
+            let tag = rule_sets.add(ip)?;
+            push_to(&mut rule, "rule_set", json!(tag));
+        } else if ip.contains(':') && ip.parse::<IpAddr>().is_err() && !ip.contains('/') {
+            bail!("sing-box cannot use the IP rule '{}'", ip);
+        } else {
+            push_to(&mut rule, "ip_cidr", json!(ip));
+        }
+    }
+    Ok(rule)
+}
+
+fn build_rule(rule: &RoutingRule, rule_sets: &mut RuleSets) -> Result<Value> {
+    let mut parts = Vec::new();
+    if let Some(domains) = &rule.domain {
+        parts.push(domain_matcher(domains, rule_sets)?);
+    }
+    if let Some(ips) = &rule.ip {
+        parts.push(ip_matcher(ips, rule_sets)?);
+    }
+    let mut other = json!({});
+    for part in rule.port.iter().flat_map(|p| p.split(',')) {
+        let part = part.trim();
+        if let Some((from, to)) = part.split_once('-') {
+            push_to(&mut other, "port_range", json!(format!("{}:{}", from, to)));
+        } else {
+            let port: u16 = part
+                .parse()
+                .with_context(|| format!("Invalid port in routing rule: {}", part))?;
+            push_to(&mut other, "port", json!(port));
+        }
+    }
+    if let Some(protocol) = &rule.protocol {
+        other["protocol"] = json!(protocol);
+    }
+    if let Some(network) = &rule.network {
+        other["network"] = json!(network.split(',').map(str::trim).collect::<Vec<_>>());
+    }
+    if other != json!({}) {
+        parts.push(other);
     }
 
-    let final_outbound = match config.routing.routing_mode {
-        RoutingMode::Direct => "direct",
-        _ => "proxy",
+    // sing-box ORs domain and IP conditions inside one rule while xray ANDs them
+    let mut result = if parts.len() == 1 {
+        parts.remove(0)
+    } else {
+        json!({ "type": "logical", "mode": "and", "rules": parts })
     };
+    if rule.outbound_tag == "block" {
+        result["action"] = json!("reject");
+    } else {
+        result["outbound"] = json!(rule.outbound_tag);
+    }
+    Ok(result)
+}
 
-    Ok(serde_json::json!({
-        "rules": rules,
-        "final": final_outbound
+fn build_outbound(profile: &ProfileItem, tag: &str, config: &AppConfig) -> Result<Value> {
+    if let Some(raw) = &profile.raw_singbox {
+        let mut raw = raw.clone();
+        raw["tag"] = json!(tag);
+        return Ok(raw);
+    }
+    if profile.config_type == ConfigType::WireGuard {
+        return build_wireguard(profile, tag);
+    }
+
+    let mut ob = json!({
+        "tag": tag,
+        "server": profile.address,
+        "server_port": profile.port
+    });
+    let kind = match profile.config_type {
+        ConfigType::VMess => {
+            ob["uuid"] = json!(profile.password);
+            ob["security"] = json!("auto");
+            "vmess"
+        }
+        ConfigType::VLESS => {
+            if profile.encryption.is_some() {
+                bail!("VLESS encryption needs the xray core");
+            }
+            ob["uuid"] = json!(profile.password);
+            if let Some(flow) = profile.flow.as_deref().filter(|f| !f.is_empty()) {
+                ob["flow"] = json!(flow.trim_end_matches("-udp443"));
+            }
+            "vless"
+        }
+        ConfigType::Shadowsocks => {
+            ob["method"] = json!(profile.username.as_deref().unwrap_or("aes-256-gcm"));
+            ob["password"] = json!(profile.password);
+            if let Some(plugin) = &profile.ss_plugin {
+                let (name, opts) = plugin.split_once(';').unwrap_or((plugin, ""));
+                let name = if name == "simple-obfs" {
+                    "obfs-local"
+                } else {
+                    name
+                };
+                ob["plugin"] = json!(name);
+                ob["plugin_opts"] = json!(opts);
+            }
+            "shadowsocks"
+        }
+        ConfigType::Trojan => {
+            ob["password"] = json!(profile.password);
+            "trojan"
+        }
+        ConfigType::AnyTls => {
+            ob["password"] = json!(profile.password);
+            "anytls"
+        }
+        ConfigType::Hysteria2 => {
+            ob["password"] = json!(profile.password);
+            if let Some(kind) = &profile.obfs {
+                ob["obfs"] = json!({
+                    "type": kind,
+                    "password": profile.obfs_password.as_deref().unwrap_or_default()
+                });
+            }
+            if let Some(up) = profile.up_mbps {
+                ob["up_mbps"] = json!(up);
+            }
+            if let Some(down) = profile.down_mbps {
+                ob["down_mbps"] = json!(down);
+            }
+            if let Some(ports) = &profile.hop_ports {
+                let ranges: Vec<String> = ports
+                    .split(',')
+                    .map(|p| match p.trim().split_once(['-', ':']) {
+                        Some((from, to)) => format!("{}:{}", from, to),
+                        None => format!("{0}:{0}", p.trim()),
+                    })
+                    .collect();
+                ob["server_ports"] = json!(ranges);
+            }
+            "hysteria2"
+        }
+        ConfigType::Tuic => {
+            ob["uuid"] = json!(profile.uuid.as_deref().unwrap_or(&profile.password));
+            ob["password"] = json!(profile.password);
+            if let Some(cc) = &profile.congestion_control {
+                ob["congestion_control"] = json!(cc);
+            }
+            if let Some(mode) = &profile.udp_relay_mode {
+                ob["udp_relay_mode"] = json!(mode);
+            }
+            "tuic"
+        }
+        ConfigType::Socks | ConfigType::Http => {
+            if let Some(user) = &profile.username {
+                ob["username"] = json!(user);
+                ob["password"] = json!(profile.password);
+            }
+            if profile.config_type == ConfigType::Socks {
+                "socks"
+            } else {
+                "http"
+            }
+        }
+        ConfigType::WireGuard => unreachable!("handled above"),
+        ConfigType::Group => bail!("A group cannot be used as a single server"),
+    };
+    ob["type"] = json!(kind);
+
+    if matches!(kind, "vmess" | "vless" | "trojan") {
+        if let Some(transport) = build_transport(profile)? {
+            ob["transport"] = transport;
+        }
+    }
+    let vision = !ob["flow"].is_null();
+    if profile.mux_enabled
+        && !vision
+        && matches!(kind, "vmess" | "vless" | "trojan" | "shadowsocks")
+    {
+        ob["multiplex"] = json!({ "enabled": true });
+    }
+    if !matches!(kind, "shadowsocks" | "socks") {
+        let quic = matches!(kind, "hysteria2" | "tuic");
+        if let Some(tls) = build_tls(profile, config, quic) {
+            ob["tls"] = tls;
+        }
+    }
+    Ok(ob)
+}
+
+fn build_wireguard(profile: &ProfileItem, tag: &str) -> Result<Value> {
+    let mut peer = json!({
+        "address": profile.address,
+        "port": profile.port,
+        "public_key": profile.public_key.as_deref().unwrap_or_default(),
+        "allowed_ips": ["0.0.0.0/0", "::/0"]
+    });
+    if let Some(psk) = &profile.wg_preshared_key {
+        peer["pre_shared_key"] = json!(psk);
+    }
+    let reserved = wireguard_reserved(profile)?;
+    if !reserved.is_empty() {
+        peer["reserved"] = json!(reserved);
+    }
+    Ok(json!({
+        "type": "wireguard",
+        "tag": tag,
+        "address": wireguard_addresses(profile),
+        "private_key": profile.password,
+        "mtu": profile.wg_mtu.unwrap_or(1280),
+        "peers": [peer]
     }))
+}
+
+fn build_transport(profile: &ProfileItem) -> Result<Option<Value>> {
+    let path = profile.path.as_deref().unwrap_or("/");
+    let host = profile.host.as_deref().filter(|h| !h.is_empty());
+    Ok(Some(match profile.network {
+        Network::Ws => {
+            // Xray clients put early data into the path as `?ed=2048`
+            let (path, early_data) = match path.split_once("?ed=") {
+                Some((p, ed)) => (p, ed.parse::<u32>().ok()),
+                None => (path, None),
+            };
+            let mut t = json!({ "type": "ws", "path": path });
+            if let Some(host) = host {
+                t["headers"] = json!({ "Host": host });
+            }
+            if let Some(size) = early_data {
+                t["max_early_data"] = json!(size);
+                t["early_data_header_name"] = json!("Sec-WebSocket-Protocol");
+            }
+            t
+        }
+        Network::Grpc => json!({
+            "type": "grpc",
+            "service_name": profile.path.as_deref().unwrap_or_default()
+        }),
+        Network::H2 => {
+            let mut t = json!({ "type": "http", "path": path });
+            if let Some(host) = host {
+                t["host"] = json!(host.split(',').collect::<Vec<_>>());
+            }
+            t
+        }
+        Network::HttpUpgrade => {
+            let mut t = json!({ "type": "httpupgrade", "path": path });
+            if let Some(host) = host {
+                t["host"] = json!(host);
+            }
+            t
+        }
+        Network::Quic => json!({ "type": "quic" }),
+        Network::Tcp if profile.header_type.as_deref() == Some("http") => {
+            bail!("TCP with HTTP header needs the xray core")
+        }
+        Network::Tcp => return Ok(None),
+        Network::Xhttp | Network::Kcp => bail!(
+            "The {} transport needs the xray core. Remove the core override from '{}'",
+            profile.network,
+            profile.label()
+        ),
+    }))
+}
+
+fn build_tls(profile: &ProfileItem, config: &AppConfig, quic: bool) -> Option<Value> {
+    if profile.stream_security == StreamSecurity::None {
+        return None;
+    }
+    let sni = profile
+        .sni
+        .as_deref()
+        .or(profile.host.as_deref())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&profile.address);
+    let mut tls = json!({ "enabled": true, "server_name": sni });
+    if profile.allow_insecure {
+        tls["insecure"] = json!(true);
+    }
+    if let Some(alpn) = &profile.alpn {
+        tls["alpn"] = json!(alpn.split(',').map(str::trim).collect::<Vec<_>>());
+    }
+    let reality = profile.stream_security == StreamSecurity::Reality;
+    if reality {
+        tls["reality"] = json!({
+            "enabled": true,
+            "public_key": profile.public_key.as_deref().unwrap_or_default(),
+            "short_id": profile.short_id.as_deref().unwrap_or_default()
+        });
+    }
+    if !quic {
+        let fingerprint = profile.fingerprint.as_deref().filter(|f| !f.is_empty());
+        if reality || fingerprint.is_some() {
+            tls["utls"] = json!({
+                "enabled": true,
+                "fingerprint": fingerprint.unwrap_or("chrome")
+            });
+        }
+        if config.fragment.enabled {
+            tls["fragment"] = json!(true);
+        }
+    }
+    Some(tls)
 }
 
 #[cfg(test)]
@@ -512,137 +699,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_singbox_vmess_ws_tls() {
-        let mut profile = ProfileItem::new(ConfigType::VMess, "example.com".to_string(), 443);
-        profile.password = "test-uuid".to_string();
-        profile.network = Network::Ws;
-        profile.stream_security = StreamSecurity::Tls;
-        profile.sni = Some("example.com".to_string());
-        profile.path = Some("/ws".to_string());
-        profile.host = Some("example.com".to_string());
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["type"], "vmess");
-        assert_eq!(ob["server"], "example.com");
-        assert_eq!(ob["server_port"], 443);
-        assert_eq!(ob["uuid"], "test-uuid");
-        assert_eq!(ob["transport"]["type"], "ws");
-        assert_eq!(ob["transport"]["path"], "/ws");
-        assert_eq!(ob["tls"]["enabled"], true);
-        assert_eq!(ob["tls"]["server_name"], "example.com");
+    fn dns_addresses_become_typed_servers() {
+        let doh = dns_server("t", "https://dns.google/dns-query").unwrap();
+        assert_eq!(doh["type"], "https");
+        assert_eq!(doh["server"], "dns.google");
+        assert_eq!(doh["path"], "/dns-query");
+        assert_eq!(doh["domain_resolver"], "direct-dns");
+        let plain = dns_server("t", "8.8.8.8").unwrap();
+        assert_eq!(plain["type"], "udp");
+        assert!(plain["domain_resolver"].is_null());
+        assert_eq!(
+            dns_server("t", "tcp://1.1.1.1:5353").unwrap()["server_port"],
+            5353
+        );
+        assert_eq!(
+            dns_server("t", "2606:4700::1111").unwrap()["server"],
+            "2606:4700::1111"
+        );
+        assert!(dns_server("t", "ftp://x").is_err());
     }
 
     #[test]
-    fn test_singbox_vless_reality() {
-        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
-        profile.password = "uuid".to_string();
-        profile.stream_security = StreamSecurity::Reality;
-        profile.sni = Some("www.google.com".to_string());
-        profile.fingerprint = Some("chrome".to_string());
-        profile.public_key = Some("pubkey123".to_string());
-        profile.short_id = Some("ab01".to_string());
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["type"], "vless");
-        assert_eq!(ob["tls"]["enabled"], true);
-        assert_eq!(ob["tls"]["reality"]["enabled"], true);
-        assert_eq!(ob["tls"]["reality"]["public_key"], "pubkey123");
-        assert_eq!(ob["tls"]["reality"]["short_id"], "ab01");
-        assert_eq!(ob["tls"]["utls"]["fingerprint"], "chrome");
-    }
-
-    #[test]
-    fn test_singbox_hysteria2() {
-        let mut profile =
-            ProfileItem::new(ConfigType::Hysteria2, "hy2.example.com".to_string(), 443);
-        profile.password = "hy2pass".to_string();
-        profile.stream_security = StreamSecurity::Tls;
-        profile.sni = Some("hy2.example.com".to_string());
-        profile.obfs = Some("salamander".to_string());
-        profile.obfs_password = Some("obfspass".to_string());
-        profile.up_mbps = Some(100);
-        profile.down_mbps = Some(200);
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["type"], "hysteria2");
-        assert_eq!(ob["password"], "hy2pass");
-        assert_eq!(ob["obfs"]["type"], "salamander");
-        assert_eq!(ob["obfs"]["password"], "obfspass");
-        assert_eq!(ob["up_mbps"], 100);
-        assert_eq!(ob["down_mbps"], 200);
-        assert_eq!(ob["tls"]["enabled"], true);
-    }
-
-    #[test]
-    fn test_singbox_tuic() {
-        let mut profile = ProfileItem::new(ConfigType::Tuic, "tuic.example.com".to_string(), 443);
-        profile.password = "tuic-uuid".to_string();
-        profile.stream_security = StreamSecurity::Tls;
-        profile.sni = Some("tuic.example.com".to_string());
-        profile.congestion_control = Some("bbr".to_string());
-        profile.udp_relay_mode = Some("native".to_string());
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["type"], "tuic");
-        assert_eq!(ob["uuid"], "tuic-uuid");
-        assert_eq!(ob["congestion_control"], "bbr");
-        assert_eq!(ob["udp_relay_mode"], "native");
-        assert_eq!(ob["tls"]["enabled"], true);
-    }
-
-    #[test]
-    fn test_singbox_ss() {
-        let mut profile =
-            ProfileItem::new(ConfigType::Shadowsocks, "ss.example.com".to_string(), 8388);
-        profile.username = Some("aes-256-gcm".to_string());
-        profile.password = "sspass".to_string();
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["type"], "shadowsocks");
-        assert_eq!(ob["method"], "aes-256-gcm");
-        assert_eq!(ob["password"], "sspass");
-    }
-
-    #[test]
-    fn test_singbox_grpc_transport() {
-        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
-        profile.password = "uuid".to_string();
-        profile.network = Network::Grpc;
-        profile.path = Some("myservice".to_string());
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["transport"]["type"], "grpc");
-        assert_eq!(ob["transport"]["service_name"], "myservice");
-    }
-
-    #[test]
-    fn test_singbox_mux() {
-        let mut profile = ProfileItem::new(ConfigType::VLESS, "1.2.3.4".to_string(), 443);
-        profile.password = "uuid".to_string();
-        profile.mux_enabled = true;
-
-        let ob = build_proxy_outbound(&profile).unwrap();
-        assert_eq!(ob["multiplex"]["enabled"], true);
-    }
-
-    #[test]
-    fn test_singbox_inbounds_default() {
-        let config = AppConfig::default();
-        let inbounds = build_inbounds(&config);
-        let arr = inbounds.as_array().unwrap();
-        assert_eq!(arr.len(), 2);
-        assert_eq!(arr[0]["type"], "socks");
-        assert_eq!(arr[0]["listen_port"], 10808);
-        assert_eq!(arr[1]["type"], "http");
-        assert_eq!(arr[1]["listen_port"], 10809);
-    }
-
-    #[test]
-    fn test_singbox_fakeip_dns() {
-        let mut config = AppConfig::default();
-        config.dns.fake_ip = true;
-        let dns = build_dns(&config);
-        assert_eq!(dns["fakeip"]["enabled"], true);
-        assert_eq!(dns["fakeip"]["inet4_range"], FAKEIP_RANGE);
+    fn rules_follow_xray_semantics() {
+        let rule = RoutingRule {
+            outbound_tag: "block".into(),
+            domain: Some(vec!["domain:a.com".into(), "plain".into()]),
+            ip: Some(vec!["10.0.0.0/8".into(), "geoip:private".into()]),
+            port: Some("53,1000-2000".into()),
+            protocol: None,
+            network: None,
+            enabled: true,
+        };
+        let out = build_rule(&rule, &mut RuleSets::default()).unwrap();
+        assert_eq!(out["mode"], "and");
+        assert_eq!(out["action"], "reject");
+        assert_eq!(out["rules"][0]["domain_suffix"], json!(["a.com"]));
+        assert_eq!(out["rules"][0]["domain_keyword"], json!(["plain"]));
+        assert_eq!(out["rules"][1]["ip_is_private"], true);
+        assert_eq!(out["rules"][2]["port_range"], json!(["1000:2000"]));
     }
 }
