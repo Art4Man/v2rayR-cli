@@ -1,0 +1,214 @@
+use crate::utils::paths;
+use anyhow::{Context, Result};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+pub struct Running {
+    pub label: String,
+    pub pid: u32,
+}
+
+/// PID files hold `label:pid:process name`; the name guards against PID reuse.
+pub fn write_pid_file(path: &Path, label: &str, pid: u32, binary: &Path) -> Result<()> {
+    let name = binary
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    paths::write_atomic(path, format!("{}:{}:{}", label, pid, name).as_bytes())
+}
+
+fn parse_pid_file(content: &str) -> Option<(String, u32, String)> {
+    let mut parts = content.trim().splitn(3, ':');
+    let first = parts.next()?;
+    let Some(pid) = parts.next() else {
+        return Some(("xray".into(), first.parse().ok()?, "xray".into()));
+    };
+    let default_name = if first == "singbox" {
+        "sing-box"
+    } else {
+        first
+    };
+    let name = parts.next().unwrap_or(default_name);
+    Some((first.to_string(), pid.parse().ok()?, name.to_string()))
+}
+
+/// Returns the process a PID file refers to, removing the file if that process is gone.
+pub fn running(pid_file: &Path) -> Option<Running> {
+    let content = std::fs::read_to_string(pid_file).ok()?;
+    if let Some((label, pid, expected)) = parse_pid_file(&content) {
+        if name_of(pid).is_some_and(|actual| same_name(&actual, &expected)) {
+            return Some(Running { label, pid });
+        }
+    }
+    let _ = std::fs::remove_file(pid_file);
+    None
+}
+
+fn same_name(actual: &str, expected: &str) -> bool {
+    let actual = actual.trim_end_matches(".exe");
+    let expected = expected.trim_end_matches(".exe");
+    // Linux truncates process names to 15 bytes
+    actual.eq_ignore_ascii_case(expected)
+        || (actual.len() == 15 && expected.as_bytes().starts_with(actual.as_bytes()))
+}
+
+/// Name of a live process; `None` if it does not exist or is a zombie.
+#[cfg(target_os = "linux")]
+fn name_of(pid: u32) -> Option<String> {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", pid)).ok()?;
+    let field = |key: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map(|v| v.trim().to_string())
+    };
+    if field("State:")?.starts_with('Z') {
+        return None;
+    }
+    field("Name:")
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn name_of(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "stat=,comm="])
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (state, path) = line.split_once(char::is_whitespace)?;
+    if state.starts_with('Z') {
+        return None;
+    }
+    Some(path.trim().rsplit('/').next()?.to_string())
+}
+
+#[cfg(windows)]
+fn name_of(pid: u32) -> Option<String> {
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // "xray.exe","1234",... or an INFO line when nothing matches
+    let name = text.trim().strip_prefix('"')?.split('"').next()?;
+    Some(name.to_string())
+}
+
+/// Stops the process a PID file refers to. Returns false if it was not running.
+pub fn stop(pid_file: &Path) -> Result<bool> {
+    let Some(process) = running(pid_file) else {
+        return Ok(false);
+    };
+    terminate(process.pid, false)?;
+    for _ in 0..60 {
+        if running(pid_file).is_none() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    terminate(process.pid, true)?;
+    std::thread::sleep(Duration::from_millis(200));
+    if running(pid_file).is_some() {
+        anyhow::bail!("Process {} could not be stopped", process.pid);
+    }
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn terminate(pid: u32, force: bool) -> Result<()> {
+    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+    let pid = libc::pid_t::try_from(pid).context("Invalid PID")?;
+    // SAFETY: kill() has no memory-safety requirements
+    if unsafe { libc::kill(pid, signal) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(()),
+        Some(libc::EPERM) => run(Command::new("sudo").args([
+            "-n",
+            "kill",
+            if force { "-KILL" } else { "-TERM" },
+            &pid.to_string(),
+        ]))
+        .map(|_| ()),
+        _ => Err(error).context("Failed to stop the core"),
+    }
+}
+
+/// Console programs without a window ignore a polite taskkill, so it is always forced.
+#[cfg(windows)]
+fn terminate(pid: u32, _force: bool) -> Result<()> {
+    Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .output()
+        .context("Failed to run taskkill")?;
+    Ok(())
+}
+
+/// Keeps the child alive when the terminal closes or Ctrl+C is pressed.
+pub fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+}
+
+/// Runs a command to completion and turns a non-zero exit into an error.
+pub fn run(command: &mut Command) -> Result<String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let output = command
+        .output()
+        .with_context(|| format!("Failed to run {}", program))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let reason = if stderr.is_empty() { stdout } else { stderr };
+        anyhow::bail!("{} failed: {}", program, reason);
+    }
+    Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_old_and_new_pid_files() {
+        assert_eq!(
+            parse_pid_file("123"),
+            Some(("xray".into(), 123, "xray".into()))
+        );
+        assert_eq!(
+            parse_pid_file("singbox:9\n"),
+            Some(("singbox".into(), 9, "sing-box".into()))
+        );
+        assert_eq!(
+            parse_pid_file("xray:7:xray-custom"),
+            Some(("xray".into(), 7, "xray-custom".into()))
+        );
+        assert_eq!(parse_pid_file("garbage"), None);
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_mistaken_for_the_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.pid");
+        write_pid_file(&file, "xray", std::process::id(), Path::new("/bin/xray")).unwrap();
+        assert!(running(&file).is_none());
+        assert!(!file.exists());
+
+        let me = std::env::current_exe().unwrap();
+        write_pid_file(&file, "xray", std::process::id(), &me).unwrap();
+        assert_eq!(running(&file).unwrap().pid, std::process::id());
+    }
+}
