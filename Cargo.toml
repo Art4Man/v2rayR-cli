@@ -37,13 +37,9 @@ base64 = "0.22"
 url = "2"
 regex = "1"
 anyhow = "1"
-thiserror = "2"
 dirs = "6"
 libc = "0.2"
 
-# Logging
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Output formatting
 comfy-table = "7"
@@ -53,9 +49,11 @@ colored = "2"
 arboard = "3"
 
 # Archive
-zip = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
+percent-encoding = "2"
+ring = "0.17"
 
 [dev-dependencies]
 tempfile = "3"
@@ -64,3 +62,8 @@ tempfile = "3"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+[lints.clippy]
+# The large enums are built a few times per run, boxing them buys nothing
+large_enum_variant = "allow"
+upper_case_acronyms = "allow"
