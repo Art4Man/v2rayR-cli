@@ -101,6 +101,11 @@ pub fn tun_pid_file() -> PathBuf {
     config_dir().join("tun.pid")
 }
 
+/// Describes the running connection
+pub fn session_file() -> PathBuf {
+    config_dir().join("session.json")
+}
+
 /// Path to the xray log file
 pub fn xray_log_file() -> PathBuf {
     log_dir().join("xray.log")

@@ -1,12 +1,14 @@
 use crate::cli::app::Toggle;
 use crate::cli::output;
 use crate::core::manager;
+use crate::core::session::SessionInfo;
 use crate::models::app_config::{AppConfig, OutputFormat};
 use crate::models::profile::ProfileItem;
-use crate::services::{autostart, storage, system_proxy, tun};
+use crate::services::{autostart, monitor, storage, system_proxy, tun};
+use crate::utils::text::duration;
 use anyhow::{bail, Context, Result};
 
-pub fn handle_connect(
+pub async fn handle_connect(
     server: Option<String>,
     socks_port: Option<u16>,
     http_port: Option<u16>,
@@ -30,7 +32,7 @@ pub fn handle_connect(
     config.general.system_proxy_enabled |= set_system_proxy;
     config.validate()?;
 
-    connect(&profile, &config)?;
+    connect(&profile, &config).await?;
 
     if set_system_proxy {
         storage::modify_config(|c| {
@@ -41,13 +43,13 @@ pub fn handle_connect(
     Ok(())
 }
 
-pub fn handle_reconnect() -> Result<()> {
+pub async fn handle_reconnect() -> Result<()> {
     let config = storage::load_config()?;
-    connect(&active_server(&config)?, &config)
+    connect(&active_server(&config)?, &config).await
 }
 
-pub fn handle_switch(server: String) -> Result<()> {
-    connect(&find(&server)?, &storage::load_config()?)
+pub async fn handle_switch(server: String) -> Result<()> {
+    connect(&find(&server)?, &storage::load_config()?).await
 }
 
 pub fn handle_disconnect() -> Result<()> {
@@ -59,23 +61,55 @@ pub fn handle_disconnect() -> Result<()> {
     Ok(())
 }
 
-pub fn handle_status(format: &OutputFormat) -> Result<()> {
+fn describe_check(result: &Result<Option<u32>>) -> String {
+    match result {
+        Ok(Some(ms)) => format!("✓ The server works ({} ms)", ms),
+        Ok(None) => "- The server was not tested (direct mode or a raw config)".to_string(),
+        Err(e) => format!("✗ No traffic gets through: {:#}", e),
+    }
+}
+
+pub async fn handle_status(format: &OutputFormat) -> Result<()> {
     manager::cleanup_after_crash();
     let config = storage::load_config()?;
     let running = manager::get_running_core();
-    let server = match &config.general.active_server_id {
-        Some(id) => storage::find_server(id)?,
+    let info = running.and_then(|_| SessionInfo::load());
+    let check = match &info {
+        Some(info) => Some(monitor::check(info, &config.ping).await),
         None => None,
+    };
+    let server = match (&info, &config.general.active_server_id) {
+        (Some(info), _) => Some(info.server.clone()),
+        (None, Some(id)) => storage::find_server(id)?.map(|s| s.label()),
+        (None, None) => None,
+    };
+    let (socks_port, http_port) = match &info {
+        Some(info) => (info.socks_port, info.http_port),
+        None => (
+            Some(config.inbound.socks_port),
+            Some(config.inbound.http_port),
+        ),
     };
 
     if matches!(format, OutputFormat::Json) {
+        let delay = check
+            .as_ref()
+            .and_then(|c| c.as_ref().ok().copied().flatten());
         output::print_json(&serde_json::json!({
             "connected": running.is_some(),
+            // null: not tested
+            "working": match &check {
+                Some(Ok(Some(_))) => Some(true),
+                Some(Err(_)) => Some(false),
+                _ => None,
+            },
+            "delay_ms": delay,
+            "connected_since": info.map(|i| i.started_at),
             "core": running.map(|r| r.0),
             "pid": running.map(|r| r.1),
-            "server": server.map(|s| s.label()),
-            "socks_port": config.inbound.socks_port,
-            "http_port": config.inbound.http_port,
+            "server": server,
+            "socks_port": socks_port,
+            "http_port": http_port,
             "system_proxy": system_proxy::is_active(),
             "tun": tun::is_running(),
         }));
@@ -87,15 +121,24 @@ pub fn handle_status(format: &OutputFormat) -> Result<()> {
         return Ok(());
     };
     println!("Status:  Connected");
-    println!("Core:    {}", core);
-    println!("PID:     {}", pid);
-    println!("SOCKS:   127.0.0.1:{}", config.inbound.socks_port);
-    println!("HTTP:    127.0.0.1:{}", config.inbound.http_port);
+    if let Some(check) = &check {
+        println!("Test:    {}", describe_check(check));
+    }
+    if let Some(server) = server {
+        println!("Server:  {}", server);
+    }
+    if let Some(info) = &info {
+        let seconds = chrono::Utc::now().timestamp() - info.started_at;
+        println!("Time:    {}", duration(seconds));
+    }
+    println!("Core:    {} (PID {})", core, pid);
+    for (name, port) in [("SOCKS:", socks_port), ("HTTP:", http_port)] {
+        if let Some(port) = port {
+            println!("{:<8} 127.0.0.1:{}", name, port);
+        }
+    }
     println!("Proxy:   {}", on_off(system_proxy::is_active()));
     println!("TUN:     {}", on_off(tun::is_running()));
-    if let Some(server) = server {
-        println!("Server:  {}", server.label());
-    }
     Ok(())
 }
 
@@ -145,7 +188,7 @@ pub fn handle_autostart(action: Toggle) -> Result<()> {
     Ok(())
 }
 
-fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
+async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     println!("Connecting to '{}'...", profile.label());
     let session = manager::connect(profile, config)?;
     storage::modify_config(|c| {
@@ -164,6 +207,16 @@ fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     }
     for warning in session.warnings {
         eprintln!("Warning: {}", warning);
+    }
+    if let Some(info) = SessionInfo::load() {
+        let started = std::time::Instant::now();
+        let mut result = monitor::check(&info, &config.ping).await;
+        // A group needs a moment to find a working member
+        while result.is_err() && started.elapsed().as_secs() < 4 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            result = monitor::check(&info, &config.ping).await;
+        }
+        println!("{}", describe_check(&result));
     }
     Ok(())
 }

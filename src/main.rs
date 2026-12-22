@@ -38,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
                 http_port,
                 allow_lan,
                 system_proxy,
-            )?;
+            )
+            .await?;
         }
 
         Commands::Disconnect => {
@@ -46,15 +47,15 @@ async fn main() -> anyhow::Result<()> {
         }
 
         Commands::Status => {
-            cli::handlers::connect::handle_status(&cli.output)?;
+            cli::handlers::connect::handle_status(&cli.output).await?;
         }
 
         Commands::Reconnect => {
-            cli::handlers::connect::handle_reconnect()?;
+            cli::handlers::connect::handle_reconnect().await?;
         }
 
         Commands::Switch { server } => {
-            cli::handlers::connect::handle_switch(server)?;
+            cli::handlers::connect::handle_switch(server).await?;
         }
 
         Commands::Import {

@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod config_parser;
 pub mod core_updater;
 pub mod ip_check;
+pub mod monitor;
 pub mod share_link;
 pub mod speed_test;
 pub mod storage;

@@ -1,0 +1,47 @@
+use crate::models::profile::CoreType;
+use crate::utils::paths;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// What the running connection was started with. The settings may have changed since, and
+/// `connect --socks-port` never stores its values there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub server: String,
+    pub core: CoreType,
+    pub binary: PathBuf,
+    pub config_path: PathBuf,
+    /// `None` for a raw core config, whose ports are unknown
+    pub socks_port: Option<u16>,
+    pub http_port: Option<u16>,
+    pub tun: bool,
+    /// Whether a test request says anything about the server
+    pub can_check: bool,
+    /// Unix time in seconds
+    pub started_at: i64,
+}
+
+impl SessionInfo {
+    pub fn load() -> Option<Self> {
+        let json = std::fs::read(paths::session_file()).ok()?;
+        serde_json::from_slice(&json).ok()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        paths::write_atomic(&paths::session_file(), &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub fn remove() {
+        let _ = std::fs::remove_file(paths::session_file());
+    }
+}
+
+/// Keeps two programs from starting, stopping or restarting the core at the same time.
+/// Released when the returned file is dropped or the process ends.
+pub fn lock() -> Result<std::fs::File> {
+    let file = std::fs::File::create(paths::config_dir().join(".connection.lock"))
+        .context("Failed to create the connection lock")?;
+    file.lock().context("Failed to lock the connection")?;
+    Ok(file)
+}

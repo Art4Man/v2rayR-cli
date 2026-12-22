@@ -550,6 +550,7 @@ fn traffic_flows_through_real_servers() {
         let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
         assert_eq!(status["connected"], true);
         assert_eq!(status["server"], server);
+        assert_eq!(status["working"], true);
         // Both hops of a chain must have been used, not just the first
         if server == "vmess" {
             let config: Value =
@@ -557,6 +558,14 @@ fn traffic_flows_through_real_servers() {
             assert!(config.to_string().contains("dialerProxy"));
         }
     }
+
+    // The core runs, but its server is dead
+    assert!(env
+        .ok(&["connect", "broken"])
+        .contains("No traffic gets through"));
+    let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
+    assert_eq!(status["connected"], true);
+    assert_eq!(status["working"], false);
 
     assert!(env.ok(&["disconnect"]).contains("Disconnected"));
     assert!(env.ok(&["status"]).contains("Disconnected"));

@@ -1,5 +1,6 @@
+use crate::core::session::{self, SessionInfo};
 use crate::core::{plan, singbox_config_gen, xray_config_gen};
-use crate::models::app_config::AppConfig;
+use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::{app_logger, system_proxy, tun};
 use crate::utils::{paths, process};
@@ -75,7 +76,8 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         None
     };
 
-    disconnect()?;
+    let _lock = session::lock()?;
+    stop_everything()?;
 
     let ports: &[u16] = if raw.is_some() {
         &[]
@@ -94,22 +96,25 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     });
     write_config(&config_path, &core_config)?;
 
-    std::fs::create_dir_all(paths::log_dir())?;
-    std::fs::File::create(paths::access_log_file()).context("Failed to reset access log")?;
-    let child = spawn(core, &binary, &config_path, &paths::xray_log_file())?;
-    let pid = child.id();
-    process::write_pid_file(&paths::pid_file(), core_prefix(core), pid, &binary)?;
-    if let Err(e) = wait_until_ready(child, ports.first().copied(), &paths::xray_log_file()) {
-        let _ = std::fs::remove_file(paths::pid_file());
-        return Err(e.context(format!("{} failed to start", core)));
-    }
-    app_logger::info("core_start", &format!("{} started (PID {})", core, pid));
+    let info = SessionInfo {
+        server: profile.label(),
+        core,
+        binary,
+        config_path,
+        socks_port: ports.first().copied(),
+        http_port: ports.get(1).copied(),
+        tun: config.general.tun_mode,
+        can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
+        started_at: chrono::Utc::now().timestamp(),
+    };
+    let pid = start_core(&info)?;
+    info.save()?;
 
     let mut warnings = Vec::new();
     if let Some((singbox, tun_config)) = tun {
         if let Err(e) = tun::start(&singbox, &tun_config) {
             // The user asked for everything to be tunneled; anything less would leak traffic
-            let _ = disconnect();
+            let _ = stop_everything();
             return Err(e.context("TUN mode failed to start"));
         }
     }
@@ -125,14 +130,36 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     })
 }
 
+/// Starts the core with the config file that `connect` wrote.
+fn start_core(info: &SessionInfo) -> Result<u32> {
+    let (core, log) = (info.core, paths::xray_log_file());
+    std::fs::create_dir_all(paths::log_dir())?;
+    std::fs::File::create(paths::access_log_file()).context("Failed to reset access log")?;
+    let child = spawn(core, &info.binary, &info.config_path, &log)?;
+    let pid = child.id();
+    process::write_pid_file(&paths::pid_file(), core_prefix(core), pid, &info.binary)?;
+    if let Err(e) = wait_until_ready(child, info.socks_port, &log) {
+        let _ = std::fs::remove_file(paths::pid_file());
+        return Err(e.context(format!("{} failed to start", core)));
+    }
+    app_logger::info("core_start", &format!("{} started (PID {})", core, pid));
+    Ok(pid)
+}
+
 /// Undoes everything `connect` did. Returns false when nothing was running.
 pub fn disconnect() -> Result<bool> {
+    let _lock = session::lock()?;
+    stop_everything()
+}
+
+fn stop_everything() -> Result<bool> {
     if tun::is_running() {
         tun::ensure_authorized()?;
     }
     let proxy = system_proxy::disable_if_ours();
     let tun = tun::stop();
     let stopped = process::stop(&paths::pid_file())?;
+    SessionInfo::remove();
     if stopped {
         app_logger::info("core_stop", "Core stopped");
     }
@@ -144,12 +171,27 @@ pub fn disconnect() -> Result<bool> {
 /// Clears the system proxy and TUN if the core died without being disconnected.
 /// Best effort: stopping TUN may need a password nobody can enter right now.
 pub fn cleanup_after_crash() {
-    if get_running_core().is_none() {
-        let results = [system_proxy::disable_if_ours(), tun::stop()];
-        for error in results.into_iter().filter_map(Result::err) {
-            app_logger::error("cleanup", &format!("{:#}", error));
-        }
+    let nothing_left = || {
+        let traces =
+            SessionInfo::load().is_some() || system_proxy::is_active() || tun::is_running();
+        !traces || get_running_core().is_some()
+    };
+    if nothing_left() {
+        return;
     }
+    let _lock = session::lock();
+    // Another program may have connected while this one waited
+    if !nothing_left() {
+        clean_up();
+    }
+}
+
+fn clean_up() {
+    let results = [system_proxy::disable_if_ours(), tun::stop()];
+    for error in results.into_iter().filter_map(Result::err) {
+        app_logger::error("cleanup", &format!("{:#}", error));
+    }
+    SessionInfo::remove();
 }
 
 pub fn get_running_core() -> Option<(CoreType, u32)> {
