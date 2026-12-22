@@ -1,94 +1,194 @@
 use crate::models::profile::ProfileItem;
 use crate::models::subscription::SubItem;
-use crate::services::{share_link, storage};
-use crate::utils::base64_util;
-use anyhow::{Context, Result};
+use crate::services::{config_parser, storage};
+use crate::utils::http;
+use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
+use std::time::Duration;
 
 /// Fetch and parse servers from a subscription URL.
-/// If `proxy_port` is Some, route the request through a local SOCKS5 proxy.
+/// If `proxy_port` is Some, route the request through the local SOCKS5 proxy.
 pub async fn fetch_subscription(
     sub: &SubItem,
     proxy_port: Option<u16>,
 ) -> Result<Vec<ProfileItem>> {
-    let mut builder = reqwest::Client::builder()
-        .user_agent(sub.user_agent.as_deref().unwrap_or("v2rayr-cli/0.1.0"));
-
-    if let Some(port) = proxy_port {
-        let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", port))
-            .context("Failed to configure SOCKS5 proxy")?;
-        builder = builder.proxy(proxy);
+    let mut request = http::client(proxy_port)?
+        .timeout(Duration::from_secs(60))
+        .build()?
+        .get(&sub.url);
+    if let Some(agent) = sub.user_agent.as_deref().filter(|a| !a.is_empty()) {
+        request = request.header(reqwest::header::USER_AGENT, agent);
     }
-
-    let client = builder.build()?;
-
-    let response = client
-        .get(&sub.url)
+    let content = request
         .send()
         .await
         .context("Failed to fetch subscription")?
+        .error_for_status()
+        .context("The subscription server refused the request")?
         .text()
         .await
         .context("Failed to read subscription response")?;
-
-    parse_subscription_content(&response, &sub.id, sub.filter.as_deref())
+    parse_subscription_content(&content, &sub.id, sub.filter.as_deref())
 }
 
-/// Parse subscription content (base64-encoded or plain text with share links).
+/// Parse subscription content: share links (plain or base64) or a JSON config.
 pub fn parse_subscription_content(
     content: &str,
     subscription_id: &str,
     filter: Option<&str>,
 ) -> Result<Vec<ProfileItem>> {
-    // Try base64 decode first
-    let text = base64_util::decode_flexible(content.trim()).unwrap_or_else(|| content.to_string());
-
-    let filter_regex = filter
-        .map(|f| regex::Regex::new(f))
+    let filter = filter
+        .filter(|f| !f.is_empty())
+        .map(regex::Regex::new)
         .transpose()
         .context("Invalid filter regex")?;
-
-    let mut profiles: Vec<ProfileItem> = Vec::new();
-
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        match share_link::parse(line) {
-            Ok(mut profile) => {
-                // Apply filter
-                if let Some(ref re) = filter_regex {
-                    if !re.is_match(&profile.remarks) {
-                        continue;
-                    }
-                }
-                profile.subscription_id = Some(subscription_id.to_string());
-                profiles.push(profile);
-            }
-            Err(_) => continue, // Skip unparseable lines
-        }
+    let (mut profiles, _) = config_parser::parse(content)?;
+    let found = profiles.len();
+    profiles.retain(|p| filter.as_ref().is_none_or(|re| re.is_match(&p.remarks)));
+    if profiles.is_empty() {
+        bail!("The filter matches none of the {} servers", found);
     }
-
+    for profile in &mut profiles {
+        profile.subscription_id = Some(subscription_id.to_string());
+    }
     Ok(profiles)
 }
 
-/// Update subscription: fetch, parse, and upsert servers.
-/// If `proxy_port` is Some, route through local SOCKS5 proxy.
-pub async fn update_subscription(sub: &mut SubItem, proxy_port: Option<u16>) -> Result<usize> {
-    let new_profiles = fetch_subscription(sub, proxy_port).await?;
-    let count = new_profiles.len();
-
-    // Remove old servers from this subscription
-    let mut servers = storage::load_servers()?;
-    servers.retain(|s| s.subscription_id.as_deref() != Some(&sub.id));
-
-    // Add new servers
-    servers.extend(new_profiles);
-    storage::save_servers(&servers)?;
-
-    // Update subscription metadata
-    sub.last_updated = Some(chrono::Utc::now().timestamp());
-    sub.profile_count = count;
-
+/// Replaces the servers of a subscription with freshly fetched ones and returns their number.
+/// Existing servers are only touched once new ones have been parsed.
+pub async fn update_subscription(sub: &SubItem, proxy_port: Option<u16>) -> Result<usize> {
+    let fetched = fetch_subscription(sub, proxy_port).await?;
+    let count = fetched.len();
+    // Also fails when the subscription was deleted in the meantime
+    storage::modify_subscription(&sub.id, |s| {
+        s.last_updated = Some(chrono::Utc::now().timestamp());
+        s.profile_count = count;
+    })?;
+    storage::modify_servers(|servers| {
+        merge(servers, fetched, &sub.id);
+        Ok(())
+    })?;
     Ok(count)
+}
+
+/// Servers that are still offered keep their id, position, and local settings.
+fn merge(servers: &mut Vec<ProfileItem>, mut fetched: Vec<ProfileItem>, sub_id: &str) {
+    let is_ours = |s: &ProfileItem| s.subscription_id.as_deref() == Some(sub_id);
+    let position = servers.iter().position(is_ours).unwrap_or(servers.len());
+    let (mut old, mut others): (Vec<_>, Vec<_>) = servers.drain(..).partition(is_ours);
+
+    let mut by_address: HashMap<(String, u16), Vec<usize>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, s) in old.iter().enumerate() {
+        by_address
+            .entry((s.address.clone(), s.port))
+            .or_default()
+            .push(i);
+        by_name.entry(s.remarks.clone()).or_default().push(i);
+    }
+
+    let mut taken = vec![false; old.len()];
+    let mut matches = vec![None; fetched.len()];
+    for (new, slot) in fetched.iter().zip(&mut matches) {
+        let candidates = by_address.get(&(new.address.clone(), new.port));
+        *slot = candidates
+            .into_iter()
+            .flatten()
+            .find(|i| !taken[**i] && old[**i].same_endpoint(new))
+            .copied();
+        if let Some(i) = *slot {
+            taken[i] = true;
+        }
+    }
+    // Providers rotate addresses and credentials but keep the names
+    for (new, slot) in fetched.iter().zip(&mut matches) {
+        if slot.is_none() && !new.remarks.is_empty() {
+            let candidates = by_name.get(&new.remarks);
+            *slot = candidates
+                .into_iter()
+                .flatten()
+                .find(|i| !taken[**i])
+                .copied();
+            if let Some(i) = *slot {
+                taken[i] = true;
+            }
+        }
+    }
+
+    for (new, index) in fetched.iter_mut().zip(matches) {
+        let Some(previous) = index.map(|i| &mut old[i]) else {
+            continue;
+        };
+        if previous.same_endpoint(new) {
+            new.latency = previous.latency;
+            new.speed = previous.speed;
+            new.raw_xray = previous.raw_xray.take();
+            new.raw_singbox = previous.raw_singbox.take();
+        }
+        new.id = std::mem::take(&mut previous.id);
+        new.core_override = previous.core_override;
+        new.via = previous.via.take();
+        new.mux_enabled |= previous.mux_enabled;
+        new.mux_concurrency = new.mux_concurrency.or(previous.mux_concurrency);
+        new.created_at = previous.created_at;
+    }
+
+    let tail = others.split_off(position.min(others.len()));
+    others.append(&mut fetched);
+    others.extend(tail);
+    *servers = others;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::profile::{ConfigType, CoreType};
+
+    fn server(address: &str, name: &str, sub: Option<&str>) -> ProfileItem {
+        let mut s = ProfileItem::new(ConfigType::VLESS, address.into(), 443);
+        s.remarks = name.into();
+        s.subscription_id = sub.map(str::to_string);
+        s
+    }
+
+    #[test]
+    fn update_keeps_ids_and_local_settings() {
+        let mine = server("mine", "mine", None);
+        let mut same = server("a", "old name", Some("s"));
+        same.latency = Some(50);
+        same.core_override = Some(CoreType::Singbox);
+        let mut moved = server("b", "DE 1", Some("s"));
+        moved.latency = Some(70);
+        let last = server("last", "last", None);
+        let mut servers = vec![
+            mine.clone(),
+            same.clone(),
+            moved.clone(),
+            server("gone", "gone", Some("s")),
+            last.clone(),
+        ];
+
+        let fetched = vec![
+            server("c", "DE 1", Some("s")),
+            server("a", "new name", Some("s")),
+            server("new", "new", Some("s")),
+        ];
+        merge(&mut servers, fetched, "s");
+
+        let names: Vec<&str> = servers.iter().map(|s| s.remarks.as_str()).collect();
+        assert_eq!(names, ["mine", "DE 1", "new name", "new", "last"]);
+        assert_eq!(servers[1].id, moved.id);
+        assert_eq!(servers[1].latency, None);
+        assert_eq!(servers[2].id, same.id);
+        assert_eq!(servers[2].latency, Some(50));
+        assert_eq!(servers[2].core_override, Some(CoreType::Singbox));
+    }
+
+    #[test]
+    fn rejects_pages_without_servers() {
+        assert!(parse_subscription_content("<html>blocked</html>", "s", None).is_err());
+        assert!(parse_subscription_content("trojan://p@h:1#US", "s", Some("DE")).is_err());
+        let ok = parse_subscription_content("trojan://p@h:1#DE", "s", Some("DE")).unwrap();
+        assert_eq!(ok[0].subscription_id.as_deref(), Some("s"));
+    }
 }
