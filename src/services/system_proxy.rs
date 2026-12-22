@@ -1,186 +1,239 @@
-use anyhow::{bail, Result};
+use crate::utils::paths;
+use crate::utils::process::run;
+use anyhow::{Context, Result};
+use std::path::PathBuf;
 use std::process::Command;
 
-/// Set system proxy (macOS and Linux).
-pub fn set_system_proxy(socks_port: u16, http_port: u16) -> Result<()> {
-    if cfg!(target_os = "macos") {
-        set_macos_proxy(socks_port, http_port)
-    } else if cfg!(target_os = "linux") {
-        set_linux_proxy(socks_port, http_port)
-    } else {
-        bail!("System proxy not supported on this platform")
+/// Present while the system proxy points at us, so it can be undone even after a crash.
+fn marker() -> PathBuf {
+    paths::config_dir().join("system_proxy.active")
+}
+
+pub fn enable(socks_port: u16, http_port: u16) -> Result<()> {
+    paths::write_atomic(&marker(), b"")?;
+    let result = platform::enable(socks_port, http_port);
+    if result.is_err() {
+        let _ = disable();
+    }
+    result
+}
+
+pub fn disable() -> Result<()> {
+    platform::disable()?;
+    match std::fs::remove_file(marker()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).context("Failed to clear the system proxy marker")
+        }
+        _ => Ok(()),
     }
 }
 
-/// Unset system proxy.
-pub fn unset_system_proxy() -> Result<()> {
-    if cfg!(target_os = "macos") {
-        unset_macos_proxy()
-    } else if cfg!(target_os = "linux") {
-        unset_linux_proxy()
-    } else {
-        bail!("System proxy not supported on this platform")
+pub fn is_active() -> bool {
+    marker().exists()
+}
+
+/// Clears the system proxy only if this program set it.
+pub fn disable_if_ours() -> Result<bool> {
+    if !is_active() {
+        return Ok(false);
+    }
+    disable().map(|_| true)
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use anyhow::bail;
+
+    /// Every enabled service, so switching between Wi-Fi and Ethernet keeps working.
+    fn services() -> Result<Vec<String>> {
+        let list = run(Command::new("networksetup").arg("-listallnetworkservices"))?;
+        let services: Vec<String> = list
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty() && !l.starts_with('*'))
+            .map(str::to_string)
+            .collect();
+        if services.is_empty() {
+            bail!("No active network service found");
+        }
+        Ok(services)
+    }
+
+    fn networksetup(args: &[&str]) -> Result<()> {
+        let output = run(Command::new("networksetup").args(args))?;
+        // Some failures are only reported on stdout
+        if output.contains("** Error") {
+            bail!("{}", output);
+        }
+        Ok(())
+    }
+
+    pub fn enable(socks_port: u16, http_port: u16) -> Result<()> {
+        let (socks, http) = (socks_port.to_string(), http_port.to_string());
+        for service in services()? {
+            networksetup(&["-setwebproxy", &service, "127.0.0.1", &http])?;
+            networksetup(&["-setsecurewebproxy", &service, "127.0.0.1", &http])?;
+            networksetup(&["-setsocksfirewallproxy", &service, "127.0.0.1", &socks])?;
+        }
+        Ok(())
+    }
+
+    pub fn disable() -> Result<()> {
+        for service in services()? {
+            networksetup(&["-setwebproxystate", &service, "off"])?;
+            networksetup(&["-setsecurewebproxystate", &service, "off"])?;
+            networksetup(&["-setsocksfirewallproxystate", &service, "off"])?;
+        }
+        Ok(())
     }
 }
 
-// --- macOS ---
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use anyhow::bail;
 
-fn get_active_network_service() -> Result<String> {
-    let output = Command::new("networksetup")
-        .args(["-listallnetworkservices"])
-        .output()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    fn is_kde() -> bool {
+        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"))
+    }
 
-    // Try common names in order
-    for candidate in &["Wi-Fi", "Ethernet", "USB 10/100/1000 LAN"] {
-        if text.contains(candidate) {
-            return Ok(candidate.to_string());
+    fn gsettings(schema: &str, key: &str, value: &str) -> Result<()> {
+        let schema = format!("org.gnome.system.proxy{}", schema);
+        run(Command::new("gsettings").args(["set", &schema, key, value])).map(|_| ())
+    }
+
+    fn kde(settings: &[(&str, String)]) -> Result<()> {
+        let tool = ["kwriteconfig6", "kwriteconfig5"]
+            .into_iter()
+            .find(|t| Command::new(t).arg("--help").output().is_ok())
+            .context("kwriteconfig was not found")?;
+        for (key, value) in settings {
+            run(Command::new(tool).args([
+                "--file",
+                "kioslaverc",
+                "--group",
+                "Proxy Settings",
+                "--key",
+                key,
+                value,
+            ]))?;
+        }
+        // Running applications pick the change up from this signal; without it they need a restart
+        let _ = Command::new("dbus-send")
+            .args([
+                "--type=signal",
+                "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:",
+            ])
+            .output();
+        Ok(())
+    }
+
+    pub fn enable(socks_port: u16, http_port: u16) -> Result<()> {
+        if is_kde() {
+            return kde(&[
+                ("httpProxy", format!("http://127.0.0.1 {}", http_port)),
+                ("httpsProxy", format!("http://127.0.0.1 {}", http_port)),
+                ("socksProxy", format!("socks://127.0.0.1 {}", socks_port)),
+                ("ProxyType", "1".into()),
+            ]);
+        }
+        let http = http_port.to_string();
+        let gnome = || -> Result<()> {
+            for (schema, port) in [
+                (".http", &http),
+                (".https", &http),
+                (".socks", &socks_port.to_string()),
+            ] {
+                gsettings(schema, "host", "127.0.0.1")?;
+                gsettings(schema, "port", port)?;
+            }
+            gsettings("", "mode", "manual")
+        };
+        if let Err(e) = gnome() {
+            bail!(
+                "no supported desktop ({:#}). For terminal programs run:\n  \
+                 export http_proxy=http://127.0.0.1:{} https_proxy=http://127.0.0.1:{} \
+                 all_proxy=socks5h://127.0.0.1:{}",
+                e,
+                http_port,
+                http_port,
+                socks_port
+            );
+        }
+        Ok(())
+    }
+
+    pub fn disable() -> Result<()> {
+        if is_kde() {
+            return kde(&[("ProxyType", "0".into())]);
+        }
+        gsettings("", "mode", "none")
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    const BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;\
+        172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;\
+        172.30.*;172.31.*;192.168.*;<local>";
+
+    #[link(name = "wininet")]
+    extern "system" {
+        fn InternetSetOptionW(
+            internet: *mut std::ffi::c_void,
+            option: u32,
+            buffer: *mut std::ffi::c_void,
+            length: u32,
+        ) -> i32;
+    }
+
+    fn set(name: &str, kind: &str, value: &str) -> Result<()> {
+        run(Command::new("reg").args(["add", KEY, "/v", name, "/t", kind, "/d", value, "/f"]))
+            .map(|_| ())
+    }
+
+    /// Tells running programs to reload the proxy settings.
+    fn refresh() {
+        const SETTINGS_CHANGED: u32 = 39;
+        const REFRESH: u32 = 37;
+        for option in [SETTINGS_CHANGED, REFRESH] {
+            // SAFETY: both options take no handle and no buffer
+            unsafe {
+                InternetSetOptionW(std::ptr::null_mut(), option, std::ptr::null_mut(), 0);
+            }
         }
     }
 
-    // Fall back to first non-asterisk service
-    for line in text.lines().skip(1) {
-        let line = line.trim();
-        if !line.is_empty() && !line.starts_with('*') {
-            return Ok(line.to_string());
-        }
+    pub fn enable(_socks_port: u16, http_port: u16) -> Result<()> {
+        set("ProxyServer", "REG_SZ", &format!("127.0.0.1:{}", http_port))?;
+        set("ProxyOverride", "REG_SZ", BYPASS)?;
+        set("ProxyEnable", "REG_DWORD", "1")?;
+        refresh();
+        Ok(())
     }
 
-    bail!("Could not detect active network service")
+    pub fn disable() -> Result<()> {
+        set("ProxyEnable", "REG_DWORD", "0")?;
+        refresh();
+        Ok(())
+    }
 }
 
-fn set_macos_proxy(socks_port: u16, http_port: u16) -> Result<()> {
-    let service = get_active_network_service()?;
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod platform {
+    use super::*;
 
-    // SOCKS proxy
-    Command::new("networksetup")
-        .args([
-            "-setsocksfirewallproxy",
-            &service,
-            "127.0.0.1",
-            &socks_port.to_string(),
-        ])
-        .output()?;
-    Command::new("networksetup")
-        .args(["-setsocksfirewallproxystate", &service, "on"])
-        .output()?;
-
-    // HTTP proxy
-    Command::new("networksetup")
-        .args([
-            "-setwebproxy",
-            &service,
-            "127.0.0.1",
-            &http_port.to_string(),
-        ])
-        .output()?;
-    Command::new("networksetup")
-        .args(["-setwebproxystate", &service, "on"])
-        .output()?;
-
-    // HTTPS proxy
-    Command::new("networksetup")
-        .args([
-            "-setsecurewebproxy",
-            &service,
-            "127.0.0.1",
-            &http_port.to_string(),
-        ])
-        .output()?;
-    Command::new("networksetup")
-        .args(["-setsecurewebproxystate", &service, "on"])
-        .output()?;
-
-    Ok(())
-}
-
-fn unset_macos_proxy() -> Result<()> {
-    let service = get_active_network_service()?;
-
-    Command::new("networksetup")
-        .args(["-setsocksfirewallproxystate", &service, "off"])
-        .output()?;
-    Command::new("networksetup")
-        .args(["-setwebproxystate", &service, "off"])
-        .output()?;
-    Command::new("networksetup")
-        .args(["-setsecurewebproxystate", &service, "off"])
-        .output()?;
-
-    Ok(())
-}
-
-// --- Linux ---
-
-fn set_linux_proxy(socks_port: u16, http_port: u16) -> Result<()> {
-    // Try GNOME gsettings
-    if Command::new("which")
-        .arg("gsettings")
-        .output()?
-        .status
-        .success()
-    {
-        Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy", "mode", "manual"])
-            .output()?;
-        Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy.socks", "host", "127.0.0.1"])
-            .output()?;
-        Command::new("gsettings")
-            .args([
-                "set",
-                "org.gnome.system.proxy.socks",
-                "port",
-                &socks_port.to_string(),
-            ])
-            .output()?;
-        Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy.http", "host", "127.0.0.1"])
-            .output()?;
-        Command::new("gsettings")
-            .args([
-                "set",
-                "org.gnome.system.proxy.http",
-                "port",
-                &http_port.to_string(),
-            ])
-            .output()?;
-        Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy.https", "host", "127.0.0.1"])
-            .output()?;
-        Command::new("gsettings")
-            .args([
-                "set",
-                "org.gnome.system.proxy.https",
-                "port",
-                &http_port.to_string(),
-            ])
-            .output()?;
-        return Ok(());
+    pub fn enable(_socks_port: u16, _http_port: u16) -> Result<()> {
+        anyhow::bail!("not supported on this operating system")
     }
 
-    // Fallback: print env vars for user to source
-    eprintln!("No supported proxy manager found. Set these environment variables manually:");
-    eprintln!("  export http_proxy=http://127.0.0.1:{}", http_port);
-    eprintln!("  export https_proxy=http://127.0.0.1:{}", http_port);
-    eprintln!("  export all_proxy=socks5://127.0.0.1:{}", socks_port);
-    Ok(())
-}
-
-fn unset_linux_proxy() -> Result<()> {
-    if Command::new("which")
-        .arg("gsettings")
-        .output()?
-        .status
-        .success()
-    {
-        Command::new("gsettings")
-            .args(["set", "org.gnome.system.proxy", "mode", "none"])
-            .output()?;
-        return Ok(());
+    pub fn disable() -> Result<()> {
+        Ok(())
     }
-
-    eprintln!("Unset these environment variables:");
-    eprintln!("  unset http_proxy https_proxy all_proxy");
-    Ok(())
 }
