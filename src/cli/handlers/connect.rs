@@ -1,6 +1,10 @@
+use crate::cli::app::Toggle;
+use crate::cli::output;
 use crate::core::manager;
+use crate::models::app_config::{AppConfig, OutputFormat};
+use crate::models::profile::ProfileItem;
 use crate::services::{storage, system_proxy, tun};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 pub fn handle_connect(
     server: Option<String>,
@@ -10,95 +14,44 @@ pub fn handle_connect(
     set_system_proxy: bool,
 ) -> Result<()> {
     let mut config = storage::load_config()?;
+    let profile = match server {
+        Some(query) => find(&query)?,
+        None => active_server(&config)?,
+    };
 
-    // Override ports if specified
+    // These apply to this connection only
     if let Some(port) = socks_port {
         config.inbound.socks_port = port;
     }
     if let Some(port) = http_port {
         config.inbound.http_port = port;
     }
-    if allow_lan {
-        config.inbound.allow_lan = true;
-    }
+    config.inbound.allow_lan |= allow_lan;
+    config.general.system_proxy_enabled |= set_system_proxy;
+    config.validate()?;
 
-    // Find server
-    let profile = if let Some(query) = server {
-        storage::find_server(&query)?
-            .ok_or_else(|| anyhow::anyhow!("Server not found: {}", query))?
-    } else if let Some(ref active_id) = config.general.active_server_id {
-        storage::find_server(active_id)?.ok_or_else(|| {
-            anyhow::anyhow!("Active server not found. Select one with: v2rayr server select")
-        })?
-    } else {
-        bail!("No server specified and no active server set. Use: v2rayr server select <server>");
-    };
+    connect(&profile, &config)?;
 
-    let core_type = profile.effective_core(config.core.default_core);
-
-    // Start core via manager (handles stop + config gen + spawn)
-    println!("Connecting to '{}' via {}...", profile.label(), core_type);
-    let (_core, pid) = manager::start(&profile, &config, core_type)?;
-
-    // Set system proxy if requested
     if set_system_proxy {
-        system_proxy::set_system_proxy(config.inbound.socks_port, config.inbound.http_port)?;
-        println!("System proxy enabled");
+        storage::modify_config(|c| {
+            c.general.system_proxy_enabled = true;
+            Ok(())
+        })?;
     }
-
-    // Enable TUN mode if configured
-    if config.general.tun_mode {
-        if !tun::check_privileges() {
-            eprintln!("Warning: TUN mode requires root privileges. Run with sudo.");
-        } else {
-            let tproxy_port = config.inbound.socks_port.wrapping_add(100);
-            match tun::enable_tun(tproxy_port, &profile.address) {
-                Ok(()) => println!("TUN mode enabled (all traffic routed through proxy)"),
-                Err(e) => eprintln!("Warning: TUN setup failed: {}", e),
-            }
-        }
-    }
-
-    println!("Connected (PID: {}, Core: {})", pid, core_type);
-    println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
-    println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
-    if config.general.tun_mode {
-        println!("  TUN:   enabled");
-    }
-
-    // Update active server in saved config (don't persist port overrides)
-    let mut saved_config = storage::load_config()?;
-    saved_config.general.active_server_id = Some(profile.id.clone());
-    if set_system_proxy {
-        saved_config.general.system_proxy_enabled = true;
-    }
-    storage::save_config(&saved_config)?;
-
     Ok(())
 }
 
-pub fn handle_disconnect() -> Result<()> {
+pub fn handle_reconnect() -> Result<()> {
     let config = storage::load_config()?;
+    connect(&active_server(&config)?, &config)
+}
 
-    // Disable TUN mode if it was enabled
-    if config.general.tun_mode {
-        if tun::check_privileges() {
-            let _ = tun::disable_tun();
-            println!("TUN mode disabled");
-        }
-    }
+pub fn handle_switch(server: String) -> Result<()> {
+    connect(&find(&server)?, &storage::load_config()?)
+}
 
-    // Unset system proxy if it was enabled
-    if config.general.system_proxy_enabled {
-        system_proxy::unset_system_proxy()?;
-        let mut config = config;
-        config.general.system_proxy_enabled = false;
-        storage::save_config(&config)?;
-        println!("System proxy disabled");
-    }
-
-    if manager::get_running_core().is_some() {
-        manager::stop()?;
+pub fn handle_disconnect() -> Result<()> {
+    if manager::disconnect()? {
         println!("Disconnected");
     } else {
         println!("Not connected");
@@ -106,66 +59,111 @@ pub fn handle_disconnect() -> Result<()> {
     Ok(())
 }
 
-pub fn handle_status() -> Result<()> {
+pub fn handle_status(format: &OutputFormat) -> Result<()> {
+    manager::cleanup_after_crash();
     let config = storage::load_config()?;
+    let running = manager::get_running_core();
+    let server = match &config.general.active_server_id {
+        Some(id) => storage::find_server(id)?,
+        None => None,
+    };
 
-    if let Some((core_type, pid)) = manager::get_running_core() {
-        println!("Status:  Connected");
-        println!("Core:    {}", core_type);
-        println!("PID:     {}", pid);
-        println!("SOCKS:   127.0.0.1:{}", config.inbound.socks_port);
-        println!("HTTP:    127.0.0.1:{}", config.inbound.http_port);
-
-        if let Some(ref active_id) = config.general.active_server_id {
-            if let Ok(Some(server)) = storage::find_server(active_id) {
-                println!("Server:  {}", server.label());
-            }
-        }
-    } else {
-        println!("Status:  Disconnected");
+    if matches!(format, OutputFormat::Json) {
+        output::print_json(&serde_json::json!({
+            "connected": running.is_some(),
+            "core": running.map(|r| r.0),
+            "pid": running.map(|r| r.1),
+            "server": server.map(|s| s.label()),
+            "socks_port": config.inbound.socks_port,
+            "http_port": config.inbound.http_port,
+            "system_proxy": system_proxy::is_active(),
+            "tun": tun::is_running(),
+        }));
+        return Ok(());
     }
 
+    let Some((core, pid)) = running else {
+        println!("Status:  Disconnected");
+        return Ok(());
+    };
+    println!("Status:  Connected");
+    println!("Core:    {}", core);
+    println!("PID:     {}", pid);
+    println!("SOCKS:   127.0.0.1:{}", config.inbound.socks_port);
+    println!("HTTP:    127.0.0.1:{}", config.inbound.http_port);
+    println!("Proxy:   {}", on_off(system_proxy::is_active()));
+    println!("TUN:     {}", on_off(tun::is_running()));
+    if let Some(server) = server {
+        println!("Server:  {}", server.label());
+    }
     Ok(())
 }
 
-pub fn handle_reconnect() -> Result<()> {
-    let config = storage::load_config()?;
-    let active_id = config
-        .general
-        .active_server_id
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("No active server to reconnect to"))?;
-
-    let profile = storage::find_server(active_id)?
-        .ok_or_else(|| anyhow::anyhow!("Active server not found"))?;
-
-    let core_type = profile.effective_core(config.core.default_core);
-
-    println!("Reconnecting to '{}' via {}...", profile.label(), core_type);
-    let (_core, pid) = manager::start(&profile, &config, core_type)?;
-    println!("Connected (PID: {})", pid);
-
+/// The setting is remembered and applied again on every connect.
+pub fn handle_proxy(action: Toggle) -> Result<()> {
+    let wanted = match action {
+        Toggle::On => true,
+        Toggle::Off => false,
+        Toggle::Status => {
+            println!("System proxy: {}", on_off(system_proxy::is_active()));
+            return Ok(());
+        }
+    };
+    let config = storage::modify_config(|c| {
+        c.general.system_proxy_enabled = wanted;
+        Ok(c.clone())
+    })?;
+    if !wanted {
+        system_proxy::disable_if_ours()?;
+        println!("System proxy: off");
+    } else if manager::get_running_core().is_some() {
+        system_proxy::enable(config.inbound.socks_port, config.inbound.http_port)?;
+        println!("System proxy: on");
+    } else {
+        println!("The system proxy will be set when you connect");
+    }
     Ok(())
 }
 
-pub fn handle_switch(server: String) -> Result<()> {
-    let profile = storage::find_server(&server)?
-        .ok_or_else(|| anyhow::anyhow!("Server not found: {}", server))?;
+fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
+    println!("Connecting to '{}'...", profile.label());
+    let session = manager::connect(profile, config)?;
+    storage::modify_config(|c| {
+        c.general.active_server_id = Some(profile.id.clone());
+        Ok(())
+    })?;
 
-    let config = storage::load_config()?;
-    let core_type = profile.effective_core(config.core.default_core);
-
-    println!("Switching to '{}' via {}...", profile.label(), core_type);
-    let (_core, pid) = manager::start(&profile, &config, core_type)?;
-
-    // Update active server
-    let mut config = config;
-    config.general.active_server_id = Some(profile.id.clone());
-    storage::save_config(&config)?;
-
-    println!("Connected (PID: {})", pid);
+    println!("Connected (PID: {}, Core: {})", session.pid, session.core);
     println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
     println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
-
+    if system_proxy::is_active() {
+        println!("  System proxy: on");
+    }
+    if config.general.tun_mode {
+        println!("  TUN:   on");
+    }
+    for warning in session.warnings {
+        eprintln!("Warning: {}", warning);
+    }
     Ok(())
+}
+
+fn find(query: &str) -> Result<ProfileItem> {
+    storage::find_server(query)?.with_context(|| format!("Server not found: {}", query))
+}
+
+fn active_server(config: &AppConfig) -> Result<ProfileItem> {
+    let Some(id) = &config.general.active_server_id else {
+        bail!("No server specified and no active server set. Use: v2rayr server select <server>");
+    };
+    storage::find_server(id)?
+        .context("The active server no longer exists. Select one with: v2rayr server select")
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "on"
+    } else {
+        "off"
+    }
 }

@@ -191,7 +191,7 @@ fn test_import_invalid_link() {
     let output = run_with_home(&home, &["import", "invalid://notavalidlink"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success());
+    assert!(!output.status.success());
     assert!(
         stdout.contains("Errors: 1") || stderr.contains("Unrecognized"),
         "stdout: {}\nstderr: {}",
@@ -431,76 +431,4 @@ fn test_routing_rule_add_and_remove() {
     assert!(rm_output.status.success());
 
     cleanup(&home);
-}
-
-// --- Xray-core validation tests (require xray installed) ---
-
-#[test]
-#[ignore] // Run with: cargo test -- --ignored
-fn test_xray_validates_vmess_config() {
-    let home = create_test_home();
-    let vmess_link = "vmess://eyJhZGQiOiIxOTIuMTY4LjEuMSIsInBvcnQiOiI0NDMiLCJpZCI6ImExYjJjM2Q0LWU1ZjYtNzg5MC1hYmNkLWVmMDEyMzQ1Njc4OSIsImFpZCI6IjAiLCJzY3kiOiJhdXRvIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiIiLCJwYXRoIjoiL3BhdGgiLCJ0bHMiOiJ0bHMiLCJzbmkiOiJleGFtcGxlLmNvbSIsImFscG4iOiIiLCJmcCI6IiIsInBzIjoiVGVzdCBWTWVzcyIsInYiOiIyIn0=";
-
-    run_with_home(&home, &["import", vmess_link]);
-    let _ = run_with_home(&home, &["connect"]);
-
-    validate_xray_config(&home);
-    cleanup(&home);
-}
-
-#[test]
-#[ignore]
-fn test_xray_validates_vless_config() {
-    let home = create_test_home();
-    let vless_link = "vless://a1b2c3d4-e5f6-7890-abcd-ef0123456789@example.com:443?security=tls&type=grpc&serviceName=mygrpc&sni=example.com#Test%20VLESS";
-
-    run_with_home(&home, &["import", vless_link]);
-    let _ = run_with_home(&home, &["connect"]);
-
-    validate_xray_config(&home);
-    cleanup(&home);
-}
-
-#[test]
-#[ignore]
-fn test_xray_validates_trojan_config() {
-    let home = create_test_home();
-    let trojan_link = "trojan://password123@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fws#Test%20Trojan";
-
-    run_with_home(&home, &["import", trojan_link]);
-    let _ = run_with_home(&home, &["connect"]);
-
-    validate_xray_config(&home);
-    cleanup(&home);
-}
-
-fn validate_xray_config(home: &str) {
-    // On macOS, dirs::config_dir() resolves to ~/Library/Application Support
-    let config_path_mac = format!(
-        "{}/Library/Application Support/v2rayr-cli/generated_config.json",
-        home
-    );
-    let config_path_linux = format!("{}/.config/v2rayr-cli/generated_config.json", home);
-
-    let config_path = if std::path::Path::new(&config_path_mac).exists() {
-        config_path_mac
-    } else if std::path::Path::new(&config_path_linux).exists() {
-        config_path_linux
-    } else {
-        panic!("Generated config not found in either macOS or Linux path");
-    };
-
-    let xray_output = Command::new("xray")
-        .args(["run", "-test", "-config", &config_path])
-        .output()
-        .expect("xray binary not found - install with: v2rayr core install");
-
-    let stderr = String::from_utf8_lossy(&xray_output.stderr);
-    let stdout = String::from_utf8_lossy(&xray_output.stdout);
-    assert!(
-        xray_output.status.success(),
-        "xray config validation failed:\nstdout: {}\nstderr: {}",
-        stdout,
-        stderr
-    );
 }

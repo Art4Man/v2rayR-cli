@@ -11,10 +11,6 @@ pub struct Cli {
     /// Output format
     #[arg(long, global = true, default_value = "table")]
     pub output: OutputFormat,
-
-    /// Verbose output
-    #[arg(short, long, global = true)]
-    pub verbose: bool,
 }
 
 #[derive(Subcommand)]
@@ -62,6 +58,12 @@ pub enum Commands {
     /// Reconnect to current server
     Reconnect,
 
+    /// Set or clear the system proxy
+    Proxy {
+        #[arg(value_enum, default_value = "status")]
+        action: Toggle,
+    },
+
     /// Switch to a different server
     Switch {
         /// Server ID or name
@@ -70,7 +72,7 @@ pub enum Commands {
 
     /// Import share links
     Import {
-        /// Share link URIs (vmess://, vless://, ss://, trojan://)
+        /// Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks)
         uris: Vec<String>,
 
         /// Import from clipboard
@@ -92,7 +94,7 @@ pub enum Commands {
         all: bool,
     },
 
-    /// Manage xray-core
+    /// Manage the xray and sing-box cores
     Core {
         #[command(subcommand)]
         command: CoreCommands,
@@ -150,21 +152,43 @@ pub enum ServerCommands {
         #[arg(long)]
         port: u16,
 
-        /// Password/UUID
-        #[arg(long)]
+        /// Password, VMess/VLESS UUID, or WireGuard private key
+        #[arg(long, default_value = "")]
         password: String,
+
+        /// User name (SOCKS and HTTP)
+        #[arg(long)]
+        username: Option<String>,
+
+        /// TUIC UUID
+        #[arg(long)]
+        uuid: Option<String>,
+
+        /// VLESS flow (e.g. xtls-rprx-vision)
+        #[arg(long)]
+        flow: Option<String>,
+
+        /// WireGuard interface address (e.g. 10.0.0.2/32)
+        #[arg(long)]
+        wg_address: Option<String>,
+
+        /// Skip certificate verification
+        #[arg(long)]
+        insecure: bool,
 
         /// Remarks/label
         #[arg(long)]
         remarks: Option<String>,
 
         /// Network type
-        #[arg(long, default_value = "tcp")]
-        network: Option<String>,
+        #[arg(long, default_value = "tcp", value_parser = [
+            "tcp", "ws", "grpc", "h2", "httpupgrade", "xhttp", "kcp", "quic",
+        ])]
+        network: String,
 
         /// TLS mode
-        #[arg(long, default_value = "none")]
-        tls: Option<String>,
+        #[arg(long, default_value = "none", value_parser = ["none", "tls", "reality"])]
+        tls: String,
 
         /// SNI
         #[arg(long)]
@@ -199,16 +223,57 @@ pub enum ServerCommands {
         short_id: Option<String>,
     },
 
-    /// Remove a server
+    /// Remove servers
     Rm {
+        /// Server IDs or names
+        #[arg(required = true)]
+        servers: Vec<String>,
+    },
+
+    /// Change one field of a server, e.g. `server set DE remarks Berlin`
+    #[command(after_help = "\
+Common fields: remarks, address, port, password, network, stream_security, sni, host, path,
+flow, allow_insecure, mux_enabled, core_override (xray or singbox) and via (dial through
+another server). `server show --output json` lists all fields that are set. An empty value
+clears a field.")]
+    Set {
         /// Server ID or name
         server: String,
+        field: String,
+        value: String,
     },
+
+    /// Create a group that always uses its fastest server
+    Group {
+        /// Group name
+        name: String,
+
+        /// Member server IDs or names, comma-separated
+        #[arg(long, value_delimiter = ',', required_unless_present = "sub")]
+        members: Vec<String>,
+
+        /// Use all servers of a subscription, also after updates
+        #[arg(long)]
+        sub: Option<String>,
+    },
+
+    /// Remove duplicate servers
+    Dedupe,
 
     /// Show server details
     Show {
         /// Server ID or name
         server: String,
+    },
+
+    /// Print the core config generated for a server
+    Config {
+        /// Server ID or name
+        server: String,
+
+        /// Show the config of the TUN process instead
+        #[arg(long)]
+        tun: bool,
     },
 
     /// Set a server as active
@@ -235,6 +300,25 @@ pub enum SubCommands {
         /// Filter regex for server names
         #[arg(long)]
         filter: Option<String>,
+
+        /// Minutes between automatic updates
+        #[arg(long)]
+        interval: Option<u64>,
+
+        /// User agent to send when updating
+        #[arg(long)]
+        user_agent: Option<String>,
+    },
+
+    /// Change one field of a subscription
+    #[command(after_help = "\
+Fields: remarks, url, enabled, filter, user_agent, auto_update_interval (minutes).
+An empty value clears a field.")]
+    Set {
+        /// Subscription ID or name
+        sub: String,
+        field: String,
+        value: String,
     },
 
     /// Remove a subscription
@@ -248,9 +332,13 @@ pub enum SubCommands {
         /// Subscription ID or name (update all if not specified)
         sub: Option<String>,
 
-        /// Update all subscriptions
+        /// Update all subscriptions, including disabled ones
         #[arg(long)]
         all: bool,
+
+        /// Only update subscriptions whose update interval has passed (for cron)
+        #[arg(long, conflicts_with_all = ["sub", "all"])]
+        due: bool,
 
         /// Route request through local SOCKS proxy
         #[arg(long)]
@@ -271,7 +359,7 @@ pub enum CoreCommands {
 
     /// Install xray-core
     Install {
-        /// Specific version tag (e.g., v1.8.0)
+        /// Release tag, or 'latest' (default: the version tested with this release)
         #[arg(long)]
         tag: Option<String>,
     },
@@ -287,7 +375,7 @@ pub enum CoreCommands {
 
     /// Install sing-box
     InstallSingbox {
-        /// Specific version tag (e.g., v1.8.0)
+        /// Release tag, or 'latest' (default: the version tested with this release)
         #[arg(long)]
         tag: Option<String>,
     },
@@ -380,7 +468,7 @@ pub enum RoutingCommands {
 
 #[derive(Subcommand)]
 pub enum SpeedCommands {
-    /// TCP ping (latency test)
+    /// Latency test (TCP ping, or a real request with --real)
     Ping {
         /// Server ID or name
         server: Option<String>,
@@ -388,6 +476,10 @@ pub enum SpeedCommands {
         /// Test all servers
         #[arg(long)]
         all: bool,
+
+        /// Send a real HTTP request through each server
+        #[arg(long)]
+        real: bool,
 
         /// Number of pings
         #[arg(long, default_value = "3")]
@@ -411,6 +503,13 @@ pub enum SpeedCommands {
 }
 
 #[derive(Clone, clap::ValueEnum)]
+pub enum Toggle {
+    On,
+    Off,
+    Status,
+}
+
+#[derive(Clone, clap::ValueEnum)]
 pub enum ProtocolArg {
     Vmess,
     Vless,
@@ -418,4 +517,8 @@ pub enum ProtocolArg {
     Trojan,
     Socks,
     Http,
+    Hysteria2,
+    Tuic,
+    Anytls,
+    Wireguard,
 }

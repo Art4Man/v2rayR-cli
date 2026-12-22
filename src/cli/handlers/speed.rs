@@ -1,87 +1,80 @@
 use crate::cli::app::SpeedCommands;
+use crate::models::profile::ConfigType;
 use crate::services::{speed_test, storage};
-use anyhow::Result;
+use crate::utils::text::truncate;
+use anyhow::{Context, Result};
+use std::sync::Mutex;
 
 pub async fn handle(cmd: SpeedCommands) -> Result<()> {
     match cmd {
         SpeedCommands::Ping {
             server,
             all,
+            real,
             count,
             timeout,
         } => {
-            let mut servers = if all {
-                storage::load_servers()?
-            } else if let Some(query) = server {
-                match storage::find_server(&query)? {
-                    Some(s) => vec![s],
-                    None => {
-                        eprintln!("Server not found: {}", query);
-                        return Ok(());
-                    }
-                }
-            } else {
-                storage::load_servers()?
+            let mut servers = match server.filter(|_| !all) {
+                Some(query) => vec![storage::find_server(&query)?
+                    .with_context(|| format!("Server not found: {}", query))?],
+                None => storage::load_servers()?,
             };
-
+            if servers.len() > 1 {
+                servers.retain(|s| s.config_type != ConfigType::Group);
+            }
             if servers.is_empty() {
                 println!("No servers to ping");
                 return Ok(());
             }
 
-            println!("{:<30} {:<20} {:>10}", "Remarks", "Address", "Latency");
-            println!("{}", "-".repeat(62));
-
-            for server in &mut servers {
-                let latency =
-                    speed_test::tcp_ping_avg(&server.address, server.port, count, timeout);
-
-                let latency_str = if let Some(avg) = latency {
-                    server.latency = Some(avg);
-                    format!("{}ms", avg)
-                } else {
-                    "timeout".to_string()
-                };
-
-                let addr = format!("{}:{}", server.address, server.port);
+            println!("{:<30} {:<30} {:>10}", "Remarks", "Address", "Latency");
+            println!("{}", "-".repeat(72));
+            let results = Mutex::new(Vec::with_capacity(servers.len()));
+            let report = |index: usize, latency: Option<u32>, text: String| {
+                let server = &servers[index];
                 println!(
-                    "{:<30} {:<20} {:>10}",
-                    server.label(),
-                    &addr[..20.min(addr.len())],
-                    latency_str
+                    "{:<30} {:<30} {:>10}",
+                    truncate(&server.label(), 30),
+                    truncate(&format!("{}:{}", server.address, server.port), 30),
+                    text
                 );
+                let mut results = results.lock().unwrap_or_else(|e| e.into_inner());
+                results.push((server.id.clone(), latency));
+            };
+
+            if real {
+                let config = storage::load_config()?;
+                speed_test::real_delay_all(&servers, &config, |index, result| match result {
+                    Ok(ms) => report(index, Some(ms), format!("{}ms", ms)),
+                    Err(e) => report(index, None, format!("{:#}", e)),
+                })
+                .await?;
+            } else {
+                speed_test::tcp_ping_all(&servers, count, timeout, |index, latency| {
+                    let text = match latency {
+                        Some(ms) => format!("{}ms", ms),
+                        None if !speed_test::supports_tcp_ping(&servers[index]) => {
+                            "UDP, use --real".to_string()
+                        }
+                        None => "timeout".to_string(),
+                    };
+                    report(index, latency, text);
+                });
             }
-
-            // Save latency results
-            storage::save_servers(&servers)?;
-
-            Ok(())
+            let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+            storage::save_latencies(&results)
         }
 
         SpeedCommands::Test { url, socks_port } => {
             let port = match socks_port {
-                Some(p) => p,
-                None => {
-                    let config = storage::load_config()?;
-                    config.inbound.socks_port
-                }
+                Some(port) => port,
+                None => storage::load_config()?.inbound.socks_port,
             };
-
-            println!(
-                "Testing download speed through SOCKS5 proxy on port {}...",
-                port
-            );
-
-            match speed_test::download_speed_test(port, url.as_deref()).await {
-                Ok(speed) => {
-                    println!("Download speed: {:.2} MB/s", speed);
-                }
-                Err(e) => {
-                    eprintln!("Speed test failed: {}", e);
-                    eprintln!("Make sure you are connected to a server first.");
-                }
-            }
-
+            println!("Testing download speed through SOCKS port {}...", port);
+            let speed = speed_test::download_speed_test(port, url.as_deref())
+                .await
+                .context("Speed test failed. Are you connected to a server?")?;
+            println!("Download speed: {:.2} MB/s", speed);
             Ok(())
         }
     }

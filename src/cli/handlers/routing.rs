@@ -1,6 +1,6 @@
 use crate::cli::app::RoutingCommands;
 use crate::models::app_config::OutputFormat;
-use crate::models::routing::RoutingRule;
+use crate::models::routing::{RoutingRule, RoutingRuleset};
 use crate::services::storage;
 use anyhow::{bail, Result};
 
@@ -34,17 +34,19 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
 
             match found {
                 Some(r) => {
-                    let mut config = storage::load_config()?;
-                    config.routing.active_ruleset = r.id.clone();
-                    storage::save_config(&config)?;
+                    storage::modify_config(|config| {
+                        config.routing.active_ruleset = r.id.clone();
+                        Ok(())
+                    })?;
                     println!("Active ruleset set to: {} ({})", r.remarks, r.id);
                 }
                 None => {
-                    println!("Ruleset not found: {}", ruleset);
-                    println!("Available rulesets:");
-                    for r in &rulesets {
-                        println!("  {} - {}", r.id, r.remarks);
-                    }
+                    let ids: Vec<&str> = rulesets.iter().map(|r| r.id.as_str()).collect();
+                    bail!(
+                        "Ruleset not found: {}. Available: {}",
+                        ruleset,
+                        ids.join(", ")
+                    );
                 }
             }
 
@@ -93,17 +95,11 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             };
 
             let config = storage::load_config()?;
-            let mut rulesets = storage::load_routing_rulesets()?;
-            let active_id = &config.routing.active_ruleset;
-
-            let Some(rs) = rulesets.iter_mut().find(|r| r.id == *active_id) else {
-                bail!("Active ruleset '{}' not found", active_id);
-            };
-
-            rs.rules.push(rule);
-            let remarks = rs.remarks.clone();
-            let rule_index = rs.rules.len() - 1;
-            storage::save_routing_rulesets(&rulesets)?;
+            let (remarks, rule_index) =
+                modify_ruleset(&config.routing.active_ruleset, |ruleset| {
+                    ruleset.rules.push(rule);
+                    Ok((ruleset.remarks.clone(), ruleset.rules.len() - 1))
+                })?;
             println!("Rule added to ruleset '{}' (index {})", remarks, rule_index);
 
             Ok(())
@@ -111,23 +107,16 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
 
         RoutingCommands::RuleRm { index } => {
             let config = storage::load_config()?;
-            let mut rulesets = storage::load_routing_rulesets()?;
-            let active_id = &config.routing.active_ruleset;
-
-            let Some(rs) = rulesets.iter_mut().find(|r| r.id == *active_id) else {
-                bail!("Active ruleset '{}' not found", active_id);
-            };
-
-            if index >= rs.rules.len() {
-                bail!(
-                    "Rule index {} out of range (ruleset has {} rules)",
-                    index,
-                    rs.rules.len()
-                );
-            }
-            let removed = rs.rules.remove(index);
-            let remarks = rs.remarks.clone();
-            storage::save_routing_rulesets(&rulesets)?;
+            let (remarks, removed) = modify_ruleset(&config.routing.active_ruleset, |ruleset| {
+                if index >= ruleset.rules.len() {
+                    bail!(
+                        "Rule index {} out of range (ruleset has {} rules)",
+                        index,
+                        ruleset.rules.len()
+                    );
+                }
+                Ok((ruleset.remarks.clone(), ruleset.rules.remove(index)))
+            })?;
             println!(
                 "Removed rule #{} (outbound: {}) from '{}'",
                 index, removed.outbound_tag, remarks
@@ -136,4 +125,13 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn modify_ruleset<R>(id: &str, change: impl FnOnce(&mut RoutingRuleset) -> Result<R>) -> Result<R> {
+    storage::modify_routing_rulesets(|rulesets| {
+        let Some(ruleset) = rulesets.iter_mut().find(|r| r.id == id) else {
+            bail!("Active ruleset '{}' not found", id);
+        };
+        change(ruleset)
+    })
 }

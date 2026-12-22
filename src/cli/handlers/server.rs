@@ -1,14 +1,17 @@
 use crate::cli::app::{ProtocolArg, ServerCommands};
 use crate::cli::output;
+use crate::core::{manager, plan, singbox_config_gen};
 use crate::models::app_config::OutputFormat;
-use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
-use crate::services::storage;
-use anyhow::{bail, Result};
+use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
+use crate::services::{config_parser, storage};
+use crate::utils::{fields, text};
+use anyhow::{bail, Context, Result};
 
 pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
         ServerCommands::List { sub } => {
-            let servers = storage::load_servers()?;
+            let servers: Vec<(usize, ProfileItem)> = (1..).zip(storage::load_servers()?).collect();
+            let config = storage::load_config()?;
 
             let filtered = if let Some(ref filter) = sub {
                 let filter_lower = filter.to_lowercase();
@@ -26,13 +29,13 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                     // Filter servers by subscription_id
                     servers
                         .into_iter()
-                        .filter(|s| s.subscription_id.as_deref() == Some(&subscription.id))
+                        .filter(|(_, s)| s.subscription_id.as_deref() == Some(&subscription.id))
                         .collect::<Vec<_>>()
                 } else {
                     // No subscription found, try server ID match
                     servers
                         .into_iter()
-                        .filter(|s| {
+                        .filter(|(_, s)| {
                             s.id == filter_str
                                 || s.id.starts_with(filter_str)
                                 || s.remarks.to_lowercase().contains(&filter_lower)
@@ -43,14 +46,18 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 servers
             };
 
-            if filtered.is_empty() {
+            if filtered.is_empty() && !matches!(format, OutputFormat::Json) {
                 if let Some(filter) = sub {
                     println!("No servers found for: {}", filter);
                 } else {
                     println!("No servers found. Add one with: v2rayr server add");
                 }
             } else {
-                output::print_servers(&filtered, format);
+                output::print_servers(
+                    &filtered,
+                    config.general.active_server_id.as_deref(),
+                    format,
+                );
             }
         }
 
@@ -59,6 +66,11 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             address,
             port,
             password,
+            username,
+            uuid,
+            flow,
+            wg_address,
+            insecure,
             remarks,
             network,
             tls,
@@ -78,12 +90,20 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 ProtocolArg::Trojan => ConfigType::Trojan,
                 ProtocolArg::Socks => ConfigType::Socks,
                 ProtocolArg::Http => ConfigType::Http,
+                ProtocolArg::Hysteria2 => ConfigType::Hysteria2,
+                ProtocolArg::Tuic => ConfigType::Tuic,
+                ProtocolArg::Anytls => ConfigType::AnyTls,
+                ProtocolArg::Wireguard => ConfigType::WireGuard,
             };
 
             let mut profile = ProfileItem::new(config_type, address, port);
             profile.password = password;
             profile.remarks = remarks.unwrap_or_default();
-            profile.username = method;
+            profile.username = method.or(username);
+            profile.uuid = uuid;
+            profile.flow = flow;
+            profile.wg_address = wg_address;
+            profile.allow_insecure = insecure;
             profile.path = path;
             profile.host = host;
             profile.sni = sni;
@@ -92,64 +112,114 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             profile.public_key = public_key;
             profile.short_id = short_id;
 
-            if let Some(ref net) = network {
-                profile.network = match net.as_str() {
-                    "tcp" => Network::Tcp,
-                    "ws" => Network::Ws,
-                    "grpc" => Network::Grpc,
-                    "h2" => Network::H2,
-                    "kcp" => Network::Kcp,
-                    "quic" => Network::Quic,
-                    "httpupgrade" => Network::HttpUpgrade,
-                    _ => Network::Tcp,
-                };
-            }
-
-            if let Some(ref security) = tls {
-                profile.stream_security = match security.as_str() {
-                    "tls" => StreamSecurity::Tls,
-                    "reality" => StreamSecurity::Reality,
-                    _ => StreamSecurity::None,
-                };
-            }
+            profile.network = config_parser::parse_network_str(&network);
+            profile.stream_security = match tls.as_str() {
+                "tls" => StreamSecurity::Tls,
+                "reality" => StreamSecurity::Reality,
+                _ => StreamSecurity::None,
+            };
 
             let id = profile.id.clone();
-            storage::add_server(profile)?;
-            println!("Server added: {}", &id[..8]);
+            storage::add_servers(vec![profile])?;
+            println!("Server added: {}", text::short_id(&id));
         }
 
-        ServerCommands::Rm { server } => {
-            let found = storage::find_server(&server)?;
-            match found {
-                Some(s) => {
-                    storage::remove_server(&s.id)?;
-                    println!("Server removed: {}", s.label());
-                }
-                None => bail!("Server not found: {}", server),
+        ServerCommands::Rm { servers } => {
+            let found = servers
+                .iter()
+                .map(|q| find(q))
+                .collect::<Result<Vec<ProfileItem>>>()?;
+            let ids: Vec<String> = found.iter().map(|s| s.id.clone()).collect();
+            storage::remove_servers(&ids)?;
+            for server in found {
+                println!("Server removed: {}", server.label());
             }
+        }
+
+        ServerCommands::Set {
+            server,
+            field,
+            mut value,
+        } => {
+            if field == "id" {
+                bail!("The id of a server cannot be changed");
+            }
+            let mut profile = find(&server)?;
+            if field == "via" && !value.is_empty() {
+                let front = find(&value)?;
+                if front.id == profile.id || front.config_type == ConfigType::Group {
+                    bail!("'{}' cannot be used as a front server", front.label());
+                }
+                value = front.id;
+            }
+            fields::set(&mut profile, &field, &value)?;
+            profile.updated_at = chrono::Utc::now().timestamp();
+            storage::update_server(&profile)?;
+            println!("{} of '{}' updated", field, profile.label());
+        }
+
+        ServerCommands::Group { name, members, sub } => {
+            let mut group = ProfileItem::new(ConfigType::Group, "group".into(), 0);
+            group.remarks = name;
+            for member in &members {
+                let server = find(member)?;
+                if server.config_type == ConfigType::Group {
+                    bail!("'{}' is a group itself", server.label());
+                }
+                group.members.push(server.id);
+            }
+            if let Some(query) = sub {
+                let sub = storage::find_subscription(&query)?
+                    .with_context(|| format!("Subscription not found: {}", query))?;
+                group.member_sub = Some(sub.id);
+            }
+            let label = group.label();
+            storage::add_servers(vec![group])?;
+            println!("Group added: {}", label);
+        }
+
+        ServerCommands::Dedupe => {
+            let config = storage::load_config()?;
+            let removed = storage::dedupe_servers(config.general.active_server_id.as_deref())?;
+            for name in &removed {
+                println!("  - {}", name);
+            }
+            println!("Removed {} duplicate(s)", removed.len());
         }
 
         ServerCommands::Show { server } => {
-            let found = storage::find_server(&server)?;
-            match found {
-                Some(s) => output::print_server_detail(&s),
-                None => bail!("Server not found: {}", server),
+            let server = find(&server)?;
+            match format {
+                OutputFormat::Json => output::print_json(&server),
+                _ => output::print_server_detail(&server),
             }
         }
 
+        ServerCommands::Config { server, tun } => {
+            let server = find(&server)?;
+            let config = storage::load_config()?;
+            let plan = plan::build(&server, &config)?;
+            output::print_json(&if tun {
+                let binary = manager::find_binary(plan.core, &config)?;
+                singbox_config_gen::generate_tun(&plan, &config, &binary)?
+            } else {
+                manager::build_config(&plan, &config)?
+            });
+        }
+
         ServerCommands::Select { server } => {
-            let found = storage::find_server(&server)?;
-            match found {
-                Some(s) => {
-                    let mut config = storage::load_config()?;
-                    config.general.active_server_id = Some(s.id.clone());
-                    storage::save_config(&config)?;
-                    println!("Active server set to: {}", s.label());
-                }
-                None => bail!("Server not found: {}", server),
-            }
+            let server = find(&server)?;
+            storage::modify_config(|config| {
+                config.general.active_server_id = Some(server.id.clone());
+                Ok(())
+            })?;
+            println!("Active server set to: {}", server.label());
         }
     }
 
     Ok(())
+}
+
+fn find(query: &str) -> Result<ProfileItem> {
+    storage::find_server(query)?.with_context(|| format!("Server not found: {}", query))
 }

@@ -2,29 +2,35 @@ use crate::models::app_config::OutputFormat;
 use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
+use crate::utils::text::{local_time, short_id, truncate};
 use comfy_table::{ContentArrangement, Table};
 
-pub fn print_servers(servers: &[ProfileItem], format: &OutputFormat) {
+/// Prints servers with their list number, which commands accept in place of an id.
+pub fn print_servers(
+    servers: &[(usize, ProfileItem)],
+    active_id: Option<&str>,
+    format: &OutputFormat,
+) {
+    let latency = |s: &ProfileItem| match s.latency {
+        Some(ms) => format!("{}ms", ms),
+        None => "-".to_string(),
+    };
     match format {
         OutputFormat::Json => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(servers).unwrap_or_default()
-            );
+            let servers: Vec<_> = servers.iter().map(|(_, s)| s).collect();
+            print_json(&servers);
         }
         OutputFormat::Plain => {
-            for s in servers {
+            for (_, s) in servers {
                 println!(
                     "{}\t{}\t{}:{}\t{}\t{}\t{}",
-                    &s.id[..8],
+                    short_id(&s.id),
                     s.label(),
                     s.address,
                     s.port,
                     s.config_type,
                     s.network,
-                    s.latency
-                        .map(|l| format!("{}ms", l))
-                        .unwrap_or_else(|| "-".to_string())
+                    latency(s)
                 );
             }
         }
@@ -32,26 +38,31 @@ pub fn print_servers(servers: &[ProfileItem], format: &OutputFormat) {
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
             table.set_header(vec![
-                "ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency",
+                "#", "ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency",
             ]);
-
-            for s in servers {
+            for (number, s) in servers {
+                let active = active_id == Some(s.id.as_str());
                 table.add_row(vec![
-                    &s.id[..8.min(s.id.len())],
-                    &s.label(),
-                    &format!("{}:{}", s.address, s.port),
-                    &s.config_type.to_string(),
-                    &s.network.to_string(),
-                    &s.stream_security.to_string(),
-                    &s.latency
-                        .map(|l| format!("{}ms", l))
-                        .unwrap_or_else(|| "-".to_string()),
+                    format!("{}{}", number, if active { "*" } else { "" }),
+                    short_id(&s.id).to_string(),
+                    s.label(),
+                    format!("{}:{}", s.address, s.port),
+                    s.config_type.to_string(),
+                    s.network.to_string(),
+                    s.stream_security.to_string(),
+                    latency(s),
                 ]);
             }
-
             println!("{table}");
         }
     }
+}
+
+pub fn print_json<T: serde::Serialize + ?Sized>(value: &T) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    );
 }
 
 pub fn print_server_detail(server: &ProfileItem) {
@@ -76,6 +87,21 @@ pub fn print_server_detail(server: &ProfileItem) {
     if let Some(ref fp) = server.fingerprint {
         println!("Fingerprint: {}", fp);
     }
+    if let Some(ref flow) = server.flow {
+        println!("Flow:        {}", flow);
+    }
+    if let Some(core) = server.core_override {
+        println!("Core:        {}", core);
+    }
+    if let Some(ref via) = server.via {
+        println!("Via:         {}", via);
+    }
+    if !server.members.is_empty() {
+        println!("Members:     {}", server.members.len());
+    }
+    if let Some(ref sub) = server.member_sub {
+        println!("Members:     all servers of subscription {}", sub);
+    }
     if let Some(latency) = server.latency {
         println!("Latency:     {}ms", latency);
     }
@@ -90,10 +116,7 @@ pub fn print_server_detail(server: &ProfileItem) {
 pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
     match format {
         OutputFormat::Json => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(ruleset).unwrap_or_default()
-            );
+            print_json(ruleset);
         }
         OutputFormat::Plain => {
             println!(
@@ -176,10 +199,7 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
 pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, format: &OutputFormat) {
     match format {
         OutputFormat::Json => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(rulesets).unwrap_or_default()
-            );
+            print_json(rulesets);
         }
         OutputFormat::Plain => {
             for r in rulesets {
@@ -213,20 +233,16 @@ pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, form
 pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
     match format {
         OutputFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(subs).unwrap_or_default());
+            print_json(subs);
         }
         OutputFormat::Plain => {
             for s in subs {
                 println!(
                     "{}\t{}\t{}\t{}",
-                    &s.id[..8],
+                    short_id(&s.id),
                     s.remarks,
                     s.profile_count,
-                    s.last_updated
-                        .map(|t| chrono::DateTime::from_timestamp(t, 0)
-                            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-                            .unwrap_or_else(|| "-".to_string()))
-                        .unwrap_or_else(|| "never".to_string())
+                    local_time(s.last_updated, "%Y-%m-%d %H:%M")
                 );
             }
         }
@@ -236,23 +252,13 @@ pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
             table.set_header(vec!["ID", "Remarks", "URL", "Servers", "Last Updated"]);
 
             for s in subs {
-                let url_display = if s.url.len() > 50 {
-                    format!("{}...", &s.url[..47])
-                } else {
-                    s.url.clone()
-                };
+                let url_display = truncate(&s.url, 50);
                 table.add_row(vec![
-                    &s.id[..8.min(s.id.len())],
+                    short_id(&s.id),
                     &s.remarks,
                     &url_display,
                     &s.profile_count.to_string(),
-                    &s.last_updated
-                        .map(|t| {
-                            chrono::DateTime::from_timestamp(t, 0)
-                                .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-                                .unwrap_or_else(|| "-".to_string())
-                        })
-                        .unwrap_or_else(|| "never".to_string()),
+                    &local_time(s.last_updated, "%Y-%m-%d %H:%M"),
                 ]);
             }
 

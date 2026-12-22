@@ -3,7 +3,8 @@ use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::subscription::SubItem;
 use crate::services::{storage, subscription};
-use anyhow::{bail, Result};
+use crate::utils::{fields, text::short_id};
+use anyhow::{bail, Context, Result};
 
 pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
@@ -20,16 +21,21 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             url,
             remarks,
             filter,
+            interval,
+            user_agent,
         } => {
             let remarks = remarks.unwrap_or_else(|| url.clone());
             let mut sub = SubItem::new(url, remarks);
             sub.filter = filter;
+            sub.auto_update_interval = interval;
+            sub.user_agent = user_agent;
+            validate(&sub)?;
 
             let id = sub.id.clone();
             let name = sub.remarks.clone();
             storage::add_subscription(sub)?;
-            println!("Subscription added: {} ({})", name, &id[..8]);
-            println!("Run 'v2rayr sub update {}' to fetch servers", &id[..8]);
+            println!("Subscription added: {} ({})", name, short_id(&id));
+            println!("Run 'v2rayr sub update {}' to fetch servers", short_id(&id));
         }
 
         SubCommands::Rm { sub: query } => {
@@ -43,46 +49,62 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             }
         }
 
+        SubCommands::Set {
+            sub: query,
+            field,
+            value,
+        } => {
+            if field == "id" {
+                bail!("The id of a subscription cannot be changed");
+            }
+            let mut sub = find(&query)?;
+            fields::set(&mut sub, &field, &value)?;
+            validate(&sub)?;
+            storage::modify_subscription(&sub.id, |s| *s = sub.clone())?;
+            println!("{} of '{}' updated", field, sub.remarks);
+        }
+
         SubCommands::Update {
             sub: query,
             all,
+            due,
             proxy,
         } => {
-            let proxy_port = if proxy {
-                let config = storage::load_config().unwrap_or_default();
-                Some(config.inbound.socks_port)
-            } else {
-                None
+            let proxy_port = match proxy {
+                true => Some(storage::load_config()?.inbound.socks_port),
+                false => None,
             };
+            let mut subs = match &query {
+                Some(query) => vec![find(query)?],
+                None => storage::load_subscriptions()?,
+            };
+            if due {
+                let now = chrono::Utc::now().timestamp();
+                subs.retain(|s| s.is_due(now));
+            } else if query.is_none() && !all {
+                subs.retain(|s| s.enabled);
+            }
+            if subs.is_empty() {
+                println!("No subscriptions to update");
+                return Ok(());
+            }
 
-            if all || query.is_none() {
-                let mut subs = storage::load_subscriptions()?;
-                if subs.is_empty() {
-                    println!("No subscriptions to update");
-                    return Ok(());
-                }
-                for sub in &mut subs {
-                    print!("Updating '{}'... ", sub.remarks);
-                    match subscription::update_subscription(sub, proxy_port).await {
-                        Ok(count) => println!("{} servers", count),
-                        Err(e) => println!("failed: {}", e),
+            let mut failed = 0;
+            for sub in &subs {
+                match subscription::update_subscription(sub, proxy_port).await {
+                    Ok(count) => println!("Updated '{}': {} servers", sub.remarks, count),
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("Failed to update '{}': {:#}", sub.remarks, e);
                     }
                 }
-                storage::save_subscriptions(&subs)?;
-            } else {
-                let query = query.unwrap();
-                let mut subs = storage::load_subscriptions()?;
-                let sub = subs
-                    .iter_mut()
-                    .find(|s| s.id == query || s.remarks == query || s.id.starts_with(&query))
-                    .ok_or_else(|| anyhow::anyhow!("Subscription not found: {}", query))?;
-
-                print!("Updating '{}'... ", sub.remarks);
-                match subscription::update_subscription(sub, proxy_port).await {
-                    Ok(count) => println!("{} servers", count),
-                    Err(e) => println!("failed: {}", e),
-                }
-                storage::save_subscriptions(&subs)?;
+            }
+            if failed > 0 {
+                bail!(
+                    "{} of {} subscriptions were not updated",
+                    failed,
+                    subs.len()
+                );
             }
         }
 
@@ -97,12 +119,11 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                     println!("Servers:      {}", s.profile_count);
                     println!(
                         "Last Updated: {}",
-                        s.last_updated
-                            .map(|t| chrono::DateTime::from_timestamp(t, 0)
-                                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-                                .unwrap_or_else(|| "-".to_string()))
-                            .unwrap_or_else(|| "never".to_string())
+                        crate::utils::text::local_time(s.last_updated, "%Y-%m-%d %H:%M")
                     );
+                    if let Some(minutes) = s.auto_update_interval {
+                        println!("Auto-update:  every {} minutes", minutes);
+                    }
                     if let Some(ref filter) = s.filter {
                         println!("Filter:       {}", filter);
                     }
@@ -112,5 +133,20 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn find(query: &str) -> Result<SubItem> {
+    storage::find_subscription(query)?.with_context(|| format!("Subscription not found: {}", query))
+}
+
+fn validate(sub: &SubItem) -> Result<()> {
+    let url = url::Url::parse(&sub.url).context("Invalid subscription URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("The subscription URL must start with http:// or https://");
+    }
+    if let Some(filter) = &sub.filter {
+        regex::Regex::new(filter).context("Invalid filter regex")?;
+    }
     Ok(())
 }
