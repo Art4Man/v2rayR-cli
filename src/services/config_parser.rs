@@ -1,10 +1,12 @@
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
+use crate::services::share_link;
 use crate::utils::base64_util;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 #[derive(Default)]
 pub struct ImportResult {
+    /// New servers only
     pub imported: Vec<ProfileItem>,
     pub duplicates: Vec<String>,
     pub errors: Vec<String>,
@@ -12,120 +14,122 @@ pub struct ImportResult {
 
 pub fn parse_from_clipboard(text: &str, existing_servers: &[ProfileItem]) -> ImportResult {
     let mut result = ImportResult::default();
-    let text = text.trim();
-
-    if text.is_empty() {
-        result.errors.push("Clipboard is empty".to_string());
-        return result;
-    }
-
-    let profiles = match parse_input(text) {
-        Ok(p) => p,
+    let (profiles, errors) = match parse(text) {
+        Ok(parsed) => parsed,
         Err(e) => {
-            result.errors.push(e.to_string());
+            result.errors.push(format!("{:#}", e));
             return result;
         }
     };
-
+    result.errors = errors;
     for profile in profiles {
-        let is_dup = existing_servers
-            .iter()
-            .any(|ex| is_same_server(&profile, ex));
-        if is_dup {
+        let known = existing_servers.iter().chain(&result.imported);
+        if known.into_iter().any(|s| s.same_endpoint(&profile)) {
             result.duplicates.push(profile.label());
+        } else {
+            result.imported.push(profile);
         }
-        result.imported.push(profile);
     }
-
     result
 }
 
-fn parse_input(text: &str) -> Result<Vec<ProfileItem>> {
-    if text.starts_with("vmess://")
-        || text.starts_with("vless://")
-        || text.starts_with("ss://")
-        || text.starts_with("trojan://")
-        || text.starts_with("hy2://")
-        || text.starts_with("hysteria2://")
-        || text.starts_with("tuic://")
-    {
-        return parse_share_links(text);
+/// Parses share links, base64 lists of them, and the known JSON formats.
+/// Returns at least one server, plus messages about entries that were skipped.
+pub fn parse(text: &str) -> Result<(Vec<ProfileItem>, Vec<String>)> {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        bail!("Input is empty");
     }
+    let results = if text.starts_with(['[', '{']) {
+        parse_json(text)?
+    } else if text.contains("://") {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| l.contains("://") && !l.starts_with(['#', '<', '/']))
+            .map(share_link::parse)
+            .collect()
+    } else {
+        return match base64_util::decode_flexible(text) {
+            Some(decoded) if decoded.contains("://") || decoded.trim().starts_with(['[', '{']) => {
+                parse(&decoded)
+            }
+            _ => bail!("Unrecognized format. Expected share links or a JSON config"),
+        };
+    };
 
-    if text.starts_with('[') || text.starts_with('{') {
-        return parse_json_format(text);
-    }
-
-    if let Some(decoded) = base64_util::decode_flexible(text) {
-        if !decoded.is_empty()
-            && (decoded.starts_with('{')
-                || decoded.starts_with('[')
-                || decoded.starts_with("vmess://")
-                || decoded.starts_with("vless://"))
-        {
-            return parse_input(&decoded);
-        }
-    }
-
-    bail!("Unrecognized format. Expected share link or JSON config")
-}
-
-fn parse_share_links(text: &str) -> Result<Vec<ProfileItem>> {
     let mut profiles = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Ok(p) = crate::services::share_link::parse(line) {
-            profiles.push(p);
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(profile) => profiles.push(profile),
+            Err(e) => errors.push(format!("{:#}", e)),
         }
     }
     if profiles.is_empty() {
-        bail!("No valid share links found");
+        match errors.first() {
+            Some(error) => bail!("No valid server found: {}", error),
+            None => bail!("No server found"),
+        }
     }
-    Ok(profiles)
+    Ok((profiles, errors))
 }
 
-fn parse_json_format(text: &str) -> Result<Vec<ProfileItem>> {
+fn parse_json(text: &str) -> Result<Vec<Result<ProfileItem>>> {
     let value: Value = serde_json::from_str(text).context("Invalid JSON")?;
-
-    if is_v2rayn_export(&value) {
-        return parse_v2rayn_export(&value);
+    let each = |items: &Value, parse: fn(&Value) -> Result<ProfileItem>| {
+        items.as_array().into_iter().flatten().map(parse).collect()
+    };
+    if value["servers"][0]["server_port"].is_u64() {
+        return Ok(each(&value["servers"], parse_sip008_server));
     }
-
-    parse_xray_outbounds(&value)
+    if value["outbounds"].is_array() {
+        // A complete Xray config; direct, block and dns outbounds are not servers
+        return Ok(value["outbounds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| {
+                !matches!(
+                    o["protocol"].as_str(),
+                    Some("freedom" | "blackhole" | "dns" | "loopback")
+                )
+            })
+            .map(parse_xray_outbound)
+            .collect());
+    }
+    if value.is_object() {
+        return Ok(vec![if value.get("protocol").is_some() {
+            parse_xray_outbound(&value)
+        } else {
+            parse_v2rayn_item(&value)
+        }]);
+    }
+    if value[0].get("protocol").is_some() {
+        return Ok(each(&value, parse_xray_outbound));
+    }
+    Ok(each(&value, parse_v2rayn_item))
 }
 
-fn is_v2rayn_export(value: &Value) -> bool {
-    if let Some(arr) = value.as_array() {
-        if let Some(first) = arr.first() {
-            return first.get("remarks").is_some()
-                || first.get("address").is_some()
-                || first.get("_type").is_some()
-                || first.get("configType").is_some();
-        }
-    }
-    false
-}
-
-fn parse_v2rayn_export(value: &Value) -> Result<Vec<ProfileItem>> {
-    let arr = value.as_array().context("Expected JSON array")?;
-    let mut profiles = Vec::new();
-    for item in arr {
-        match parse_v2rayn_item(item) {
-            Ok(p) => profiles.push(p),
-            Err(e) => eprintln!("v2rayN item parse error: {}", e),
-        }
-    }
-    if profiles.is_empty() {
-        bail!("No valid v2rayN configs found");
-    }
-    Ok(profiles)
+/// Shadowsocks online config (SIP008).
+fn parse_sip008_server(item: &Value) -> Result<ProfileItem> {
+    let address = item["server"].as_str().context("Missing server")?;
+    let mut profile = ProfileItem::new(
+        ConfigType::Shadowsocks,
+        address.to_string(),
+        parse_port(&item["server_port"])?,
+    );
+    profile.remarks = get_str(item, "remarks").unwrap_or_default();
+    profile.password = get_str(item, "password").context("Missing password")?;
+    profile.username = Some(get_str(item, "method").context("Missing method")?);
+    profile.ss_plugin = get_str(item, "plugin").map(|plugin| match get_str(item, "plugin_opts") {
+        Some(options) => format!("{};{}", plugin, options),
+        None => plugin,
+    });
+    Ok(profile)
 }
 
 fn parse_v2rayn_item(item: &Value) -> Result<ProfileItem> {
-    let config_type = detect_config_type(item);
+    let config_type = detect_config_type(item)?;
     let address = item["address"]
         .as_str()
         .or(item["server"].as_str())
@@ -144,6 +148,16 @@ fn parse_v2rayn_item(item: &Value) -> Result<ProfileItem> {
         .or(item["password"].as_str())
         .unwrap_or("")
         .to_string();
+    match profile.config_type {
+        ConfigType::Shadowsocks | ConfigType::VMess => {
+            profile.username = get_str(item, "security").or_else(|| get_str(item, "method"));
+        }
+        ConfigType::VLESS => {
+            profile.flow = get_str(item, "flow");
+            profile.encryption = get_str(item, "encryption").filter(|e| e != "none");
+        }
+        _ => {}
+    }
 
     if let Some(net) = item["network"].as_str() {
         profile.network = parse_network_str(net);
@@ -169,89 +183,40 @@ fn parse_v2rayn_item(item: &Value) -> Result<ProfileItem> {
     Ok(profile)
 }
 
-fn parse_xray_outbounds(value: &Value) -> Result<Vec<ProfileItem>> {
-    let outbounds: Vec<&Value> = match value {
-        Value::Array(arr) => arr.iter().collect(),
-        Value::Object(_) => vec![value],
-        _ => bail!("Expected JSON object or array"),
-    };
-
-    let mut profiles = Vec::new();
-    for obj in outbounds {
-        match parse_xray_outbound(obj) {
-            Ok(p) => profiles.push(p),
-            Err(e) => eprintln!("xray outbound parse error: {}", e),
-        }
-    }
-    if profiles.is_empty() {
-        bail!("No valid xray outbound configs found");
-    }
-    Ok(profiles)
-}
-
 fn parse_xray_outbound(obj: &Value) -> Result<ProfileItem> {
     let protocol = obj["protocol"].as_str().context("Missing protocol")?;
     let config_type = protocol_to_config_type(protocol)?;
 
-    let (address, port, password) = extract_outbound_credentials(obj, &config_type)?;
+    // Current Xray keeps everything in `settings`; older versions nest it in a server list
+    let settings = &obj["settings"];
+    let server = [&settings["vnext"][0], &settings["servers"][0], settings]
+        .into_iter()
+        .find(|s| s["address"].is_string())
+        .context("Missing server address")?;
+    let user = if server["users"][0].is_object() {
+        &server["users"][0]
+    } else {
+        server
+    };
 
-    let mut profile = ProfileItem::new(config_type, address, port);
+    let address = server["address"].as_str().unwrap_or_default().to_string();
+    let mut profile = ProfileItem::new(config_type, address, parse_port(&server["port"])?);
     profile.remarks = obj["tag"].as_str().unwrap_or("Imported").to_string();
-    profile.password = password;
+    profile.password = ["id", "password", "pass"]
+        .iter()
+        .find_map(|key| get_str(user, key))
+        .unwrap_or_default();
+    profile.username = ["method", "user", "security"]
+        .iter()
+        .find_map(|key| get_str(user, key));
+    profile.flow = get_str(user, "flow");
+    profile.encryption = get_str(user, "encryption").filter(|e| e != "none");
 
     if let Some(stream) = obj.get("streamSettings") {
         apply_stream_settings(stream, &mut profile);
     }
 
     Ok(profile)
-}
-
-fn extract_outbound_credentials(obj: &Value, ct: &ConfigType) -> Result<(String, u16, String)> {
-    match ct {
-        ConfigType::VMess | ConfigType::VLESS => {
-            let vnext = obj["settings"]["vnext"]
-                .get(0)
-                .context("Missing settings.vnext[0]")?;
-            let address = vnext["address"]
-                .as_str()
-                .context("Missing address")?
-                .to_string();
-            let port = vnext["port"].as_u64().context("Missing port")? as u16;
-            let password = vnext["users"][0]["id"]
-                .as_str()
-                .or(vnext["users"][0]["password"].as_str())
-                .unwrap_or("")
-                .to_string();
-            Ok((address, port, password))
-        }
-        ConfigType::Shadowsocks | ConfigType::Trojan => {
-            let servers = obj["settings"]["servers"]
-                .get(0)
-                .context("Missing settings.servers[0]")?;
-            let address = servers["address"]
-                .as_str()
-                .context("Missing address")?
-                .to_string();
-            let port = servers["port"].as_u64().context("Missing port")? as u16;
-            let password = servers["password"].as_str().unwrap_or("").to_string();
-            Ok((address, port, password))
-        }
-        ConfigType::Socks | ConfigType::Http => {
-            let servers = obj["settings"]["servers"]
-                .get(0)
-                .context("Missing settings.servers[0]")?;
-            let address = servers["address"]
-                .as_str()
-                .context("Missing address")?
-                .to_string();
-            let port = servers["port"].as_u64().context("Missing port")? as u16;
-            let password = servers["password"].as_str().unwrap_or("").to_string();
-            Ok((address, port, password))
-        }
-        ConfigType::Hysteria2 | ConfigType::Tuic => {
-            bail!("Hysteria2/TUIC outbound import not supported in xray format")
-        }
-    }
 }
 
 fn apply_stream_settings(stream: &Value, profile: &mut ProfileItem) {
@@ -282,109 +247,79 @@ fn apply_stream_settings(stream: &Value, profile: &mut ProfileItem) {
 
     if let Some(reality) = stream.get("realitySettings") {
         profile.sni = get_str(reality, "serverName").or_else(|| get_str(reality, "dest"));
-        profile.public_key = get_str(reality, "publicKey");
+        profile.public_key = get_str(reality, "publicKey").or_else(|| get_str(reality, "password"));
         profile.short_id = get_str(reality, "shortId");
         profile.spider_x = get_str(reality, "spiderX");
     }
 
     if let Some(ws) = stream.get("wsSettings") {
         profile.path = get_str(ws, "path");
-        if let Some(headers) = ws.get("headers") {
-            profile.host = get_str(headers, "Host");
-        }
+        profile.host = get_str(ws, "host").or_else(|| get_str(&ws["headers"], "Host"));
     }
 
     if let Some(grpc) = stream.get("grpcSettings") {
         profile.path = get_str(grpc, "serviceName");
     }
 
-    if let Some(http) = stream
-        .get("httpSettings")
-        .or(stream.get("httpupgradeSettings"))
-    {
-        profile.path = get_str(http, "path");
-        if let Some(host) = http.get("host").and_then(|h| h.get(0)) {
-            profile.host = host.as_str().map(|s| s.to_string());
+    for key in ["httpSettings", "httpupgradeSettings", "xhttpSettings"] {
+        if let Some(http) = stream.get(key) {
+            profile.path = get_str(http, "path");
+            profile.host = get_str(http, "host").or_else(|| get_str(&http["host"], 0));
+            if let Some(extra) = http.get("extra").filter(|e| e.is_object()) {
+                profile.xhttp_extra = Some(extra.to_string());
+            }
         }
     }
 }
 
-fn is_same_server(a: &ProfileItem, b: &ProfileItem) -> bool {
-    if a.address != b.address || a.port != b.port {
-        return false;
+fn detect_config_type(item: &Value) -> Result<ConfigType> {
+    if let Some(number) = item["configType"].as_u64() {
+        return Ok(match number {
+            1 => ConfigType::VMess,
+            3 => ConfigType::Shadowsocks,
+            4 => ConfigType::Socks,
+            5 => ConfigType::VLESS,
+            6 => ConfigType::Trojan,
+            7 => ConfigType::Hysteria2,
+            8 => ConfigType::Tuic,
+            10 => ConfigType::Http,
+            11 => ConfigType::AnyTls,
+            _ => bail!("Unsupported v2rayN server type {}", number),
+        });
     }
-    if a.config_type != b.config_type {
-        return false;
-    }
-    if !a.password.is_empty() && !b.password.is_empty() && a.password != b.password {
-        return false;
-    }
-    if a.network != b.network {
-        return false;
-    }
-    if a.stream_security != b.stream_security {
-        return false;
-    }
-
-    if matches!(
-        a.stream_security,
-        StreamSecurity::Tls | StreamSecurity::Reality
-    ) {
-        if a.sni != b.sni {
-            return false;
-        }
-        if matches!(a.stream_security, StreamSecurity::Reality) && a.public_key != b.public_key {
-            return false;
-        }
-    }
-
-    if matches!(a.network, Network::Ws | Network::Grpc) && a.path != b.path {
-        return false;
-    }
-
-    true
-}
-
-fn detect_config_type(item: &Value) -> ConfigType {
-    let t = item["configType"]
+    let name = item["configType"]
         .as_str()
         .or(item["_type"].as_str())
         .or(item["type"].as_str())
-        .unwrap_or("");
-    match t.to_lowercase().as_str() {
-        "vmess" => ConfigType::VMess,
-        "vless" => ConfigType::VLESS,
-        "ss" | "shadowsocks" => ConfigType::Shadowsocks,
-        "trojan" => ConfigType::Trojan,
-        "socks" => ConfigType::Socks,
-        "http" => ConfigType::Http,
-        "hysteria2" | "hy2" => ConfigType::Hysteria2,
-        "tuic" => ConfigType::Tuic,
-        _ => ConfigType::VMess,
-    }
+        .context("Missing server type")?;
+    protocol_to_config_type(&name.to_lowercase())
 }
 
-fn protocol_to_config_type(p: &str) -> Result<ConfigType> {
+pub fn protocol_to_config_type(p: &str) -> Result<ConfigType> {
     match p {
         "vmess" => Ok(ConfigType::VMess),
         "vless" => Ok(ConfigType::VLESS),
-        "shadowsocks" => Ok(ConfigType::Shadowsocks),
+        "ss" | "shadowsocks" => Ok(ConfigType::Shadowsocks),
         "trojan" => Ok(ConfigType::Trojan),
         "socks" => Ok(ConfigType::Socks),
         "http" => Ok(ConfigType::Http),
+        "hysteria2" | "hy2" => Ok(ConfigType::Hysteria2),
+        "tuic" => Ok(ConfigType::Tuic),
+        "anytls" => Ok(ConfigType::AnyTls),
         _ => bail!("Unsupported protocol: {}", p),
     }
 }
 
 fn parse_port(value: &Value) -> Result<u16> {
-    match value {
-        Value::Number(n) => Ok(n.as_u64().unwrap_or(0) as u16),
-        Value::String(s) => s.parse().context("Invalid port"),
-        _ => bail!("Invalid port"),
-    }
+    let port = match value {
+        Value::Number(n) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    port.filter(|p| *p > 0).context("Missing or invalid port")
 }
 
-fn parse_network_str(s: &str) -> Network {
+pub fn parse_network_str(s: &str) -> Network {
     match s.to_lowercase().as_str() {
         "ws" | "websocket" => Network::Ws,
         "grpc" | "gun" => Network::Grpc,
@@ -392,12 +327,16 @@ fn parse_network_str(s: &str) -> Network {
         "httpupgrade" => Network::HttpUpgrade,
         "kcp" | "mkcp" => Network::Kcp,
         "quic" => Network::Quic,
+        "xhttp" | "splithttp" => Network::Xhttp,
         _ => Network::Tcp,
     }
 }
 
-fn get_str(obj: &Value, key: &str) -> Option<String> {
-    obj.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+fn get_str(obj: &Value, key: impl serde_json::value::Index) -> Option<String> {
+    obj.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
 }
 
 #[cfg(test)]
@@ -435,14 +374,37 @@ mod tests {
     }
 
     #[test]
-    fn test_duplicate_detection() {
-        let existing = vec![ProfileItem::new(
-            ConfigType::VMess,
-            "example.com".into(),
-            443,
-        )];
-        let json = r#"[{"_type":"vmess","remarks":"Test","address":"example.com","port":443,"id":"uuid"}]"#;
-        let result = parse_from_clipboard(json, &existing);
-        assert_eq!(result.duplicates.len(), 1);
+    fn test_duplicates_are_not_imported() {
+        let link = "vless://uuid@example.com:443?type=ws&path=/a#One";
+        let (existing, _) = parse(link).unwrap();
+        let text = format!("{link}\ntrojan://p@h:1#Two\ntrojan://p@h:1#Again\nvless://broken");
+        let result = parse_from_clipboard(&text, &existing);
+        assert_eq!(result.duplicates, ["One", "Again"]);
+        assert_eq!(result.imported.len(), 1);
+        assert_eq!(result.errors.len(), 1);
+    }
+
+    #[test]
+    fn test_full_and_flat_xray_configs() {
+        let json = r#"{"outbounds":[
+            {"protocol":"vless","tag":"a","settings":{"address":"h","port":443,"id":"u","flow":"xtls-rprx-vision"},
+             "streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"password":"k"},"xhttpSettings":{"path":"/x"}}},
+            {"protocol":"shadowsocks","settings":{"servers":[{"address":"h","port":1,"method":"aes-256-gcm","password":"p"}]}},
+            {"protocol":"freedom"}]}"#;
+        let (servers, errors) = parse(json).unwrap();
+        assert!(errors.is_empty());
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].network, Network::Xhttp);
+        assert_eq!(servers[0].public_key.as_deref(), Some("k"));
+        assert_eq!(servers[0].flow.as_deref(), Some("xtls-rprx-vision"));
+        assert_eq!(servers[1].username.as_deref(), Some("aes-256-gcm"));
+    }
+
+    #[test]
+    fn test_sip008() {
+        let json = r#"{"version":1,"servers":[{"server":"h","server_port":8388,"method":"m","password":"p","remarks":"r"}]}"#;
+        let (servers, _) = parse(json).unwrap();
+        assert_eq!(servers[0].remarks, "r");
+        assert_eq!(servers[0].port, 8388);
     }
 }

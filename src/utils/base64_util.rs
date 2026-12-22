@@ -2,7 +2,9 @@ use base64::{engine::general_purpose, Engine};
 
 /// Decode base64 string, trying standard then URL-safe, with/without padding.
 pub fn decode_flexible(input: &str) -> Option<String> {
-    let trimmed = input.trim();
+    // Subscriptions are often wrapped at 76 columns
+    let compact: String = input.split_whitespace().collect();
+    let trimmed = compact.as_str();
 
     // Try standard base64 with padding
     if let Ok(bytes) = general_purpose::STANDARD.decode(trimmed) {
