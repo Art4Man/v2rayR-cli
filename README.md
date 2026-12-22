@@ -1,20 +1,23 @@
 # v2rayR-cli
 
-A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v2rayN](https://github.com/2dust/v2rayN). Manage proxy servers, subscriptions, and connections from a full-featured CLI or an interactive TUI — no GUI required.
+A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v2rayN](https://github.com/2dust/v2rayN). Manage proxy servers, subscriptions, and connections from a CLI or an interactive TUI, no GUI required.
 
 ## Features
 
-- **Interactive TUI** — ratatui-powered interface with Servers, Subscriptions, Settings, Update, and Logs tabs
-- **Full CLI** — every operation scriptable, with `table`, `json`, and `plain` output formats
-- **Multi-core** — runs [Xray-core](https://github.com/XTLS/Xray-core) or [sing-box](https://github.com/SagerNet/sing-box) as the proxy engine, selectable globally or per-server
-- **Protocols** — VMess, VLESS (incl. Reality / xtls-rprx-vision), Shadowsocks, Trojan, SOCKS, Hysteria2, TUIC
-- **Share links** — import/export `vmess://`, `vless://`, `ss://` (SIP002), `trojan://`, `hy2://`, `tuic://`; clipboard paste with auto-detection
-- **Subscriptions** — add, update (optionally through the proxy itself), filter with regex, auto-import servers
-- **Routing** — rule/global/direct modes, ruleset presets (bypass China/Iran/Russia, global proxy), custom rules
-- **TUN mode** — transparent system-wide proxying (macOS `pf`, Linux `iptables`)
-- **System proxy** — one-key toggle (macOS `networksetup`, Linux `gsettings`)
-- **Speed test** — TCP ping and download speed through the SOCKS proxy, single server or batch
-- **Core auto-installer** — downloads xray-core / sing-box and geo data files from GitHub releases
+- **Interactive TUI**: Servers, Subscriptions, Settings, Update and App Log tabs. Press `?` for all keys
+- **Full CLI**: every operation is scriptable, with `table`, `json` and `plain` output
+- **Two cores**: [Xray-core](https://github.com/XTLS/Xray-core) and [sing-box](https://github.com/SagerNet/sing-box), chosen automatically, globally or per server
+- **Protocols**: VMess, VLESS (Reality, xtls-rprx-vision), Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS
+- **Transports**: TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP, QUIC
+- **Import and export**: share links, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
+- **Subscriptions**: automatic updates, regex filter, own user agent, update through the proxy
+- **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
+- **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), custom rules
+- **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
+- **System proxy**: macOS, Windows, GNOME and KDE
+- **Tests**: TCP ping, real delay through the server, download speed
+- **Autostart**: connect at login with launchd, systemd or the Windows registry
+- **Core installer**: downloads the tested core versions and checks their SHA-256
 
 ## Installation
 
@@ -83,37 +86,44 @@ v2rayr tui
 
 | Key | Action |
 |-----|--------|
-| `Tab` | Switch tabs |
-| `j`/`k`, `↑`/`↓` | Navigate |
-| `c` / `d` | Connect / disconnect |
-| `a` / `e` / `x` | Add / edit / delete |
-| `Ctrl+V` | Paste share links, v2rayN JSON, or raw configs from clipboard |
-| `Ctrl+R` / `Ctrl+T` | Latency test (selected / all servers) |
-| `/` | Search servers |
-| `s` | Cycle sort (name / latency / protocol) |
-| `1` `2` `3` | Routing mode: rule / global / direct |
-| `R` | Routing ruleset picker |
-| `C` | Cycle proxy core (xray / sing-box) |
-| `t` | Toggle TUN mode |
-| `u` / `U` | Update subscription (selected / all) |
-| `Space` | Enable/disable subscription |
-| `q` | Quit |
+| `?` | Show all keys |
+| `Tab` / `Shift+Tab` | Switch tabs |
+| `j`/`k`, arrows, `PgUp`/`PgDn`, `g`/`G` | Move |
+| `Enter` or `c` / `d` | Connect / disconnect |
+| `a` / `e` / `x` | Add / edit / delete (press `x` twice) |
+| `Space` / `A` | Mark a server / all shown servers |
+| `n` | Group the marked servers |
+| `Ctrl+V` / `y` / `Q` | Paste / copy share link / show QR code |
+| `/` / `s` | Search / sort |
+| `D` | Remove duplicate servers |
+| `Ctrl+R` / `Ctrl+T` | TCP ping: selected / all |
+| `p` / `P` | Real delay: selected / all |
+| `Ctrl+P` / `i` | HTTP ping / external IP |
+| `1` `2` `3` / `R` | Rule, global, direct / choose ruleset |
+| `C` | Core used for this server |
+| `t` / `S` | TUN mode / system proxy |
+| `u` / `Ctrl+U` / `U` | Update subscription / through the proxy / all |
+| `l` | Show or hide the core log |
+| `q` | Quit, the connection stays up |
 
 ## CLI commands
 
 ```
-v2rayr server      Manage servers (list, add, rm, show, select)
-v2rayr sub         Manage subscriptions (list, add, rm, update, show)
-v2rayr connect     Connect to a server
+v2rayr server      list, add, rm, set, group, dedupe, show, config, select
+v2rayr sub         list, add, set, rm, update, show
+v2rayr connect     Connect to a server (number, name or ID)
 v2rayr disconnect  Disconnect
-v2rayr status      Show connection status
+v2rayr reconnect   Reconnect with the current settings
 v2rayr switch      Switch to a different server
-v2rayr import      Import share links
-v2rayr export      Export share links
-v2rayr core        Manage proxy cores (install, version, path, update-geo, install-singbox)
-v2rayr config      Manage app configuration
-v2rayr routing     Manage routing rules
-v2rayr speed       Test server speed
+v2rayr status      Show connection status
+v2rayr proxy       System proxy: on, off, status
+v2rayr autostart   Connect at login: on, off, status
+v2rayr import      Import share links, a file (--file) or the clipboard (--clipboard)
+v2rayr export      Export share links, or QR codes with --qr
+v2rayr core        install, install-singbox, update-geo, version, path
+v2rayr config      show, set, reset, path, backup, restore
+v2rayr routing     show, set, list, rule-add, rule-rm
+v2rayr speed       ping (--real for a request through the server), test
 v2rayr ip          Check external IP address
 v2rayr tui         Launch interactive TUI
 ```
@@ -122,18 +132,38 @@ Add `--output json` to any command for machine-readable output.
 
 ## Configuration
 
-Everything lives in `~/.config/v2rayr-cli/`:
+`v2rayr config path` prints the directory in use:
+
+| OS | Directory |
+|----|-----------|
+| Linux | `~/.config/v2rayr-cli` |
+| macOS | `~/Library/Application Support/v2rayr-cli` |
+| Windows | `%APPDATA%\v2rayr-cli` |
+
+Set `V2RAYR_CONFIG_DIR` to use another one. It contains:
 
 | File | Purpose |
 |------|---------|
 | `servers.json` | Server profiles |
 | `subscriptions.json` | Subscription list |
-| `config.json` | App settings (ports, routing, DNS, core selection) |
-| `xray.pid` | PID of the background proxy process |
+| `routing_rulesets.json` | Routing rulesets |
+| `config.json` | App settings (ports, DNS, core selection, ...) |
+| `bin/` | Cores and geo files |
+| `logs/` | Core and app logs |
+
+Change settings in the Settings tab or with `v2rayr config set`, for example `v2rayr config set inbound.socks_port 1080`.
+
+The core log includes every visited host. Turn it off with `v2rayr config set logging.network_log_enabled false`.
 
 ## TUN mode
 
-TUN mode routes all system traffic through the proxy transparently. Press `t` in the TUI while connected to toggle it. Requires root privileges; currently supported on macOS (`pf`) and Linux (`iptables`).
+TUN mode sends all system traffic through the proxy. Press `t` in the TUI, or run `v2rayr config set general.tun_mode true` and `v2rayr reconnect`. It needs sing-box (`v2rayr core install-singbox`), also when the server itself runs on Xray.
+
+Creating the network interface needs administrator rights: macOS and Linux ask for your `sudo` password, on Windows start the terminal with "Run as administrator".
+
+## Unencrypted servers
+
+Xray refuses VLESS and Trojan without TLS or Reality to public addresses. v2rayr uses sing-box for those servers when their transport allows it.
 
 ## Building
 
@@ -143,6 +173,8 @@ cargo build --release  # release build
 cargo test             # run tests
 cargo clippy           # lint
 ```
+
+Tests that run the real cores are ignored by default, see `tests/cores.rs`.
 
 ## License
 
