@@ -1,3 +1,4 @@
+use crate::utils::http;
 use anyhow::Result;
 use serde::Deserialize;
 use std::time::Duration;
@@ -29,24 +30,17 @@ impl IpInfo {
 }
 
 pub async fn check_ip(proxy_port: Option<u16>) -> Result<IpInfo> {
-    let client = if let Some(port) = proxy_port {
-        let proxy = reqwest::Proxy::all(format!("socks5://127.0.0.1:{}", port))?;
-        reqwest::Client::builder()
-            .proxy(proxy)
-            .timeout(Duration::from_secs(10))
-            .user_agent("v2rayr-cli")
-            .build()?
-    } else {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .user_agent("v2rayr-cli")
-            .build()?
-    };
+    let mut builder = http::client(proxy_port)?.timeout(Duration::from_secs(10));
+    if proxy_port.is_none() {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build()?;
 
     let info = client
         .get("https://api.ip.sb/geoip")
         .send()
         .await?
+        .error_for_status()?
         .json::<IpInfo>()
         .await?;
 
