@@ -17,6 +17,7 @@ jobs:
   checks:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -38,10 +39,24 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --all-targets --all-features
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-features
+        run: cargo test --locked
+
+      # Also exercises the built-in installer on every OS
+      - name: Install the proxy cores
+        shell: bash
+        env:
+          V2RAYR_CONFIG_DIR: ${{ runner.temp }}/cores
+        run: |
+          cargo run --locked -- core install
+          cargo run --locked -- core install-singbox
+
+      - name: Test with the real cores
+        env:
+          V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
+        run: cargo test --locked --test cores -- --ignored
 
       - name: Build release
-        run: cargo build --release
+        run: cargo build --locked --release
