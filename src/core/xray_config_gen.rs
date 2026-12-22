@@ -28,9 +28,14 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     }
     outbounds.push(block);
 
+    // Lists every visited host, so it is only written when the core log is wanted
+    let access_log = match config.logging.network_log_enabled {
+        true => paths::access_log_file(),
+        false => "none".into(),
+    };
     let mut xray = json!({
         "log": {
-            "access": paths::access_log_file(),
+            "access": access_log,
             "error": paths::xray_log_file(),
             "loglevel": config.core.log_level,
         },
