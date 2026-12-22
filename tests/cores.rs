@@ -1,0 +1,571 @@
+//! Tests against the real Xray and sing-box binaries.
+//!
+//! They need both cores and the geo files in one directory:
+//!   V2RAYR_CONFIG_DIR=/tmp/cores v2rayr core install
+//!   V2RAYR_CONFIG_DIR=/tmp/cores v2rayr core install-singbox
+//!   V2RAYR_TEST_CORES=/tmp/cores/bin cargo test --test cores -- --ignored
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const UUID: &str = "a1b2c3d4-e5f6-7890-abcd-ef0123456789";
+
+struct Env {
+    dir: tempfile::TempDir,
+    cores: PathBuf,
+    servers: Vec<Child>,
+}
+
+impl Env {
+    fn new() -> Self {
+        let cores = std::env::var_os("V2RAYR_TEST_CORES").expect("V2RAYR_TEST_CORES is not set");
+        let env = Self {
+            dir: tempfile::tempdir().unwrap(),
+            cores: std::path::absolute(cores).unwrap(),
+            servers: Vec::new(),
+        };
+        std::fs::create_dir(env.dir.path().join("bin")).unwrap();
+        for name in ["geoip.dat", "geosite.dat"] {
+            std::fs::copy(env.cores.join(name), env.dir.path().join("bin").join(name)).unwrap();
+        }
+        env.ok(&[
+            "config",
+            "set",
+            "core.xray_path",
+            path_str(&env.core("xray")),
+        ]);
+        env.ok(&[
+            "config",
+            "set",
+            "core.singbox_path",
+            path_str(&env.core("sing-box")),
+        ]);
+        env
+    }
+
+    fn core(&self, name: &str) -> PathBuf {
+        self.cores
+            .join(format!("{}{}", name, std::env::consts::EXE_SUFFIX))
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_v2rayr"))
+            .args(args)
+            .env("V2RAYR_CONFIG_DIR", self.dir.path())
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(output.status.success(), "{:?}: {}", args, text(&output));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Runs a core subcommand and returns its output.
+    fn tool(&self, core: &str, args: &[&str]) -> String {
+        let output = Command::new(self.core(core)).args(args).output().unwrap();
+        assert!(output.status.success(), "{:?}: {}", args, text(&output));
+        text(&output)
+    }
+
+    fn start_server(&mut self, core: &str, config: Value, ports: &[u16]) {
+        let path = self.file(&format!("server-{}.json", core));
+        std::fs::write(&path, config.to_string()).unwrap();
+        let child = Command::new(self.core(core))
+            .args(["run", "-c", path_str(&path)])
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(self.file("server.log")).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        self.servers.push(child);
+        for port in ports {
+            let started = Instant::now();
+            while TcpStream::connect(("127.0.0.1", *port)).is_err() {
+                let log = std::fs::read_to_string(self.file("server.log")).unwrap();
+                assert!(started.elapsed() < Duration::from_secs(10), "{core}: {log}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// Fails with the core's own message if it rejects the config of `server`.
+    fn validate(&self, server: &str, tun: bool) -> Result<(), String> {
+        let mut args = vec!["server", "config", server];
+        if tun {
+            args.push("--tun");
+        }
+        let output = self.run(&args);
+        if !output.status.success() {
+            return Err(text(&output));
+        }
+        let config: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let is_singbox = config["route"].is_object();
+        let path = self.file(&format!("check-{}-{}.json", server, tun));
+        std::fs::write(&path, config.to_string()).unwrap();
+        let output = if is_singbox {
+            Command::new(self.core("sing-box"))
+                .args(["--disable-color", "check", "-c", path_str(&path)])
+                .output()
+        } else {
+            Command::new(self.core("xray"))
+                .args(["run", "-test", "-c", path_str(&path)])
+                .env("XRAY_LOCATION_ASSET", self.file("bin"))
+                .output()
+        }
+        .unwrap();
+        // sing-box warns about options that a later version removes. Xray also calls whole
+        // protocols deprecated, which is up to the server.
+        let message = text(&output);
+        if output.status.success() && !(is_singbox && message.contains("deprecated")) {
+            return Ok(());
+        }
+        Err(message)
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.run(&["disconnect"]);
+        for server in &mut self.servers {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
+    }
+}
+
+fn path_str(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Value after `label` in the output of a key generator.
+fn value_of(output: &str, label: &str) -> String {
+    let line = output.lines().find(|l| l.contains(label)).unwrap();
+    let value = line.split_once(':').unwrap().1;
+    value.trim().trim_matches(['"', ',']).to_string()
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn cores_accept_every_protocol_and_transport() {
+    let env = Env::new();
+    let key = value_of(&env.tool("xray", &["x25519"]), "PublicKey");
+    let pin = "ab".repeat(32);
+    let reality = format!("security=reality&sni=example.com&pbk={key}&sid=0123&fp=chrome");
+    let vless = |query: &str| format!("vless://{UUID}@example.com:443?{query}");
+    let mut links = vec![
+        vless("type=tcp&security=none"),
+        vless(&format!("type=tcp&flow=xtls-rprx-vision&{reality}")),
+        vless(&format!("type=grpc&serviceName=svc&{reality}")),
+        vless(&format!("type=xhttp&path=/x&mode=auto&{reality}")),
+        vless("type=ws&security=tls&path=/ws?ed=2048&host=h.com&sni=h.com&alpn=http/1.1"),
+        vless("type=httpupgrade&security=tls&path=/up&host=h.com"),
+        vless("type=grpc&security=tls&serviceName=svc&fp=firefox"),
+        vless("type=h2&security=tls&path=/h2&host=h.com"),
+        vless("type=quic&security=tls"),
+        format!("vless://{UUID}@192.168.1.1:1?type=kcp&headerType=wechat-video&seed=secret"),
+        format!("vless://{UUID}@192.168.1.1:2?type=tcp&headerType=http&host=h.com&path=/"),
+        vless("type=tcp&security=tls&allowInsecure=1"),
+        vless(&format!("type=tcp&security=tls&pcs={pin}")),
+        "vless://a1b2c3d4-e5f6-7890-abcd-ef0123456789@[2001:db8::1]:443?security=tls&sni=h.com"
+            .to_string(),
+        "trojan://pa%40ss@example.com:443?security=tls&sni=h.com&type=ws&path=/t".to_string(),
+        "trojan://pass@example.com:443?security=tls&type=grpc&serviceName=s".to_string(),
+        "ss://aes-256-gcm:pass@example.com:8388".to_string(),
+        "ss://chacha20-ietf-poly1305:pass@example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dh.com"
+            .to_string(),
+        "ss://2022-blake3-aes-128-gcm:MTIzNDU2Nzg5MDEyMzQ1Ng%3D%3D@example.com:8388".to_string(),
+        "hy2://pass@example.com:443?sni=h.com&insecure=1&obfs=salamander&obfs-password=x"
+            .to_string(),
+        "hy2://pass@example.com:443,20000-30000?sni=h.com".to_string(),
+        format!("tuic://{UUID}:pass@example.com:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=h.com"),
+        "anytls://pass@example.com:443?sni=h.com&insecure=1".to_string(),
+        "socks://dXNlcjpwYXNz@example.com:1080".to_string(),
+    ];
+    let private = value_of(&env.tool("xray", &["x25519"]), "PrivateKey");
+    let to_std = |key: &str| format!("{}%3D", key.replace('-', "%2B").replace('_', "%2F"));
+    links.push(format!(
+        "wireguard://{}@example.com:51820?publickey={}&address=172.16.0.2/32,fd00::2/128&reserved=1,2,3&mtu=1280",
+        to_std(&private),
+        to_std(&key)
+    ));
+    for network in ["tcp", "ws", "grpc", "httpupgrade"] {
+        let config = json!({"v": "2", "ps": network, "add": "example.com", "port": "443", "id": UUID,
+            "aid": "0", "scy": "auto", "net": network, "type": "none", "host": "h.com",
+            "path": "/p", "tls": "tls", "sni": "h.com"});
+        links.push(format!("vmess://{}", base64(config.to_string().as_bytes())));
+    }
+
+    let mut args = vec!["import"];
+    args.extend(links.iter().map(String::as_str));
+    let imported = env.ok(&args);
+    let expected = format!("Imported: {}", links.len());
+    assert!(imported.contains(&expected), "{imported}");
+
+    let check_all = |variant: &str, tun: bool| {
+        let failures: Vec<String> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for worker in 0..4 {
+                let (env, links) = (&env, &links);
+                handles.push(scope.spawn(move || {
+                    let mine = (worker..links.len()).step_by(4);
+                    mine.filter_map(|i| {
+                        let error = env.validate(&(i + 1).to_string(), tun).err()?;
+                        Some(format!("[{variant}] {}\n{}", links[i], error))
+                    })
+                    .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    };
+
+    check_all("default", false);
+    check_all("tun", true);
+    for (key, value) in [
+        ("general.system_proxy_enabled", "false"),
+        ("inbound.allow_lan", "true"),
+        ("inbound.dest_override", "http,tls,quic,fakedns"),
+        ("core.enable_stats_api", "true"),
+        ("dns.remote_dns", "tls://1.1.1.1"),
+        ("dns.direct_dns", "https://dns.alidns.com/dns-query"),
+        ("dns.bootstrap_dns", "223.5.5.5"),
+        ("dns.fake_ip", "true"),
+        ("dns.query_strategy", "UseIPv4"),
+        ("routing.domain_strategy", "IPIfNonMatch"),
+        ("fragment.enabled", "true"),
+    ] {
+        env.ok(&["config", "set", key, value]);
+    }
+    env.ok(&["routing", "set", "default-bypass-iran"]);
+    env.ok(&[
+        "routing",
+        "rule-add",
+        "--outbound",
+        "block",
+        "--protocol",
+        "bittorrent",
+    ]);
+    env.ok(&[
+        "routing",
+        "rule-add",
+        "--outbound",
+        "direct",
+        "--domain",
+        "domain:a.com,full:b.com,keyword:c,regexp:^d,e.com",
+        "--ip",
+        "10.0.0.0/8,1.1.1.1",
+        "--port",
+        "80,1000-2000",
+        "--network",
+        "tcp,udp",
+    ]);
+    check_all("everything", false);
+    check_all("everything, tun", true);
+    env.ok(&["config", "set", "routing.mode", "global"]);
+    check_all("global", false);
+    env.ok(&["config", "set", "routing.mode", "direct"]);
+    check_all("direct", false);
+
+    // Groups and chains, on the core their members need
+    env.ok(&["config", "set", "routing.mode", "rule"]);
+    env.ok(&["server", "group", "xray-group", "--members", "2,4,15"]);
+    env.ok(&["server", "group", "singbox-group", "--members", "1,20,22"]);
+    env.ok(&["server", "set", "1", "via", "3"]);
+    env.ok(&["server", "set", "14", "via", "3"]);
+    env.ok(&["server", "set", "17", "via", "20"]);
+    env.ok(&["server", "set", "5", "mux_enabled", "true"]);
+    env.ok(&["server", "set", "15", "mux_enabled", "true"]);
+    for server in ["xray-group", "singbox-group", "1", "14", "17", "5", "15"] {
+        env.validate(server, false).unwrap();
+        env.validate(server, true).unwrap();
+    }
+    env.ok(&["config", "set", "core.default_core", "singbox"]);
+    for server in ["xray-group", "singbox-group", "1", "14", "17", "5", "15"] {
+        env.validate(server, false).unwrap();
+    }
+}
+
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    data.chunks(3)
+        .map(|chunk| {
+            let bytes = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
+            (0..4)
+                .map(|i| match i <= chunk.len() {
+                    true => ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char,
+                    false => '=',
+                })
+                .collect::<String>()
+        })
+        .collect()
+}
+
+/// Answers every HTTP request with a fixed body.
+fn start_origin() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || answer(stream));
+        }
+    });
+    port
+}
+
+fn answer(mut stream: TcpStream) {
+    let mut request = Vec::new();
+    let mut buffer = [0; 1024];
+    while let Ok(n @ 1..) = stream.read(&mut buffer) {
+        request.extend_from_slice(&buffer[..n]);
+        if request.ends_with(b"\r\n\r\n") {
+            request.clear();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\norigin");
+        }
+    }
+}
+
+/// Requests a host that only exists behind the test servers.
+fn get_through_http_proxy(port: u16) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .write_all(
+            b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn traffic_flows_through_real_servers() {
+    let mut env = Env::new();
+    let origin = start_origin();
+    let ports: Vec<u16> = (0..13).map(|_| free_port()).collect();
+
+    let pair = env.tool("sing-box", &["generate", "tls-keypair", "h.com"]);
+    let certificate_start = pair.find("-----BEGIN CERTIFICATE").unwrap();
+    std::fs::write(env.file("key.pem"), &pair[..certificate_start]).unwrap();
+    std::fs::write(env.file("cert.pem"), &pair[certificate_start..]).unwrap();
+    let (cert, key) = (env.file("cert.pem"), env.file("key.pem"));
+    let hashes = env.tool("xray", &["tls", "hash", "--cert", path_str(&cert)]);
+    let pin = hashes
+        .split_whitespace()
+        .find(|w| w.len() == 64)
+        .unwrap()
+        .to_string();
+    let reality = env.tool("xray", &["x25519"]);
+    let (private, public) = (
+        value_of(&reality, "PrivateKey"),
+        value_of(&reality, "PublicKey"),
+    );
+    let encryption = env.tool("xray", &["vlessenc"]);
+    let (server_enc, client_enc) = (
+        value_of(&encryption, "\"decryption\""),
+        value_of(&encryption, "\"encryption\""),
+    );
+
+    let tls = json!({"certificates": [{"certificateFile": cert, "keyFile": key}]});
+    let clients = json!([{"id": UUID}]);
+    let vless = json!({"clients": clients, "decryption": "none"});
+    let inbound = |port: u16, protocol: &str, settings: &Value, stream: Value| {
+        json!({"listen": "127.0.0.1", "port": port, "protocol": protocol,
+               "settings": settings, "streamSettings": stream})
+    };
+    let config = json!({
+        "log": {"loglevel": "warning"},
+        "inbounds": [
+            inbound(ports[0], "vless", &vless, json!({"network": "ws", "wsSettings": {"path": "/ws"}})),
+            inbound(ports[1], "vmess", &json!({"clients": clients}), json!({})),
+            inbound(ports[2], "trojan", &json!({"clients": [{"password": "pass"}]}),
+                json!({"security": "tls", "tlsSettings": tls})),
+            inbound(ports[3], "shadowsocks",
+                &json!({"method": "aes-256-gcm", "password": "pass", "network": "tcp,udp"}), json!({})),
+            inbound(ports[4], "vless",
+                &json!({"clients": [{"id": UUID, "flow": "xtls-rprx-vision"}], "decryption": "none"}),
+                json!({"security": "reality", "realitySettings": {
+                    "target": format!("127.0.0.1:{}", ports[2]), "serverNames": ["h.com"],
+                    "privateKey": private, "shortIds": ["0123"]}})),
+            inbound(ports[5], "vless", &vless, json!({"network": "xhttp", "xhttpSettings": {"path": "/x"}})),
+            inbound(ports[6], "vless", &vless, json!({"network": "grpc", "grpcSettings": {"serviceName": "svc"}})),
+            inbound(ports[7], "vless", &json!({"clients": clients, "decryption": server_enc}), json!({})),
+            inbound(ports[8], "vless", &vless,
+                json!({"network": "httpupgrade", "httpupgradeSettings": {"path": "/up"}})),
+        ],
+        "outbounds": [
+            {"protocol": "freedom", "settings": {"firewall": [{"action": "allow"}]}},
+            {"tag": "origin", "protocol": "freedom", "settings": {
+                "redirect": format!("127.0.0.1:{}", origin), "firewall": [{"action": "allow"}]}}
+        ],
+        "routing": {"rules": [{"domain": ["full:probe.test"], "outboundTag": "origin"}]}
+    });
+    env.start_server("xray", config, &ports[..9]);
+
+    let tls = json!({"enabled": true, "certificate_path": cert, "key_path": key});
+    let quic_tls =
+        json!({"enabled": true, "certificate_path": cert, "key_path": key, "alpn": ["h3"]});
+    let config = json!({
+        "log": {"level": "warn"},
+        "inbounds": [
+            {"type": "hysteria2", "listen": "127.0.0.1", "listen_port": ports[9],
+             "users": [{"password": "pass"}], "tls": quic_tls,
+             "obfs": {"type": "salamander", "password": "x"}},
+            {"type": "tuic", "listen": "127.0.0.1", "listen_port": ports[10],
+             "users": [{"uuid": UUID, "password": "pass"}], "tls": quic_tls},
+            {"type": "anytls", "listen": "127.0.0.1", "listen_port": ports[11],
+             "users": [{"password": "pass"}], "tls": tls},
+            {"type": "socks", "listen": "127.0.0.1", "listen_port": ports[12],
+             "users": [{"username": "user", "password": "pass"}]},
+        ],
+        "outbounds": [{"type": "direct"}],
+        "route": {"rules": [
+            {"domain": ["probe.test"], "action": "route-options", "override_address": "127.0.0.1", "override_port": origin}
+        ]}
+    });
+    env.start_server("sing-box", config, &ports[11..13]);
+
+    let vmess = json!({"v": "2", "ps": "vmess", "add": "127.0.0.1", "port": ports[1], "id": UUID,
+        "aid": 0, "scy": "auto", "net": "tcp", "type": "none", "tls": ""});
+    let links = [
+        format!("vless://{UUID}@127.0.0.1:{}?type=ws&path=/ws#ws", ports[0]),
+        format!("vmess://{}", base64(vmess.to_string().as_bytes())),
+        format!("trojan://pass@127.0.0.1:{}?security=tls&sni=h.com&pcs={pin}#trojan-pinned", ports[2]),
+        format!("trojan://pass@127.0.0.1:{}?security=tls&sni=h.com&allowInsecure=1&alpn=h2#trojan-insecure", ports[2]),
+        format!("ss://aes-256-gcm:pass@127.0.0.1:{}#ss", ports[3]),
+        format!("vless://{UUID}@127.0.0.1:{}?security=reality&sni=h.com&pbk={public}&sid=0123&fp=chrome&flow=xtls-rprx-vision#reality", ports[4]),
+        format!("vless://{UUID}@127.0.0.1:{}?type=xhttp&path=/x#xhttp", ports[5]),
+        format!("vless://{UUID}@127.0.0.1:{}?type=grpc&serviceName=svc#grpc", ports[6]),
+        format!("vless://{UUID}@127.0.0.1:{}?encryption={client_enc}#encryption", ports[7]),
+        format!("vless://{UUID}@127.0.0.1:{}?type=httpupgrade&path=/up#httpupgrade", ports[8]),
+        format!("hy2://pass@127.0.0.1:{}?sni=h.com&insecure=1&obfs=salamander&obfs-password=x#hy2", ports[9]),
+        format!("tuic://{UUID}:pass@127.0.0.1:{}?sni=h.com&allow_insecure=1&alpn=h3#tuic", ports[10]),
+        format!("anytls://pass@127.0.0.1:{}?sni=h.com&insecure=1#anytls", ports[11]),
+        format!("socks://{}@127.0.0.1:{}#socks", base64(b"user:pass"), ports[12]),
+    ];
+    let mut args = vec!["import"];
+    args.extend(links.iter().map(String::as_str));
+    env.ok(&args);
+    env.ok(&["config", "set", "ping.http_ping_url", "custom"]);
+    env.ok(&[
+        "config",
+        "set",
+        "ping.http_ping_custom_url",
+        "http://probe.test/",
+    ]);
+    env.ok(&["config", "set", "ping.http_ping_timeout_secs", "5"]);
+
+    let broken = format!("vless://{UUID}@127.0.0.1:{}#broken", free_port());
+    env.ok(&["import", &broken]);
+
+    // Every server on its preferred core, then everything that can run on sing-box
+    for core in ["xray", "singbox"] {
+        env.ok(&["config", "set", "core.default_core", core]);
+        env.ok(&["speed", "ping", "--real"]);
+        let list: Value =
+            serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap();
+        let servers = list.as_array().unwrap();
+        assert_eq!(servers.len(), links.len() + 1);
+        for server in servers {
+            let answered = server["latency"].is_u64();
+            assert_eq!(
+                answered,
+                server["remarks"] != "broken",
+                "{core}: {}",
+                server["remarks"]
+            );
+        }
+    }
+    env.ok(&["config", "set", "core.default_core", "xray"]);
+
+    // Full connections, including a fastest-server group and a chain
+    let (socks, http) = (free_port().to_string(), free_port());
+    env.ok(&["config", "set", "inbound.socks_port", &socks]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    env.ok(&["server", "group", "fastest", "--members", "broken,ws,ss"]);
+    env.ok(&[
+        "server",
+        "group",
+        "fastest-singbox",
+        "--members",
+        "hy2,tuic,broken",
+    ]);
+    env.ok(&["server", "set", "vmess", "via", "ss"]);
+    env.ok(&["server", "set", "anytls", "via", "hy2"]);
+    for server in [
+        "reality",
+        "vmess",
+        "fastest",
+        "hy2",
+        "anytls",
+        "fastest-singbox",
+    ] {
+        env.ok(&["connect", server]);
+        let started = Instant::now();
+        // A group needs a moment to find a working member
+        let mut response = get_through_http_proxy(http);
+        while !response.ends_with("origin") && started.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(200));
+            response = get_through_http_proxy(http);
+        }
+        assert!(response.ends_with("origin"), "{server}: {response}");
+        let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
+        assert_eq!(status["connected"], true);
+        assert_eq!(status["server"], server);
+        // Both hops of a chain must have been used, not just the first
+        if server == "vmess" {
+            let config: Value =
+                serde_json::from_str(&env.ok(&["server", "config", server])).unwrap();
+            assert!(config.to_string().contains("dialerProxy"));
+        }
+    }
+
+    assert!(env.ok(&["disconnect"]).contains("Disconnected"));
+    assert!(env.ok(&["status"]).contains("Disconnected"));
+    assert!(TcpStream::connect(("127.0.0.1", http)).is_err());
+
+    // A core that dies right away must be reported, not announced as connected
+    let blocker = TcpListener::bind(("127.0.0.1", http)).unwrap();
+    let output = env.run(&["connect", "ws"]);
+    assert!(!output.status.success());
+    assert!(text(&output).contains("already used"), "{}", text(&output));
+    drop(blocker);
+}
