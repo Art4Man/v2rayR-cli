@@ -2,6 +2,7 @@ use crate::core::manager;
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::models::subscription::SubItem;
+use crate::services::monitor::{self, Health};
 use crate::services::{
     app_logger, config_parser, core_updater, ip_check, share_link, speed_test, storage,
     subscription, system_proxy, tun,
@@ -235,7 +236,7 @@ enum Action {
 enum Msg {
     Connected(ProfileItem, Result<manager::Session>),
     Disconnected(Result<bool>),
-    Alive(Option<(CoreType, u32)>),
+    Alive(Option<(CoreType, u32)>, Option<Health>),
     Traffic(u64, (u64, u64)),
     Latency(String, Result<u32, String>),
     LatencyDone,
@@ -275,6 +276,8 @@ pub struct App {
     status_expires: Option<Instant>,
     confirm_delete: bool,
     pub connection: Option<Connection>,
+    /// What the connection monitor found last
+    pub health: Option<Health>,
     queued: Option<Action>,
     busy: bool,
     pub traffic: Traffic,
@@ -394,6 +397,7 @@ impl App {
             status_expires: None,
             confirm_delete: false,
             connection: None,
+            health: None,
             queued: None,
             busy: false,
             traffic: Traffic::default(),
@@ -424,7 +428,8 @@ impl App {
         }
         self.spawn(|tx| loop {
             std::thread::sleep(LIVENESS_INTERVAL);
-            if tx.send(Msg::Alive(manager::get_running_core())).is_err() {
+            let alive = Msg::Alive(manager::get_running_core(), Health::load());
+            if tx.send(alive).is_err() {
                 break;
             }
         });
@@ -794,6 +799,7 @@ impl App {
 
     fn detach(&mut self) {
         self.connection = None;
+        self.health = None;
         self.traffic = Traffic::default();
         self.traffic_generation.fetch_add(1, Ordering::Relaxed);
     }
@@ -808,11 +814,15 @@ impl App {
                 // Connected from another terminal
                 self.reload_or_report();
                 self.attach(self.config.general.active_server_id.clone(), core, pid);
-                self.dirty = true;
+                self.notify("Connected");
             }
             (None, Some(connection)) => {
                 let reason = manager::fatal_error(&paths::xray_log_file()).unwrap_or_default();
-                let message = format!("Connection lost: {} exited. {}", connection.core, reason);
+                let next = match monitor::is_running() {
+                    true => "stopped, restarting it...",
+                    false => "stopped.",
+                };
+                let message = format!("Connection lost: {} {} {}", connection.core, next, reason);
                 self.detach();
                 self.error(message);
                 self.spawn(|_| manager::cleanup_after_crash());
@@ -1526,8 +1536,10 @@ impl App {
                     self.notify("Disconnected");
                 }
             }
-            Msg::Alive(running) => {
+            Msg::Alive(running, health) => {
                 self.handle_alive(running);
+                self.dirty |= self.health != health;
+                self.health = health;
                 self.update_due_subs();
             }
             Msg::Traffic(generation, totals) => {

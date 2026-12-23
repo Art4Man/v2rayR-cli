@@ -65,7 +65,7 @@ fn describe_check(result: &Result<Option<u32>>) -> String {
     match result {
         Ok(Some(ms)) => format!("✓ The server works ({} ms)", ms),
         Ok(None) => "- The server was not tested (direct mode or a raw config)".to_string(),
-        Err(e) => format!("✗ No traffic gets through: {:#}", e),
+        Err(e) => format!("✗ No traffic gets through. {}", e),
     }
 }
 
@@ -112,12 +112,19 @@ pub async fn handle_status(format: &OutputFormat) -> Result<()> {
             "http_port": http_port,
             "system_proxy": system_proxy::is_active(),
             "tun": tun::is_running(),
+            "monitored": monitor::is_running(),
         }));
         return Ok(());
     }
 
     let Some((core, pid)) = running else {
-        println!("Status:  Disconnected");
+        println!(
+            "Status:  {}",
+            match monitor::is_running() {
+                true => "Restarting, the core stopped",
+                false => "Disconnected",
+            }
+        );
         return Ok(());
     };
     println!("Status:  Connected");
@@ -139,6 +146,8 @@ pub async fn handle_status(format: &OutputFormat) -> Result<()> {
     }
     println!("Proxy:   {}", on_off(system_proxy::is_active()));
     println!("TUN:     {}", on_off(tun::is_running()));
+    let alerts = config.general.notifications && monitor::is_running();
+    println!("Alerts:  {}", on_off(alerts));
     Ok(())
 }
 

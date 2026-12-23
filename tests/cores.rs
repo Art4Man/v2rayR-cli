@@ -29,6 +29,7 @@ impl Env {
             servers: Vec::new(),
         };
         std::fs::create_dir(env.dir.path().join("bin")).unwrap();
+        env.ok(&["config", "set", "general.notifications", "false"]);
         for name in ["geoip.dat", "geosite.dat"] {
             std::fs::copy(env.cores.join(name), env.dir.path().join("bin").join(name)).unwrap();
         }
@@ -141,6 +142,19 @@ impl Drop for Env {
             let _ = server.wait();
         }
     }
+}
+
+fn kill(pid: u64) {
+    let pid = pid.to_string();
+    let mut command = match cfg!(windows) {
+        true => Command::new("taskkill"),
+        false => Command::new("kill"),
+    };
+    command.args(match cfg!(windows) {
+        true => ["/F", "/PID", &pid],
+        false => ["-9", "--", &pid],
+    });
+    assert!(command.output().unwrap().status.success());
 }
 
 fn path_str(path: &Path) -> &str {
@@ -558,6 +572,22 @@ fn traffic_flows_through_real_servers() {
             assert!(config.to_string().contains("dialerProxy"));
         }
     }
+
+    // The monitor brings a killed core back, unless the user disconnected
+    env.ok(&["connect", "ws"]);
+    let pid = |env: &Env| {
+        let json = env.ok(&["status", "--output", "json"]);
+        serde_json::from_str::<Value>(&json).unwrap()["pid"].as_u64()
+    };
+    let before = pid(&env).unwrap();
+    kill(before);
+    let started = Instant::now();
+    while pid(&env).is_none_or(|p| p == before) || TcpStream::connect(("127.0.0.1", http)).is_err()
+    {
+        assert!(started.elapsed() < Duration::from_secs(15), "not restarted");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert!(get_through_http_proxy(http).ends_with("origin"));
 
     // The core runs, but its server is dead
     assert!(env

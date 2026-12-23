@@ -64,6 +64,10 @@ pub enum Commands {
         action: Toggle,
     },
 
+    /// Watch the connection in the background (started by `connect`)
+    #[command(hide = true)]
+    Monitor,
+
     /// Connect automatically at login
     Autostart {
         #[arg(value_enum, default_value = "status")]

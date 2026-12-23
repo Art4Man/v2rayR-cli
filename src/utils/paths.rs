@@ -106,6 +106,16 @@ pub fn session_file() -> PathBuf {
     config_dir().join("session.json")
 }
 
+/// Path to the PID file of the connection monitor
+pub fn monitor_pid_file() -> PathBuf {
+    config_dir().join("monitor.pid")
+}
+
+/// Latest test result of the connection monitor
+pub fn health_file() -> PathBuf {
+    config_dir().join("health.json")
+}
+
 /// Path to the xray log file
 pub fn xray_log_file() -> PathBuf {
     log_dir().join("xray.log")

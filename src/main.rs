@@ -78,6 +78,10 @@ async fn main() -> anyhow::Result<()> {
             cli::handlers::connect::handle_proxy(action)?;
         }
 
+        Commands::Monitor => {
+            services::monitor::run().await?;
+        }
+
         Commands::Autostart { action } => {
             cli::handlers::connect::handle_autostart(action)?;
         }

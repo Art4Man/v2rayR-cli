@@ -112,6 +112,7 @@ const SETTINGS: &[Row] = &[
         BOOL,
     ),
     ("", "TUN mode", "general.tun_mode", BOOL),
+    ("", "Notifications", "general.notifications", BOOL),
     ("Logging", "App log", "logging.app_log_enabled", BOOL),
     ("", "App log lines", "logging.app_log_max_lines", NO_CHOICE),
     ("", "Log key presses", "logging.app_log_key_events", BOOL),

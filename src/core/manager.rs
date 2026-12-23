@@ -2,7 +2,7 @@ use crate::core::session::{self, SessionInfo};
 use crate::core::{plan, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
-use crate::services::{app_logger, system_proxy, tun};
+use crate::services::{app_logger, monitor, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -123,6 +123,12 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
             warnings.push(format!("System proxy was not set: {:#}", e));
         }
     }
+    if let Err(e) = monitor::start() {
+        warnings.push(format!(
+            "You will not be told if the connection drops: {:#}",
+            e
+        ));
+    }
     Ok(Session {
         core,
         pid,
@@ -146,6 +152,12 @@ fn start_core(info: &SessionInfo) -> Result<u32> {
     Ok(pid)
 }
 
+/// Brings a crashed core back; TUN and the system proxy still point at its ports.
+pub fn restart_core(info: &SessionInfo) -> Result<()> {
+    let _lock = session::lock()?;
+    start_core(info).map(|_| ())
+}
+
 /// Undoes everything `connect` did. Returns false when nothing was running.
 pub fn disconnect() -> Result<bool> {
     let _lock = session::lock()?;
@@ -156,6 +168,8 @@ fn stop_everything() -> Result<bool> {
     if tun::is_running() {
         tun::ensure_authorized()?;
     }
+    // First, or it would take the stopped core for a crash
+    monitor::stop()?;
     let proxy = system_proxy::disable_if_ours();
     let tun = tun::stop();
     let stopped = process::stop(&paths::pid_file())?;
@@ -171,6 +185,10 @@ fn stop_everything() -> Result<bool> {
 /// Clears the system proxy and TUN if the core died without being disconnected.
 /// Best effort: stopping TUN may need a password nobody can enter right now.
 pub fn cleanup_after_crash() {
+    // The monitor is about to restart the core
+    if monitor::is_running() {
+        return;
+    }
     let nothing_left = || {
         let traces =
             SessionInfo::load().is_some() || system_proxy::is_active() || tun::is_running();
@@ -186,11 +204,18 @@ pub fn cleanup_after_crash() {
     }
 }
 
+/// For the monitor, once restarting the core has failed.
+pub fn give_up() {
+    let _lock = session::lock();
+    clean_up();
+}
+
 fn clean_up() {
     let results = [system_proxy::disable_if_ours(), tun::stop()];
     for error in results.into_iter().filter_map(Result::err) {
         app_logger::error("cleanup", &format!("{:#}", error));
     }
+    let _ = std::fs::remove_file(paths::health_file());
     SessionInfo::remove();
 }
 

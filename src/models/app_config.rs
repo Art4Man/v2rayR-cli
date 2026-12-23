@@ -157,6 +157,9 @@ pub struct GeneralConfig {
     pub system_proxy_enabled: bool,
     #[serde(default)]
     pub tun_mode: bool,
+    /// Desktop notifications about the connection
+    #[serde(default = "default_true")]
+    pub notifications: bool,
     #[serde(default)]
     pub output_format: OutputFormat,
 }
@@ -167,6 +170,7 @@ impl Default for GeneralConfig {
             active_server_id: None,
             system_proxy_enabled: false,
             tun_mode: false,
+            notifications: true,
             output_format: OutputFormat::Table,
         }
     }

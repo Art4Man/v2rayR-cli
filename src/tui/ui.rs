@@ -482,9 +482,16 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     }
     let modes = modes.join(" | ");
 
+    let delay = app.health.as_ref().map(|h| h.delay_ms);
     let state = match &app.connection {
+        Some(_) if delay == Some(None) => {
+            Line::from(" No traffic gets through: the server does not answer").red()
+        }
         Some(connection) => Line::from(format!(
-            " Connected ({}, PID {}) SOCKS {} HTTP {}",
+            " Connected{} ({}, PID {}) SOCKS {} HTTP {}",
+            delay
+                .flatten()
+                .map_or(String::new(), |ms| format!(" {}ms", ms)),
             connection.core,
             connection.pid,
             app.config.inbound.socks_port,
