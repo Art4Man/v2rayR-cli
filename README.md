@@ -177,6 +177,16 @@ Change settings in the Settings tab or with `v2rayr config set`, for example `v2
 
 The core log includes every visited host. Turn it off with `v2rayr config set logging.network_log_enabled false`.
 
+### Sharing with the local network
+
+```sh
+v2rayr config set inbound.lan_password <password>
+v2rayr config set inbound.allow_lan true
+v2rayr reconnect
+```
+
+Other devices then use port 10810 of this computer (`inbound.lan_port`) as SOCKS or HTTP proxy, with the username `v2rayr` (`inbound.lan_username`) and your password. The normal ports stay reachable from this computer only. Without a password, everyone in the network can use the SOCKS and HTTP ports, and v2rayr warns about it on every connect. SOCKS and HTTP proxies do not encrypt the password on its way through the local network.
+
 ## Updates
 
 ```sh

@@ -52,13 +52,24 @@ impl AppConfig {
                 &["http", "tls", "quic", "fakedns"],
             )?;
         }
+        let login = [
+            self.inbound.lan_username.as_str(),
+            self.inbound.lan_password.as_deref().unwrap_or("-"),
+        ];
+        // Limits of SOCKS5 and of HTTP basic authentication
+        if login.iter().any(|v| v.is_empty() || v.len() > 255) || login[0].contains(':') {
+            anyhow::bail!(
+                "The LAN username and password need 1 to 255 characters, and no ':' in the username"
+            );
+        }
         let mut ports = vec![self.inbound.socks_port, self.inbound.http_port];
+        ports.extend(self.inbound.lan_login_port());
         if self.core.enable_stats_api {
             ports.push(self.core.stats_api_port);
         }
         for (i, port) in ports.iter().enumerate() {
             if *port == 0 || ports[..i].contains(port) {
-                anyhow::bail!("The SOCKS, HTTP and stats ports must be different and not 0");
+                anyhow::bail!("The SOCKS, HTTP, LAN and stats ports must be different and not 0");
             }
         }
         if self.core.default_core == CoreType::Mihomo {
@@ -76,6 +87,13 @@ pub struct InboundConfig {
     pub http_port: u16,
     #[serde(default)]
     pub allow_lan: bool,
+    /// SOCKS and HTTP with a login, open while LAN sharing is on and has a password
+    #[serde(default = "default_lan_port")]
+    pub lan_port: u16,
+    #[serde(default = "default_lan_username")]
+    pub lan_username: String,
+    #[serde(default)]
+    pub lan_password: Option<String>,
     #[serde(default = "default_true")]
     pub sniffing: bool,
     #[serde(default = "default_dest_override")]
@@ -88,8 +106,29 @@ impl Default for InboundConfig {
             socks_port: 10808,
             http_port: 10809,
             allow_lan: false,
+            lan_port: default_lan_port(),
+            lan_username: default_lan_username(),
+            lan_password: None,
             sniffing: true,
             dest_override: default_dest_override(),
+        }
+    }
+}
+
+impl InboundConfig {
+    pub fn lan_login_port(&self) -> Option<u16> {
+        (self.allow_lan && self.lan_password.is_some()).then_some(self.lan_port)
+    }
+
+    /// Whether the local network can use the SOCKS and HTTP ports, which have no login.
+    pub fn is_open_to_lan(&self) -> bool {
+        self.allow_lan && self.lan_password.is_none()
+    }
+
+    pub fn listen_address(&self) -> &'static str {
+        match self.is_open_to_lan() {
+            true => "0.0.0.0",
+            false => "127.0.0.1",
         }
     }
 }
@@ -286,6 +325,12 @@ fn default_socks_port() -> u16 {
 fn default_http_port() -> u16 {
     10809
 }
+fn default_lan_port() -> u16 {
+    10810
+}
+fn default_lan_username() -> String {
+    "v2rayr".to_string()
+}
 fn default_true() -> bool {
     true
 }
@@ -391,4 +436,34 @@ impl Default for LoggingConfig {
 
 fn default_log_max_lines() -> u32 {
     250
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lan_password_closes_the_ports_without_login() {
+        let mut config = AppConfig::default();
+        config.inbound.lan_password = Some("secret".into());
+        assert_eq!(config.inbound.lan_login_port(), None);
+        assert_eq!(config.inbound.listen_address(), "127.0.0.1");
+        config.inbound.allow_lan = true;
+        assert_eq!(config.inbound.lan_login_port(), Some(10810));
+        assert_eq!(config.inbound.listen_address(), "127.0.0.1");
+        config.validate().unwrap();
+
+        config.inbound.lan_port = config.inbound.http_port;
+        assert!(config.validate().is_err());
+        config.inbound.lan_password = None;
+        config.validate().unwrap();
+        assert_eq!(config.inbound.listen_address(), "0.0.0.0");
+
+        for (user, password) in [("", "x"), ("a:b", "x"), ("a", "")] {
+            let mut config = AppConfig::default();
+            config.inbound.lan_username = user.into();
+            config.inbound.lan_password = Some(password.into());
+            assert!(config.validate().is_err(), "{user}/{password}");
+        }
+    }
 }

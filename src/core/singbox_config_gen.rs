@@ -324,12 +324,8 @@ fn build_dns(plan: &Plan, config: &AppConfig, rule_sets: &mut RuleSets) -> Resul
 }
 
 fn build_inbounds(config: &AppConfig) -> Value {
-    let listen = if config.inbound.allow_lan {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
-    json!([
+    let listen = config.inbound.listen_address();
+    let mut inbounds = json!([
         {
             "type": "socks",
             "tag": "socks-in",
@@ -342,7 +338,20 @@ fn build_inbounds(config: &AppConfig) -> Value {
             "listen": listen,
             "listen_port": config.inbound.http_port
         }
-    ])
+    ]);
+    if let (Some(port), Some(list)) = (config.inbound.lan_login_port(), inbounds.as_array_mut()) {
+        list.push(json!({
+            "type": "mixed",
+            "tag": "lan-in",
+            "listen": "0.0.0.0",
+            "listen_port": port,
+            "users": [{
+                "username": config.inbound.lan_username,
+                "password": config.inbound.lan_password
+            }]
+        }));
+    }
+    inbounds
 }
 
 #[derive(Default)]

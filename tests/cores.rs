@@ -272,6 +272,7 @@ fn cores_accept_every_protocol_and_transport() {
     for (key, value) in [
         ("general.system_proxy_enabled", "false"),
         ("inbound.allow_lan", "true"),
+        ("inbound.lan_password", "secret"),
         ("inbound.dest_override", "http,tls,quic,fakedns"),
         ("core.enable_stats_api", "true"),
         ("dns.remote_dns", "tls://1.1.1.1"),
@@ -379,18 +380,49 @@ fn answer(mut stream: TcpStream) {
 
 /// Requests a host that only exists behind the test servers.
 fn get_through_http_proxy(port: u16) -> String {
+    get_with_header(port, "")
+}
+
+fn get_with_header(port: u16, header: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    stream
-        .write_all(
-            b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\nConnection: close\r\n\r\n",
-        )
-        .unwrap();
+    let request = format!(
+        "GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n{header}Connection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
     let mut response = Vec::new();
     let _ = stream.read_to_end(&mut response);
     String::from_utf8_lossy(&response).into_owned()
+}
+
+/// Answer of a SOCKS5 server to a message.
+fn socks_reply(stream: &mut TcpStream, message: &[u8]) -> [u8; 2] {
+    let timeout = Some(Duration::from_secs(5));
+    stream.set_read_timeout(timeout).unwrap();
+    stream.write_all(message).unwrap();
+    let mut reply = [0; 2];
+    stream.read_exact(&mut reply).unwrap();
+    reply
+}
+
+/// Address of this computer in its network, if it has one. Nothing is sent to the targets.
+fn lan_address() -> Option<std::net::IpAddr> {
+    ["192.0.2.1:9", "192.168.1.1:9", "10.0.0.1:9"]
+        .into_iter()
+        .find_map(|target| {
+            let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+            socket.connect(target).ok()?;
+            let address = socket.local_addr().ok()?.ip();
+            // The address of a VPN interface may not even be reachable from here
+            let listener = TcpListener::bind("0.0.0.0:0").ok()?;
+            reachable(address, listener.local_addr().ok()?.port()).then_some(address)
+        })
+}
+
+fn reachable(address: std::net::IpAddr, port: u16) -> bool {
+    TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(1)).is_ok()
 }
 
 #[test]
@@ -589,6 +621,47 @@ fn traffic_flows_through_real_servers() {
             assert!(config.to_string().contains("dialerProxy"));
         }
     }
+
+    // LAN devices need the password, local programs do not
+    let lan = free_port();
+    env.ok(&["config", "set", "inbound.lan_port", &lan.to_string()]);
+    env.ok(&["config", "set", "inbound.lan_password", "secret"]);
+    for server in ["ws", "hy2"] {
+        let connected = env.ok(&["connect", server, "--allow-lan"]);
+        assert!(connected.contains(&format!("port {lan}")), "{connected}");
+        let login = |user: &str| {
+            let encoded = base64(user.as_bytes());
+            get_with_header(lan, &format!("Proxy-Authorization: Basic {encoded}\r\n"))
+        };
+        assert!(get_through_http_proxy(http).ends_with("origin"));
+        assert!(login("v2rayr:secret").ends_with("origin"), "{server}");
+        for refused in [get_through_http_proxy(lan), login("v2rayr:wrong")] {
+            assert!(refused.starts_with("HTTP/1.1 407"), "{server}: {refused}");
+        }
+        let socks = || TcpStream::connect(("127.0.0.1", lan)).unwrap();
+        assert_eq!(socks_reply(&mut socks(), &[5, 1, 0]), [5, 255]);
+        for (password, accepted) in [("secret", true), ("wrong!", false)] {
+            let mut stream = socks();
+            assert_eq!(socks_reply(&mut stream, &[5, 1, 2]), [5, 2]);
+            let message = [b"\x01\x06v2rayr\x06", password.as_bytes()].concat();
+            let [_, code] = socks_reply(&mut stream, &message);
+            assert_eq!(code == 0, accepted, "{server}, {password}");
+        }
+        if let Some(address) = lan_address().filter(|a| !a.is_loopback()) {
+            assert!(reachable(address, lan));
+            assert!(!reachable(address, http));
+        }
+    }
+    let taken = TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    env.ok(&["config", "set", "inbound.lan_port", &port]);
+    let output = env.run(&["connect", "ws", "--allow-lan"]);
+    assert!(text(&output).contains("already used"), "{}", text(&output));
+    drop(taken);
+    env.ok(&["config", "set", "inbound.lan_password", ""]);
+    let output = env.run(&["connect", "ws", "--allow-lan"]);
+    assert!(output.status.success());
+    assert!(text(&output).contains("Warning: Everyone in your network"));
 
     // The monitor brings a killed core back, unless the user disconnected
     env.ok(&["connect", "ws"]);

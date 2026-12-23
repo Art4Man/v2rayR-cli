@@ -480,6 +480,11 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     if app.config.general.system_proxy_enabled {
         modes.push("system proxy".to_string());
     }
+    if let Some(port) = app.config.inbound.lan_login_port() {
+        modes.push(format!("LAN port {}", port));
+    } else if app.config.inbound.is_open_to_lan() {
+        modes.push("LAN without password".to_string());
+    }
     let modes = modes.join(" | ");
 
     let delay = app.health.as_ref().map(|h| h.delay_ms);

@@ -98,13 +98,17 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     let _lock = session::lock()?;
     stop_everything()?;
 
-    let ports: &[u16] = if raw.is_some() {
-        &[]
-    } else {
-        &[config.inbound.socks_port, config.inbound.http_port]
-    };
-    for port in ports {
-        if TcpListener::bind(("127.0.0.1", *port)).is_err() {
+    let mut ports = Vec::new();
+    if raw.is_none() {
+        ports.extend([config.inbound.socks_port, config.inbound.http_port]);
+        ports.extend(config.inbound.lan_login_port());
+    }
+    for port in &ports {
+        let address = SocketAddr::from(([127, 0, 0, 1], *port));
+        // Binding alone can succeed next to a program that listens on all addresses
+        if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
+            || TcpListener::bind(address).is_err()
+        {
             bail!("Port {} is already used by another program", port);
         }
     }
@@ -121,6 +125,8 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         config_path,
         socks_port: ports.first().copied(),
         http_port: ports.get(1).copied(),
+        lan_port: ports.get(2).copied(),
+        open_to_lan: raw.is_none() && config.inbound.is_open_to_lan(),
         stats_port: (raw.is_none() && config.core.enable_stats_api).then_some(stats_port),
         tun: config.general.tun_mode,
         can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
@@ -130,6 +136,13 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     info.save()?;
 
     let mut warnings = Vec::new();
+    if info.open_to_lan {
+        warnings.push(
+            "Everyone in your network can use this proxy, because LAN sharing has no password. \
+             Set one in the Settings tab or with: v2rayr config set inbound.lan_password <password>"
+                .to_string(),
+        );
+    }
     if let Some((singbox, tun_config)) = tun {
         if let Err(e) = tun::start(&singbox, &tun_config) {
             // The user asked for everything to be tunneled; anything less would leak traffic

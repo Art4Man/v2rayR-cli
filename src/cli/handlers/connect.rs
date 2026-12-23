@@ -149,6 +149,15 @@ fn describe_check(result: &Result<Option<u32>>) -> String {
     }
 }
 
+fn describe_lan(info: &SessionInfo) -> Option<String> {
+    match info.lan_port {
+        Some(port) => Some(format!("port {} (SOCKS and HTTP, with password)", port)),
+        None => info
+            .open_to_lan
+            .then(|| "SOCKS and HTTP ports, without a password".to_string()),
+    }
+}
+
 pub async fn handle_status(format: &OutputFormat) -> Result<()> {
     manager::cleanup_after_crash();
     let config = storage::load_config()?;
@@ -184,12 +193,14 @@ pub async fn handle_status(format: &OutputFormat) -> Result<()> {
                 _ => None,
             },
             "delay_ms": delay,
-            "connected_since": info.map(|i| i.started_at),
+            "connected_since": info.as_ref().map(|i| i.started_at),
             "core": running.map(|r| r.0),
             "pid": running.map(|r| r.1),
             "server": server,
             "socks_port": socks_port,
             "http_port": http_port,
+            "lan_port": info.as_ref().and_then(|i| i.lan_port),
+            "open_to_lan": info.as_ref().is_some_and(|i| i.open_to_lan),
             "system_proxy": system_proxy::is_active(),
             "tun": tun::is_running(),
             "monitored": monitor::is_running(),
@@ -223,6 +234,9 @@ pub async fn handle_status(format: &OutputFormat) -> Result<()> {
         if let Some(port) = port {
             println!("{:<8} 127.0.0.1:{}", name, port);
         }
+    }
+    if let Some(lan) = info.as_ref().and_then(describe_lan) {
+        println!("LAN:     {}", lan);
     }
     println!("Proxy:   {}", on_off(system_proxy::is_active()));
     println!("TUN:     {}", on_off(tun::is_running()));
@@ -363,6 +377,10 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     println!("Connected (PID: {}, Core: {})", session.pid, session.core);
     println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
     println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
+    let info = SessionInfo::load();
+    if let Some(lan) = info.as_ref().and_then(describe_lan) {
+        println!("  LAN:   {}", lan);
+    }
     if system_proxy::is_active() {
         println!("  System proxy: on");
     }
@@ -372,7 +390,7 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     for warning in session.warnings {
         eprintln!("Warning: {}", warning);
     }
-    if let Some(info) = SessionInfo::load() {
+    if let Some(info) = info {
         let started = Instant::now();
         let mut result = monitor::check(&info, &config.ping).await;
         // A group needs a moment to find a working member

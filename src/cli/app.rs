@@ -41,7 +41,7 @@ pub enum Commands {
         #[arg(long)]
         http_port: Option<u16>,
 
-        /// Allow LAN connections
+        /// Share the proxy with the local network, see inbound.lan_password
         #[arg(long)]
         allow_lan: bool,
 

@@ -21,6 +21,11 @@ pub struct SessionInfo {
     /// `None` for a raw core config, whose ports are unknown
     pub socks_port: Option<u16>,
     pub http_port: Option<u16>,
+    /// SOCKS and HTTP with a login for the local network
+    pub lan_port: Option<u16>,
+    /// The local network can use the SOCKS and HTTP ports without a login
+    #[serde(default)]
+    pub open_to_lan: bool,
     /// `None` when the core does not count traffic
     pub stats_port: Option<u16>,
     pub tun: bool,

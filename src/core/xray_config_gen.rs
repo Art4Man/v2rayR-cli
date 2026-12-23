@@ -141,16 +141,12 @@ fn build_dns(plan: &Plan, config: &AppConfig) -> Value {
 }
 
 fn build_inbounds(config: &AppConfig) -> Value {
-    let listen = if config.inbound.allow_lan {
-        "0.0.0.0"
-    } else {
-        "127.0.0.1"
-    };
+    let listen = config.inbound.listen_address();
     let sniffing = json!({
         "enabled": config.inbound.sniffing,
         "destOverride": config.inbound.dest_override,
     });
-    json!([
+    let mut inbounds = json!([
         {
             "tag": "socks",
             "listen": listen,
@@ -167,7 +163,26 @@ fn build_inbounds(config: &AppConfig) -> Value {
             "settings": {},
             "sniffing": sniffing
         }
-    ])
+    ]);
+    if let (Some(port), Some(list)) = (config.inbound.lan_login_port(), inbounds.as_array_mut()) {
+        // A SOCKS inbound of Xray also answers HTTP proxy requests, with the same accounts
+        list.push(json!({
+            "tag": "lan",
+            "listen": "0.0.0.0",
+            "port": port,
+            "protocol": "socks",
+            "settings": {
+                "auth": "password",
+                "accounts": [{
+                    "user": config.inbound.lan_username,
+                    "pass": config.inbound.lan_password
+                }],
+                "udp": true
+            },
+            "sniffing": sniffing
+        }));
+    }
+    inbounds
 }
 
 fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
