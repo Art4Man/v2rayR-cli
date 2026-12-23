@@ -1,7 +1,7 @@
 use crate::core::plan;
 use crate::models::app_config::RoutingMode;
-use crate::models::profile::{ConfigType, CoreType, ProfileItem};
-use crate::tui::app::{App, Mode, SortMode, Status, Tab, COMPONENTS};
+use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
+use crate::tui::app::{App, Mode, Status, Tab, COMPONENTS};
 use crate::tui::form::{Field, Form};
 use crate::tui::input::HELP;
 use crate::utils::paths;

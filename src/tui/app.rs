@@ -1,6 +1,6 @@
 use crate::core::manager;
 use crate::models::app_config::{AppConfig, RoutingMode};
-use crate::models::profile::{ConfigType, CoreType, ProfileItem};
+use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
 use crate::services::monitor::{self, Health};
@@ -49,26 +49,6 @@ pub enum Mode {
     Help,
     /// Title and QR code text
     Qr(String, String),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum SortMode {
-    #[default]
-    Default,
-    Name,
-    Latency,
-    Protocol,
-}
-
-impl SortMode {
-    fn next(self) -> Self {
-        match self {
-            Self::Default => Self::Name,
-            Self::Name => Self::Latency,
-            Self::Latency => Self::Protocol,
-            Self::Protocol => Self::Default,
-        }
-    }
 }
 
 pub enum Status {
@@ -583,19 +563,7 @@ impl App {
                     || s.network.to_string().contains(&query)
             })
             .collect();
-        match self.sort {
-            SortMode::Default => {}
-            SortMode::Name => visible.sort_by_cached_key(|&i| servers[i].remarks.to_lowercase()),
-            SortMode::Latency => {
-                visible.sort_by_key(|&i| {
-                    let failed = self.test_notes.contains_key(&servers[i].id);
-                    servers[i].latency.filter(|_| !failed).unwrap_or(u32::MAX)
-                });
-            }
-            SortMode::Protocol => {
-                visible.sort_by_cached_key(|&i| servers[i].config_type.to_string())
-            }
-        }
+        visible.sort_by(|&a, &b| self.sort.compare(&servers[a], &servers[b]));
         self.visible = visible;
         self.server_cursor.clamp(self.visible.len());
     }
@@ -714,6 +682,24 @@ impl App {
     pub fn cycle_sort(&mut self) {
         self.sort = self.sort.next();
         self.update_visible();
+    }
+
+    /// Makes the order on screen the stored one, for all servers.
+    pub fn keep_order(&mut self) {
+        let sort = self.sort;
+        if sort == SortMode::Default {
+            self.notify("Choose an order with s first");
+            return;
+        }
+        let result = storage::modify_servers(|servers| {
+            servers.sort_by(|a, b| sort.compare(a, b));
+            Ok(())
+        });
+        if self.check(result).is_some() {
+            self.sort = SortMode::Default;
+            self.reload_or_report();
+            self.notify("Order saved, the servers have new numbers");
+        }
     }
 
     pub fn toggle_mark(&mut self) {

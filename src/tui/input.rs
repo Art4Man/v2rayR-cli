@@ -27,7 +27,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Space / A / Esc", "mark / mark all shown / clear marks"),
             ("n", "group the marked servers, uses the fastest"),
             ("Ctrl+V / y / Q", "paste / copy link / show QR code"),
-            ("/ / s", "search / sort"),
+            ("/ / s / O", "search / sort / keep this order"),
             (
                 "D / X",
                 "remove duplicates / servers that failed",
@@ -260,6 +260,7 @@ fn handle_servers(app: &mut App, code: KeyCode) {
         KeyCode::Char('R') => app.open_rulesets(),
         KeyCode::Char('/') => app.mode = Mode::Search,
         KeyCode::Char('s') => app.cycle_sort(),
+        KeyCode::Char('O') => app.keep_order(),
         _ => handle_server(app, code),
     }
 }

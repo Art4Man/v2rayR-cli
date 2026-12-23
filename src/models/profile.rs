@@ -269,6 +269,40 @@ pub struct ProfileItem {
     pub updated_at: i64,
 }
 
+/// Orders for server lists. Servers without a value come last.
+#[derive(Debug, Clone, Copy, PartialEq, Default, clap::ValueEnum)]
+pub enum SortMode {
+    #[default]
+    #[value(skip)]
+    Default,
+    Name,
+    Latency,
+    Protocol,
+}
+
+impl SortMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Name,
+            Self::Name => Self::Latency,
+            Self::Latency => Self::Protocol,
+            Self::Protocol => Self::Default,
+        }
+    }
+
+    pub fn compare(self, a: &ProfileItem, b: &ProfileItem) -> std::cmp::Ordering {
+        match self {
+            Self::Default => std::cmp::Ordering::Equal,
+            Self::Name => a.label().to_lowercase().cmp(&b.label().to_lowercase()),
+            Self::Latency => {
+                let key = |s: &ProfileItem| (s.latency.is_none(), s.latency, s.test_failed);
+                key(a).cmp(&key(b))
+            }
+            Self::Protocol => a.config_type.to_string().cmp(&b.config_type.to_string()),
+        }
+    }
+}
+
 impl ProfileItem {
     pub fn new(config_type: ConfigType, address: String, port: u16) -> Self {
         let now = chrono::Utc::now().timestamp();

@@ -151,11 +151,12 @@ pub async fn run_automatically() {
     }
 }
 
-/// Servers that are still offered keep their id, position, and local settings.
+/// Servers that are still offered keep their id, position, and local settings. New ones go
+/// behind the server they follow in the fetched list.
 fn merge(servers: &mut Vec<ProfileItem>, mut fetched: Vec<ProfileItem>, sub_id: &str) {
     let is_ours = |s: &ProfileItem| s.subscription_id.as_deref() == Some(sub_id);
-    let position = servers.iter().position(is_ours).unwrap_or(servers.len());
-    let (mut old, mut others): (Vec<_>, Vec<_>) = servers.drain(..).partition(is_ours);
+    let all = std::mem::take(servers);
+    let mut old: Vec<ProfileItem> = all.iter().filter(|s| is_ours(s)).cloned().collect();
 
     let mut by_address: HashMap<(String, u16), Vec<usize>> = HashMap::new();
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -195,8 +196,8 @@ fn merge(servers: &mut Vec<ProfileItem>, mut fetched: Vec<ProfileItem>, sub_id: 
         }
     }
 
-    for (new, index) in fetched.iter_mut().zip(matches) {
-        let Some(previous) = index.map(|i| &mut old[i]) else {
+    for (new, index) in fetched.iter_mut().zip(&matches) {
+        let Some(previous) = index.map(|i: usize| &mut old[i]) else {
             continue;
         };
         if previous.same_endpoint(new) {
@@ -214,10 +215,24 @@ fn merge(servers: &mut Vec<ProfileItem>, mut fetched: Vec<ProfileItem>, sub_id: 
         new.created_at = previous.created_at;
     }
 
-    let tail = others.split_off(position.min(others.len()));
-    others.append(&mut fetched);
-    others.extend(tail);
-    *servers = others;
+    // The first place holds the new servers that follow no known one
+    let mut places: Vec<Vec<ProfileItem>> = vec![Vec::new(); old.len() + 1];
+    let mut place = 0;
+    for (new, index) in fetched.into_iter().zip(matches) {
+        place = index.map_or(place, |i| i + 1);
+        places[place].push(new);
+    }
+    let mut places = places.into_iter();
+    let mut leading = places.next();
+    for server in all {
+        if is_ours(&server) {
+            servers.extend(leading.take().into_iter().flatten());
+            servers.extend(places.next().into_iter().flatten());
+        } else {
+            servers.push(server);
+        }
+    }
+    servers.extend(leading.into_iter().flatten());
 }
 
 #[cfg(test)]
@@ -268,12 +283,27 @@ mod tests {
         assert_eq!(ids(&servers), before);
 
         let names: Vec<&str> = servers.iter().map(|s| s.remarks.as_str()).collect();
-        assert_eq!(names, ["mine", "DE 1", "new name", "new", "last"]);
-        assert_eq!(servers[1].id, moved.id);
-        assert_eq!(servers[1].latency, None);
-        assert_eq!(servers[2].id, same.id);
-        assert_eq!(servers[2].latency, Some(50));
-        assert_eq!(servers[2].core_override, Some(CoreType::Singbox));
+        assert_eq!(names, ["mine", "new name", "new", "DE 1", "last"]);
+        assert_eq!(servers[1].id, same.id);
+        assert_eq!(servers[1].latency, Some(50));
+        assert_eq!(servers[1].core_override, Some(CoreType::Singbox));
+        assert_eq!(servers[3].id, moved.id);
+        assert_eq!(servers[3].latency, None);
+    }
+
+    #[test]
+    fn update_keeps_a_stored_order() {
+        let ours = |name: &str| server(name, name, Some("s"));
+        let mut servers = vec![ours("c"), server("x", "x", None), ours("a"), ours("b")];
+        let fetched = ["first", "a", "after a", "b", "c"].map(ours).to_vec();
+        merge(&mut servers, fetched, "s");
+        let names: Vec<&str> = servers.iter().map(|s| s.remarks.as_str()).collect();
+        assert_eq!(names, ["first", "c", "x", "a", "after a", "b"]);
+
+        let mut empty = vec![server("x", "x", None)];
+        merge(&mut empty, vec![ours("1"), ours("2")], "s");
+        let names: Vec<&str> = empty.iter().map(|s| s.remarks.as_str()).collect();
+        assert_eq!(names, ["x", "1", "2"]);
     }
 
     #[test]

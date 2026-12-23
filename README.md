@@ -116,7 +116,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 | `Space` / `A` | Mark a server / all shown servers |
 | `n` | Group the marked servers |
 | `Ctrl+V` / `y` / `Q` | Paste / copy share link / show QR code |
-| `/` / `s` | Search / sort |
+| `/` / `s` / `O` | Search / sort / keep this order |
 | `D` / `X` | Remove duplicate servers / servers that failed their last test |
 | `Ctrl+R` / `Ctrl+T` | TCP ping: selected / all |
 | `p` / `P` | Real delay: selected / all |
@@ -131,7 +131,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 ## CLI commands
 
 ```
-v2rayr server      list, add, rm, set, group, dedupe, prune, show, config, select
+v2rayr server      list, add, rm, set, group, dedupe, prune, sort, show, config, select
 v2rayr sub         list, add, set, rm, update, show
 v2rayr connect     Connect to a server (number, name or ID) or --fastest, --follow for live logs
 v2rayr disconnect  Disconnect
@@ -193,12 +193,15 @@ Other devices then use port 10810 of this computer (`inbound.lan_port`) as SOCKS
 ```sh
 v2rayr connect --fastest              # test all servers, connect to the fastest
 v2rayr connect --fastest --sub <sub>  # only those of one subscription
+v2rayr server sort latency            # or name, protocol; stores the order
 v2rayr server prune      # test all servers and remove the ones that do not answer
 ```
 
 `prune` shows the dead servers and asks before it removes them (`--yes` for scripts, `--dry-run` to only look). The active server, groups, and servers that could not be tested are kept. Nothing is removed when no server answers, because then this computer is probably offline. Servers of a subscription come back with its next update if it still offers them; `v2rayr sub set <sub> filter <regex>` keeps them out for good.
 
 In the TUI, `f` connects to the fastest of the shown servers. To remove dead ones, test with `P`, then press `X` to mark the servers that failed and `x` to delete them.
+
+Sorting in the TUI with `s` only changes the view until you press `O`. Subscription updates keep a stored order.
 
 ## Subscription updates
 

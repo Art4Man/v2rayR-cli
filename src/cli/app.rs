@@ -1,4 +1,5 @@
 use crate::models::app_config::OutputFormat;
+use crate::models::profile::SortMode;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -297,6 +298,12 @@ clears a field.")]
 
     /// Remove duplicate servers
     Dedupe,
+
+    /// Sort the server list and store the new order
+    Sort {
+        #[arg(value_enum)]
+        by: SortMode,
+    },
 
     /// Test all servers and remove those that do not answer
     ///

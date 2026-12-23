@@ -191,6 +191,14 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             println!("Removed {} duplicate(s)", removed.len());
         }
 
+        ServerCommands::Sort { by } => {
+            storage::modify_servers(|servers| {
+                servers.sort_by(|a, b| by.compare(a, b));
+                Ok(())
+            })?;
+            println!("Servers sorted. Their numbers in `server list` have changed");
+        }
+
         ServerCommands::Prune { yes, dry_run } => prune(yes, dry_run).await?,
 
         ServerCommands::Show { server } => {
