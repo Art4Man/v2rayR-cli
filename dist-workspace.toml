@@ -24,3 +24,7 @@ unix-archive = ".tar.gz"
 # Adds archives that include Xray, for networks where GitHub is blocked
 post-announce-jobs = ["./bundle"]
 github-custom-job-permissions = { "bundle" = { contents = "write" } }
+
+# The defaults of dist 0.32 name a macOS version that GitHub no longer offers
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
