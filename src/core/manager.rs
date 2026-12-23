@@ -60,8 +60,9 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     let mut config = config.clone();
     // Traffic is always counted, unless another program has the port
     let stats_port = config.core.stats_api_port;
+    let ours = get_running_core().and_then(|_| SessionInfo::load()?.stats_port);
     config.core.enable_stats_api =
-        get_running_core().is_some() || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
+        ours == Some(stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
     let config = &config;
 
     let plan = plan::build(profile, config)?;
