@@ -5,8 +5,9 @@ use clap::{Parser, Subcommand};
 #[command(name = "v2rayr", about = "Terminal-based V2Ray/Xray client")]
 #[command(version, propagate_version = true)]
 pub struct Cli {
+    /// Without a command, the interactive TUI opens
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 
     /// Output format
     #[arg(long, global = true, default_value = "table")]

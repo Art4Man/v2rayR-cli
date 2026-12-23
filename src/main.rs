@@ -5,8 +5,9 @@ mod services;
 mod tui;
 mod utils;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use cli::app::{Cli, Commands};
+use std::io::IsTerminal;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -16,7 +17,12 @@ async fn main() -> anyhow::Result<()> {
         services::app_logger::set_enabled(config.logging.app_log_enabled);
     }
 
-    match cli.command {
+    let command = match cli.command {
+        Some(command) => command,
+        None if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() => Commands::Tui,
+        None => return Ok(Cli::command().print_help()?),
+    };
+    match command {
         Commands::Server { command } => {
             cli::handlers::server::handle(command, &cli.output)?;
         }
