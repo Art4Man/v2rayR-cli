@@ -21,18 +21,17 @@ pub fn set<T: Serialize + DeserializeOwned>(item: &mut T, path: &str, value: &st
             .filter(|s| !s.is_empty())
             .collect()],
         _ => {
+            // Only an empty value clears a field, so text that fits nowhere must not become null
             let json = serde_json::from_str::<Value>(value).ok();
+            let json = json.filter(|j| !j.is_null());
             let is_container = json.as_ref().is_some_and(|j| j.is_object() || j.is_array());
-            let text = Value::from(value);
-            let mut all = if is_container {
-                vec![json.unwrap_or_default(), text]
-            } else {
-                vec![text, json.unwrap_or_default()]
+            let text = Some(Value::from(value));
+            let empty = value.is_empty().then_some(Value::Null);
+            let all = match is_container {
+                true => [empty, json, text],
+                false => [empty, text, json],
             };
-            if value.is_empty() {
-                all.insert(0, Value::Null);
-            }
-            all
+            all.into_iter().flatten().collect()
         }
     };
 
@@ -102,6 +101,8 @@ mod tests {
             ("general.tun_mode", "maybe"),
             ("core.default_core", "nope"),
             ("inbound.typo", "1"),
+            ("inbound.typo", "hello"),
+            ("inbound.typo", "null"),
             ("typo.socks_port", "1"),
             ("inbound", "1"),
         ] {
@@ -113,5 +114,8 @@ mod tests {
         set(&mut server, "password", "12345").unwrap();
         assert_eq!(server.wg_mtu, Some(1280));
         assert_eq!(server.password, "12345");
+        set(&mut server, "core_override", "singbox").unwrap();
+        assert!(set(&mut server, "core_override", "singbx").is_err());
+        assert_eq!(server.core_override, Some(CoreType::Singbox));
     }
 }
