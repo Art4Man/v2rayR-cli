@@ -1,6 +1,6 @@
-use crate::core::manager;
+use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
-use crate::models::profile::CoreType;
+use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::storage;
 use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
@@ -220,6 +220,34 @@ fn extract(archive: &[u8], is_zip: bool, wanted: &[&str]) -> Result<Vec<(String,
         }
     }
     Ok(found)
+}
+
+/// Downloads the cores this connection needs and does not find. A configured path is the
+/// user's own choice, so a wrong one stays an error. Returns whether anything was installed.
+pub async fn install_missing(
+    server: &ProfileItem,
+    config: &AppConfig,
+    on_progress: impl Fn(String),
+) -> Result<bool> {
+    let mut installed = false;
+    let mut needed = vec![plan::build(server, config)?.core];
+    if config.general.tun_mode {
+        needed.push(CoreType::Singbox);
+    }
+    for core in needed {
+        let path = match core {
+            CoreType::Singbox => &config.core.singbox_path,
+            _ => &config.core.xray_path,
+        };
+        let configured = path.as_deref().is_some_and(|p| !p.is_empty());
+        if !configured && manager::find_binary(core, config).is_err() {
+            install(core, None, &on_progress)
+                .await
+                .with_context(|| format!("{} is needed but could not be downloaded", core))?;
+            installed = true;
+        }
+    }
+    Ok(installed)
 }
 
 /// Installs a core. `tag` is a release tag, `latest`, or `None` for the tested version.

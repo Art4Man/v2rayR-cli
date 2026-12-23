@@ -46,7 +46,7 @@ fn print_version(core: CoreType, config: &crate::models::app_config::AppConfig) 
     Ok(())
 }
 
-fn print_progress(message: String) {
+pub fn print_progress(message: String) {
     let mut out = std::io::stdout();
     if out.is_terminal() {
         print!("\r{:<80}", message);

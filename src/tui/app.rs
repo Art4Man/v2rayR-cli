@@ -755,7 +755,12 @@ impl App {
             Action::Connect(server) => {
                 let config = self.config.clone();
                 self.spawn(move |tx| {
-                    let result = manager::connect(&server, &config);
+                    let progress = |message| {
+                        let _ = tx.send(Msg::Notice(Ok(message)));
+                    };
+                    let result =
+                        block_on(core_updater::install_missing(&server, &config, progress))
+                            .and_then(|_| manager::connect(&server, &config));
                     let _ = tx.send(Msg::Connected(server, result));
                 });
             }

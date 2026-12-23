@@ -1,11 +1,12 @@
 use crate::cli::app::Toggle;
+use crate::cli::handlers::core::print_progress;
 use crate::cli::output;
 use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::{AppConfig, OutputFormat};
 use crate::models::profile::ProfileItem;
 use crate::services::monitor::Health;
-use crate::services::{autostart, monitor, storage, system_proxy, traffic, tun};
+use crate::services::{autostart, core_updater, monitor, storage, system_proxy, traffic, tun};
 use crate::utils::text::{duration, format_bytes, truncate};
 use crate::utils::{http, paths};
 use anyhow::{bail, Context, Result};
@@ -369,6 +370,9 @@ pub fn handle_autostart(action: Toggle) -> Result<()> {
 }
 
 async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
+    if core_updater::install_missing(profile, config, print_progress).await? {
+        println!();
+    }
     println!("Connecting to '{}'...", profile.label());
     let session = manager::connect(profile, config)?;
     storage::modify_config(|c| {
