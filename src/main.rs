@@ -14,8 +14,21 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 use utils::fail::Fail;
 
+/// `v2rayr status | head -1` closes the pipe early, which is no reason to panic.
+fn exit_quietly_on_closed_pipe() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload().downcast_ref::<String>();
+        if message.is_some_and(|m| m.starts_with("failed printing to std")) {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    exit_quietly_on_closed_pipe();
     let cli = Cli::parse();
     if matches!(cli.output, OutputFormat::Json) {
         output::use_json();
