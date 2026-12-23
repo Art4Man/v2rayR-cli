@@ -1,0 +1,103 @@
+# Servers
+
+Commands take a server by its number in `v2rayr server list`, its name, or its ID (at least the first four characters).
+
+## Add servers
+
+```sh
+v2rayr import "vless://..." "trojan://..."   # share links
+v2rayr import --clipboard                    # whatever you copied
+v2rayr import --file servers.txt             # a file
+v2rayr import - < links.txt                  # standard input
+```
+
+> [!IMPORTANT]
+> Put links in quotes. They contain `&`, which the shell would otherwise interpret.
+
+| Kind | Supported |
+|---|---|
+| Protocols | VMess, VLESS, Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS |
+| Security | TLS, Reality, pinned certificates |
+| Transports | TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP, QUIC |
+| Formats | Share links, SIP008, v2rayN and Xray JSON |
+
+Servers you already have are skipped. Without a link, enter the values yourself:
+
+```sh
+v2rayr server add trojan --address nl.example.com --port 443 \
+  --password secret --tls tls --sni nl.example.com --remarks Amsterdam
+```
+
+## Change a server
+
+```sh
+v2rayr server set Amsterdam remarks "Amsterdam 2"
+v2rayr server set Amsterdam sni www.example.com
+```
+
+`v2rayr server show <server> --output json` lists the fields that are set. An empty value (`""`) clears a field.
+
+## Find the best server
+
+```sh
+v2rayr connect --fastest                   # test all, connect to the fastest
+v2rayr connect --fastest --sub <sub>       # only the servers of one subscription
+v2rayr speed ping --all --real             # only test, do not connect
+```
+
+| Test | Command | What it tells you |
+|---|---|---|
+| Real delay | `speed ping --real` | A page opened through the server. The one that counts |
+| TCP ping | `speed ping` | The port answers. The server may still not work |
+| Download | `speed test <server>` | Speed in MB/s |
+
+> [!WARNING]
+> The download test uses up to **25 MB for each server**. It measures one server after another, for at most 10 seconds each. `--url` sets a smaller file.
+
+## Keep a long list tidy
+
+```sh
+v2rayr server sort latency      # or name, speed, protocol
+v2rayr server dedupe            # remove duplicates
+v2rayr server prune --dry-run   # show the servers that do not answer
+v2rayr server prune             # ask, then remove them
+```
+
+`prune` keeps the active server, groups, and servers that could not be tested. It removes nothing when no server answers at all, because then your computer is probably offline.
+
+Servers of a subscription return with its next update if the provider still offers them. Keep them out with a [filter](subscriptions.md#filter-servers).
+
+## Groups
+
+A group tests its members regularly and always uses the fastest one.
+
+```sh
+v2rayr server group Europe --members Berlin,Amsterdam
+v2rayr server group "My provider" --sub <sub>
+v2rayr connect Europe
+```
+
+With `--sub`, the group follows the subscription, also after updates. All members of a group run on one core; members that the core cannot use are skipped.
+
+## Chains
+
+A server can be reached through another one, for example when only the first is reachable from your network:
+
+```sh
+v2rayr server set Amsterdam via Berlin
+v2rayr connect Amsterdam
+```
+
+Your traffic goes to Berlin, from there to Amsterdam, and then to the site. `v2rayr server set Amsterdam via ""` removes the chain. A group cannot be used as the first server.
+
+## Share and back up
+
+```sh
+v2rayr export Berlin              # share link
+v2rayr export Berlin --qr         # QR code for a phone
+v2rayr config backup backup.json  # servers, subscriptions, rulesets and settings
+v2rayr config restore backup.json
+```
+
+> [!CAUTION]
+> Links, QR codes and backups contain the credentials of your servers. Share them only with people who may use them.

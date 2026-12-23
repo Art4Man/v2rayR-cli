@@ -311,7 +311,9 @@ clears a field.")]
     Set {
         /// Server ID or name
         server: String,
+        /// Field name, see below
         field: String,
+        /// New value, "" clears the field
         value: String,
     },
 
@@ -409,7 +411,9 @@ An empty value clears a field.")]
     Set {
         /// Subscription ID or name
         sub: String,
+        /// Field name, see below
         field: String,
+        /// New value, "" clears the field
         value: String,
     },
 
@@ -527,6 +531,7 @@ pub enum RoutingCommands {
 
     /// Create a ruleset
     Create {
+        /// Name of the new ruleset
         name: String,
 
         /// Start with the rules of this ruleset (ID or name)
@@ -538,6 +543,7 @@ pub enum RoutingCommands {
     Rename {
         /// Ruleset ID or name
         ruleset: String,
+        /// New name
         name: String,
     },
 

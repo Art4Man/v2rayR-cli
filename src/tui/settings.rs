@@ -46,7 +46,7 @@ const fn setting(
     }
 }
 
-const COMMON: &[Setting] = &[
+pub const COMMON: &[Setting] = &[
     setting("Start with the computer", AUTOSTART, AUTOSTART_STATES,
         "Connects to the last server when you log in, or already at boot. Boot asks for administrator rights."),
     setting("Use for browsers (system proxy)", "general.system_proxy_enabled", BOOL,
@@ -67,7 +67,7 @@ const COMMON: &[Setting] = &[
         "Looks for a new version once a day while connected."),
 ];
 
-const ADVANCED: &[(&str, &[Setting])] = &[
+pub const ADVANCED: &[(&str, &[Setting])] = &[
     ("Ports and network", &[
         setting("LAN password", "inbound.lan_password", NO_CHOICE,
             "With a password, other devices use the LAN port. Without one, everyone gets in."),

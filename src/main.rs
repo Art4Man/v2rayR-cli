@@ -1,5 +1,7 @@
 mod cli;
 mod core;
+#[cfg(test)]
+mod docs;
 mod models;
 mod services;
 mod tui;
