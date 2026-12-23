@@ -96,7 +96,11 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     };
 
     let _lock = session::lock()?;
-    stop_everything()?;
+    let mut warnings = Vec::new();
+    // At boot nobody may be allowed to change what the last connection left behind
+    if let Err(e) = stop_everything()?.1 {
+        warnings.push(format!("The old system proxy was not cleared: {:#}", e));
+    }
 
     let mut ports = Vec::new();
     if raw.is_none() {
@@ -135,7 +139,6 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     let pid = start_core(&info)?;
     info.save()?;
 
-    let mut warnings = Vec::new();
     if info.open_to_lan {
         warnings.push(
             "Everyone in your network can use this proxy, because LAN sharing has no password. \
@@ -238,10 +241,13 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
 /// Undoes everything `connect` did. Returns false when nothing was running.
 pub fn disconnect() -> Result<bool> {
     let _lock = session::lock()?;
-    stop_everything()
+    let (stopped, proxy) = stop_everything()?;
+    proxy?;
+    Ok(stopped)
 }
 
-fn stop_everything() -> Result<bool> {
+/// Returns whether a core was running, and the result of clearing the system proxy.
+fn stop_everything() -> Result<(bool, Result<bool>)> {
     if tun::is_running() {
         tun::ensure_authorized()?;
     }
@@ -255,8 +261,7 @@ fn stop_everything() -> Result<bool> {
         app_logger::info("core_stop", "Core stopped");
     }
     tun?;
-    proxy?;
-    Ok(stopped)
+    Ok((stopped, proxy))
 }
 
 /// Clears the system proxy and TUN if the core died without being disconnected.

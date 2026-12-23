@@ -41,22 +41,24 @@ pub fn needs_password() -> bool {
 
 /// Asks for the sudo password if needed. Must not be called while the TUI owns the terminal.
 pub fn ensure_authorized() -> Result<()> {
+    authorize("TUN mode needs administrator rights")
+}
+
+pub fn authorize(reason: &str) -> Result<()> {
     if is_admin() {
         return Ok(());
     }
     if cfg!(windows) {
-        bail!(
-            "TUN mode needs administrator rights. Start the terminal with 'Run as administrator'"
-        );
+        bail!("{}. Start the terminal with 'Run as administrator'", reason);
     }
     if needs_password() {
-        println!("TUN mode needs administrator rights to create a network interface.");
+        println!("{}.", reason);
         let status = Command::new("sudo")
             .arg("-v")
             .status()
-            .context("TUN mode needs root and sudo is not available")?;
+            .with_context(|| format!("{}, but sudo is not available", reason))?;
         if !status.success() {
-            bail!("TUN mode needs administrator rights");
+            bail!("{}", reason);
         }
     }
     Ok(())

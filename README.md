@@ -17,7 +17,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core, and can switch to another server when one dies
 - **System proxy**: macOS, Windows, GNOME and KDE
 - **Tests**: TCP ping, real delay through the server, download speed
-- **Autostart**: connect at login with launchd, systemd or the Windows registry, `v2rayr autostart on` or in the Settings tab
+- **Autostart**: connect when the computer boots or when you log in, `v2rayr autostart on` or in the Settings tab
 - **Core installer**: downloads the tested core versions on the first connect and checks their SHA-256
 - **Self-update**: `v2rayr update`, or automatically once a day if you turn it on
 
@@ -138,7 +138,7 @@ v2rayr reconnect   Reconnect with the current settings
 v2rayr switch      Switch to a different server
 v2rayr status      Show connection status, --watch to keep it on screen
 v2rayr proxy       System proxy: on, off, status
-v2rayr autostart   Connect at login: on, off, status
+v2rayr autostart   Connect automatically: on, off, boot, login, status
 v2rayr import      Import share links, a file (--file) or the clipboard (--clipboard)
 v2rayr export      Export share links, or QR codes with --qr
 v2rayr core        install, install-singbox, update-geo, version, path
@@ -203,6 +203,22 @@ v2rayr update --auto on   # check once a day while connected, off by default
 The switch is also in the Settings tab as "Auto-update v2rayr". Every download is checked against its SHA-256. A new version is used from the next start on; a running connection is not interrupted. Homebrew installations are updated with `brew upgrade v2rayr-cli`.
 
 The geo files behind routing rules like `geosite:cn` are updated with `v2rayr core update-geo`. To do this once a week while connected, turn on "Auto-update geo files" in the Settings tab or run `v2rayr config set general.auto_update_geo true`. New files are used from the next connect on.
+
+## Autostart
+
+```sh
+v2rayr autostart boot    # before anyone logs in, asks for administrator rights once
+v2rayr autostart login   # when you log in, needs no administrator rights
+v2rayr autostart off
+```
+
+`on` means `boot`, or `login` if the administrator rights are refused. The same choice is in the Settings tab. It connects to the server used last, always as your user and never as root. If the network is not up yet, the connection starts to work once it is.
+
+- **Linux**: a systemd user service. `boot` also turns on lingering for your user, `off` turns it off again unless it was on before.
+- **macOS**: a launchd agent, or a daemon in `/Library/LaunchDaemons` for `boot`. With FileVault the disk stays locked until someone enters a password at startup, so `boot` cannot connect before that. Notifications are not shown for a connection made at boot.
+- **Windows**: a registry entry, or a scheduled task for `boot`. For `boot`, and to leave it again, start the terminal with "Run as administrator". Notifications are not shown for a connection made at boot.
+
+TUN mode needs a password and cannot be started by autostart, turn it off to use it.
 
 ## TUN mode
 

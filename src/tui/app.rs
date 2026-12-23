@@ -2,6 +2,7 @@ use crate::core::manager;
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::models::subscription::SubItem;
+use crate::services::autostart::Autostart;
 use crate::services::monitor::{self, Health};
 use crate::services::subscription::{self, Route};
 use crate::services::{
@@ -254,9 +255,9 @@ pub struct App {
     pub mode: Mode,
     pub should_quit: bool,
     pub config: AppConfig,
-    pub autostart: bool,
     /// State of the list files when they were read
     loaded: [Option<SystemTime>; 2],
+    pub autostart: Autostart,
     pub servers: Vec<ProfileItem>,
     server_index: HashMap<String, usize>,
     pub subscriptions: Vec<SubItem>,
@@ -275,6 +276,8 @@ pub struct App {
     /// Id and name
     pub rulesets: Vec<(String, String)>,
     pub form: Option<Form>,
+    /// Saving the form may ask for a password
+    form_needs_terminal: bool,
     pub status: Option<Status>,
     status_expires: Option<Instant>,
     confirm_delete: bool,
@@ -326,16 +329,14 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<
             input::handle_events(app, read_burst()?);
         }
         app.tick();
+        if std::mem::take(&mut app.form_needs_terminal) {
+            app.dirty = true;
+            outside_tui(terminal, || app.write_form())?;
+        }
         if let Some(action) = app.next_action() {
             if app.needs_password(&action) {
-                // sudo has to talk to the user, so step aside for a moment
-                ratatui::restore();
-                let authorized = tun::ensure_authorized();
-                *terminal = ratatui::init();
-                let _ = execute!(std::io::stdout(), EnableBracketedPaste);
-                terminal.clear()?;
                 app.dirty = true;
-                if let Err(e) = authorized {
+                if let Err(e) = outside_tui(terminal, tun::ensure_authorized)? {
                     app.error(format!("{:#}", e));
                     continue;
                 }
@@ -344,6 +345,16 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<
         }
     }
     Ok(())
+}
+
+/// sudo has to talk to the user, so the TUI steps aside for a moment.
+fn outside_tui<T>(terminal: &mut ratatui::DefaultTerminal, work: impl FnOnce() -> T) -> Result<T> {
+    ratatui::restore();
+    let result = work();
+    *terminal = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    terminal.clear()?;
+    Ok(result)
 }
 
 /// Everything typed since the last draw, so key repeat and pasted text cost one redraw.
@@ -375,7 +386,8 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let config = storage::load_config()?;
         let mut app = Self {
-            autostart: false,
+            autostart: Autostart::Off,
+            form_needs_terminal: false,
             tab: Tab::Servers,
             mode: Mode::Normal,
             should_quit: false,
@@ -502,7 +514,7 @@ impl App {
         self.servers = storage::load_servers()?;
         self.subscriptions = storage::load_subscriptions()?;
         self.config = storage::load_config()?;
-        self.autostart = autostart::is_enabled();
+        self.autostart = autostart::state();
         self.rulesets = storage::load_routing_rulesets()?
             .into_iter()
             .map(|r| (r.id, r.remarks))
@@ -635,7 +647,11 @@ impl App {
     }
 
     fn cursor(&mut self) -> Option<(&mut Cursor, usize)> {
-        let settings = || Form::settings(&AppConfig::default(), false).fields.len();
+        let settings = || {
+            Form::settings(&AppConfig::default(), self.autostart)
+                .fields
+                .len()
+        };
         match self.tab {
             Tab::Servers => Some((&mut self.server_cursor, self.visible.len())),
             Tab::Subscriptions => Some((&mut self.sub_cursor, self.sub_tree.len())),
@@ -958,7 +974,7 @@ impl App {
                 None => None,
             },
             Tab::Settings => {
-                self.autostart = autostart::is_enabled();
+                self.autostart = autostart::state();
                 let mut form = Form::settings(&self.config, self.autostart);
                 form.focus(self.settings_cursor.selected);
                 Some(form)
@@ -982,6 +998,15 @@ impl App {
     }
 
     pub fn save_form(&mut self) {
+        let is_settings = |f: &&Form| matches!(f.target, Target::Settings);
+        let settings = self.form.as_ref().filter(is_settings);
+        self.form_needs_terminal = settings.is_some_and(|f| f.autostart() != autostart::state());
+        if !self.form_needs_terminal {
+            self.write_form();
+        }
+    }
+
+    fn write_form(&mut self) {
         let Some(form) = self.form.take() else {
             return;
         };
@@ -1069,14 +1094,11 @@ impl App {
         let wanted = form.autostart();
         let active = draft.general.active_server_id.as_deref();
         let has_server = active.is_some_and(|id| self.server(id).is_some());
-        if wanted != autostart::is_enabled() {
-            if !wanted {
-                autostart::disable()?;
-            } else if !has_server {
-                bail!("Connect to a server once first, it is the one used at login");
-            } else {
-                autostart::enable()?;
+        if wanted != autostart::state() {
+            if wanted != Autostart::Off && !has_server {
+                bail!("Connect to a server once first, it is the one used by autostart");
             }
+            autostart::set(wanted)?;
         }
         self.autostart = wanted;
         self.config = storage::modify_config(|config| {
@@ -1088,7 +1110,7 @@ impl App {
         app_logger::info("settings_saved", "Settings saved");
         self.show_core_log &= self.config.logging.network_log_enabled;
         self.settings_cursor.selected = form.active;
-        let message = match wanted && self.config.general.tun_mode {
+        let message = match wanted != Autostart::Off && self.config.general.tun_mode {
             true => "Settings saved. Autostart cannot start TUN mode, it needs your password",
             false => "Settings saved",
         };

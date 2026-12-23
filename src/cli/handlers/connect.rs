@@ -1,10 +1,11 @@
-use crate::cli::app::Toggle;
+use crate::cli::app::{AutostartArg, Toggle};
 use crate::cli::handlers::core::print_progress;
 use crate::cli::output;
 use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::{AppConfig, OutputFormat};
 use crate::models::profile::ProfileItem;
+use crate::services::autostart::Autostart;
 use crate::services::monitor::Health;
 use crate::services::{autostart, core_updater, monitor, storage, system_proxy, traffic, tun};
 use crate::utils::text::{duration, format_bytes, truncate};
@@ -343,23 +344,37 @@ pub fn handle_proxy(action: Toggle) -> Result<()> {
     Ok(())
 }
 
-pub fn handle_autostart(action: Toggle) -> Result<()> {
-    match action {
-        Toggle::On => {
-            let config = storage::load_config()?;
-            active_server(&config)?;
-            autostart::enable()?;
-            if config.general.tun_mode {
-                eprintln!(
-                    "Warning: TUN mode asks for administrator rights, which is not possible at \
-                     login. Turn it off for autostart: v2rayr config set general.tun_mode false"
-                );
-            }
+pub fn handle_autostart(action: AutostartArg) -> Result<()> {
+    let wanted = match action {
+        AutostartArg::On | AutostartArg::Boot => Autostart::Boot,
+        AutostartArg::Login => Autostart::Login,
+        AutostartArg::Off => Autostart::Off,
+        AutostartArg::Status => {
+            println!("Autostart: {}", autostart::state());
+            return Ok(());
         }
-        Toggle::Off => autostart::disable()?,
-        Toggle::Status => {}
+    };
+    let config = storage::load_config()?;
+    if wanted != Autostart::Off {
+        active_server(&config)?;
     }
-    println!("Autostart: {}", on_off(autostart::is_enabled()));
+    match autostart::set(wanted) {
+        Err(e) if matches!(action, AutostartArg::On) => {
+            eprintln!(
+                "Warning: it cannot start at boot, only when you log in: {:#}",
+                e
+            );
+            autostart::set(Autostart::Login)?;
+        }
+        result => result?,
+    }
+    if wanted != Autostart::Off && config.general.tun_mode {
+        eprintln!(
+            "Warning: TUN mode asks for administrator rights, which is not possible at boot or \
+             login. Turn it off for autostart: v2rayr config set general.tun_mode false"
+        );
+    }
+    println!("Autostart: {}", autostart::state());
     Ok(())
 }
 

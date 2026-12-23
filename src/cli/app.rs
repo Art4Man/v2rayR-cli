@@ -84,10 +84,10 @@ pub enum Commands {
     #[command(hide = true)]
     Monitor,
 
-    /// Connect automatically at login
+    /// Connect automatically at boot or login
     Autostart {
         #[arg(value_enum, default_value = "status")]
-        action: Toggle,
+        action: AutostartArg,
     },
 
     /// Switch to a different server
@@ -536,6 +536,18 @@ pub enum SpeedCommands {
 pub enum Toggle {
     On,
     Off,
+    Status,
+}
+
+#[derive(Clone, clap::ValueEnum)]
+pub enum AutostartArg {
+    /// At boot, or at login without administrator rights
+    On,
+    Off,
+    /// When you log in
+    Login,
+    /// Before anyone logs in, needs administrator rights once
+    Boot,
     Status,
 }
 

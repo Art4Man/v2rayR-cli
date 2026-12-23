@@ -1,8 +1,10 @@
 use crate::models::app_config::{AppConfig, DOMAIN_STRATEGIES, LOG_LEVELS, QUERY_STRATEGIES};
 use crate::models::profile::{ConfigType, ProfileItem};
 use crate::models::subscription::SubItem;
+use crate::services::autostart::Autostart;
 use crate::utils::fields;
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -10,6 +12,7 @@ type Choices = &'static [&'static str];
 
 const NO_CHOICE: Choices = &[];
 const BOOL: Choices = &["false", "true"];
+const AUTOSTART_STATES: Choices = &["off", "login", "boot"];
 const CORES: Choices = &["xray", "singbox"];
 const CORE_OVERRIDE: Choices = &["", "xray", "singbox"];
 const SECURITY: Choices = &["none", "tls", "reality"];
@@ -123,7 +126,7 @@ const SETTINGS: &[Row] = &[
     ("", "Notifications", "general.notifications", BOOL),
     ("", "Auto-update v2rayr", "general.auto_update", BOOL),
     ("", "Auto-update geo files", "general.auto_update_geo", BOOL),
-    ("", "Autostart at login", AUTOSTART, BOOL),
+    ("", "Autostart", AUTOSTART, AUTOSTART_STATES),
     ("Logging", "App log", "logging.app_log_enabled", BOOL),
     ("", "App log lines", "logging.app_log_max_lines", NO_CHOICE),
     ("", "Log key presses", "logging.app_log_key_events", BOOL),
@@ -289,7 +292,7 @@ impl Form {
         Self::new(title, Target::Subscription(Box::new(sub)), is_new, fields)
     }
 
-    pub fn settings(config: &AppConfig, autostart: bool) -> Self {
+    pub fn settings(config: &AppConfig, autostart: Autostart) -> Self {
         let mut fields = build_fields(config, SETTINGS);
         for field in fields.iter_mut().filter(|f| f.path == AUTOSTART) {
             field.value = autostart.to_string();
@@ -299,15 +302,17 @@ impl Form {
     }
 
     /// The autostart choice in the settings form.
-    pub fn autostart(&self) -> bool {
+    pub fn autostart(&self) -> Autostart {
         self.fields
             .iter()
-            .any(|f| f.path == AUTOSTART && f.value == "true")
+            .find(|f| f.path == AUTOSTART)
+            .and_then(|f| Autostart::from_str(&f.value, false).ok())
+            .unwrap_or(Autostart::Off)
     }
 
     /// Puts the default values into the settings form.
     pub fn fill_defaults(&mut self) {
-        let defaults = Self::settings(&AppConfig::default(), false);
+        let defaults = Self::settings(&AppConfig::default(), Autostart::Off);
         for (field, default) in self.fields.iter_mut().zip(defaults.fields) {
             field.value = default.value;
         }
@@ -501,13 +506,15 @@ mod tests {
 
     #[test]
     fn autostart_is_not_written_to_the_config() {
-        let mut form = Form::settings(&AppConfig::default(), false);
+        let mut form = Form::settings(&AppConfig::default(), Autostart::Off);
         select(&mut form, AUTOSTART);
         press(&mut form, KeyCode::Char(' '));
-        assert!(form.autostart());
+        assert_eq!(form.autostart(), Autostart::Login);
+        press(&mut form, KeyCode::Char(' '));
+        assert_eq!(form.autostart(), Autostart::Boot);
         form.apply(&mut AppConfig::default()).unwrap();
         form.fill_defaults();
-        assert!(!form.autostart());
+        assert_eq!(form.autostart(), Autostart::Off);
     }
 
     #[test]
