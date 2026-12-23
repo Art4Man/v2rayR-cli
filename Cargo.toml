@@ -43,7 +43,6 @@ libc = "0.2"
 
 # Output formatting
 comfy-table = "7"
-colored = "2"
 
 # Clipboard
 arboard = "3"

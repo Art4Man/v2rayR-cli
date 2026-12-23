@@ -210,7 +210,7 @@ pub fn extract(archive: &[u8], is_zip: bool, wanted: &[&str]) -> Result<Vec<(Str
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
             if entry.is_file() {
-                let path = std::path::PathBuf::from(entry.name());
+                let path = std::path::PathBuf::from(entry.name()?.into_owned());
                 keep(&path, &mut entry)?;
             }
         }
