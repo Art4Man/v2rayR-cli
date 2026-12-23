@@ -95,6 +95,10 @@ async fn main() -> anyhow::Result<()> {
             cli::handlers::connect::handle_proxy(action)?;
         }
 
+        Commands::Update { auto } => {
+            cli::handlers::update::handle(auto).await?;
+        }
+
         Commands::Monitor => {
             services::monitor::run().await?;
         }

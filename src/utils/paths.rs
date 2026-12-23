@@ -116,6 +116,11 @@ pub fn health_file() -> PathBuf {
     config_dir().join("health.json")
 }
 
+/// Modified whenever a new release was looked for
+pub fn update_check_file() -> PathBuf {
+    config_dir().join("last_update_check")
+}
+
 /// Path to the xray log file
 pub fn xray_log_file() -> PathBuf {
     log_dir().join("xray.log")

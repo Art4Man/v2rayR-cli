@@ -1,12 +1,24 @@
 use crate::utils::paths;
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 pub struct Running {
     pub label: String,
     pub pid: u32,
+}
+
+/// Path of this program, also after an update replaced its file.
+pub fn current_exe() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("Cannot locate the v2rayr binary")?;
+    // Linux marks the path of a replaced file
+    Ok(
+        match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+            Some(path) => PathBuf::from(path),
+            None => exe,
+        },
+    )
 }
 
 /// PID files hold `label:pid:process name`; the name guards against PID reuse.

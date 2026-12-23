@@ -73,6 +73,13 @@ pub enum Commands {
         action: Toggle,
     },
 
+    /// Update v2rayr itself
+    Update {
+        /// Do this automatically, once a day while connected
+        #[arg(long, value_enum)]
+        auto: Option<Toggle>,
+    },
+
     /// Watch the connection in the background (started by `connect`)
     #[command(hide = true)]
     Monitor,

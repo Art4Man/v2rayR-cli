@@ -3,7 +3,7 @@
 use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
-use crate::services::{app_logger, notify, speed_test, storage, tun};
+use crate::services::{app_logger, notify, self_update, speed_test, storage, tun};
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -93,7 +93,7 @@ impl Tracker {
 
 /// Starts the monitor for the connection that was just made.
 pub fn start() -> Result<()> {
-    let exe = std::env::current_exe().context("Cannot locate the v2rayr binary")?;
+    let exe = process::current_exe()?;
     let mut command = Command::new(&exe);
     command
         .arg("monitor")
@@ -121,6 +121,7 @@ pub fn is_running() -> bool {
 /// core that is gone while this still runs has crashed.
 pub async fn run() -> Result<()> {
     let session = SessionInfo::load().context("Not connected")?;
+    tokio::spawn(self_update::run_automatically());
     let mut tracker = Tracker::default();
     let mut tun_up = session.tun;
     let mut next_check = Instant::now();

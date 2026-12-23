@@ -72,7 +72,7 @@ fn asset_name(core: CoreType, tag: &str) -> Result<String> {
 }
 
 /// GitHub is blocked in some networks, so downloads go through the proxy while connected.
-fn client() -> Result<reqwest::Client> {
+pub fn client() -> Result<reqwest::Client> {
     let proxy_port = match manager::get_running_core() {
         Some(_) => Some(storage::load_config()?.inbound.socks_port),
         None => None,
@@ -82,12 +82,16 @@ fn client() -> Result<reqwest::Client> {
         .build()?)
 }
 
-struct Release {
-    tag: String,
+pub struct Release {
+    pub tag: String,
     assets: Vec<serde_json::Value>,
 }
 
-async fn fetch_release(client: &reqwest::Client, repo: &str, tag: Option<&str>) -> Result<Release> {
+pub async fn fetch_release(
+    client: &reqwest::Client,
+    repo: &str,
+    tag: Option<&str>,
+) -> Result<Release> {
     let url = match tag {
         Some(tag) => format!(
             "https://api.github.com/repos/{}/releases/tags/{}",
@@ -124,7 +128,7 @@ async fn fetch_release(client: &reqwest::Client, repo: &str, tag: Option<&str>) 
 
 impl Release {
     /// Downloads an asset into memory and checks it against the SHA-256 published by GitHub.
-    async fn download(
+    pub async fn download(
         &self,
         client: &reqwest::Client,
         name: &str,
@@ -187,7 +191,7 @@ impl Release {
 }
 
 /// Returns the contents of the archive members named in `wanted`, ignoring their directories.
-fn extract(archive: &[u8], is_zip: bool, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
+pub fn extract(archive: &[u8], is_zip: bool, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
     let mut found = Vec::new();
     let mut keep = |path: &Path, reader: &mut dyn Read| -> Result<()> {
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -243,7 +247,7 @@ pub fn install_bundled() -> Result<()> {
         if GEO_FILES.contains(&name) {
             paths::write_atomic(&bin_dir.join(name), &data)?;
         } else {
-            replace_binary(&bin_dir, name, &data)?;
+            replace_binary(&bin_dir, name, &data, "version")?;
         }
     }
     Ok(())
@@ -311,7 +315,7 @@ pub async fn install(
     let mut version = None;
     for (name, data) in files {
         if name == binary {
-            version = Some(replace_binary(&bin_dir, &name, &data)?);
+            version = Some(replace_binary(&bin_dir, &name, &data, "version")?);
         } else if !bin_dir.join(&name).exists() {
             paths::write_atomic(&bin_dir.join(&name), &data)?;
         }
@@ -325,7 +329,7 @@ pub async fn install(
 }
 
 /// Checks that the new binary runs before it replaces the old one.
-fn replace_binary(dir: &Path, name: &str, data: &[u8]) -> Result<String> {
+pub fn replace_binary(dir: &Path, name: &str, data: &[u8], version_arg: &str) -> Result<String> {
     // The name keeps its extension because Windows only runs *.exe
     let fresh = dir.join(format!("new-{}", name));
     let _ = std::fs::remove_file(&fresh);
@@ -335,11 +339,11 @@ fn replace_binary(dir: &Path, name: &str, data: &[u8]) -> Result<String> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
     }
-    let version = match binary_version(&fresh) {
+    let version = match binary_version(&fresh, version_arg) {
         Ok(version) => version,
         Err(e) => {
             let _ = std::fs::remove_file(&fresh);
-            return Err(e.context("The downloaded core does not run on this system"));
+            return Err(e.context("The downloaded program does not run on this system"));
         }
     };
 
@@ -348,19 +352,19 @@ fn replace_binary(dir: &Path, name: &str, data: &[u8]) -> Result<String> {
         // A running .exe can be renamed but not overwritten
         let old = dir.join(format!("old-{}", name));
         let _ = std::fs::remove_file(&old);
-        std::fs::rename(&target, &old).context("Failed to move the old core aside")?;
+        std::fs::rename(&target, &old).context("Failed to move the old program aside")?;
     }
-    std::fs::rename(&fresh, &target).context("Failed to install the new core")?;
+    std::fs::rename(&fresh, &target).context("Failed to install the new program")?;
     Ok(version)
 }
 
-fn binary_version(binary: &Path) -> Result<String> {
-    let output = process::run(Command::new(binary).arg("version"))?;
+fn binary_version(binary: &Path, arg: &str) -> Result<String> {
+    let output = process::run(Command::new(binary).arg(arg))?;
     Ok(output.lines().next().unwrap_or("unknown").to_string())
 }
 
 pub fn get_installed_version(core: CoreType, config: &AppConfig) -> Option<String> {
-    binary_version(&manager::find_binary(core, config).ok()?).ok()
+    binary_version(&manager::find_binary(core, config).ok()?, "version").ok()
 }
 
 pub fn get_geo_files_status() -> bool {

@@ -6,3 +6,4 @@ pub mod routing;
 pub mod server;
 pub mod speed;
 pub mod sub;
+pub mod update;

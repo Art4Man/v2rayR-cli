@@ -1,12 +1,14 @@
 //! Runs `v2rayr connect` when the user logs in.
 
-use anyhow::{Context, Result};
+#[cfg(not(windows))]
+use anyhow::Context;
+use anyhow::Result;
 #[cfg(unix)]
 use std::path::Path;
 
 fn current_exe() -> Result<String> {
-    let exe = std::env::current_exe().context("Cannot locate the v2rayr binary")?;
-    exe.into_os_string()
+    crate::utils::process::current_exe()?
+        .into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("The path of v2rayr is not valid UTF-8: {:?}", p))
 }
