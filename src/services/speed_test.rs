@@ -223,6 +223,15 @@ pub async fn real_delays(
     Ok(results.into_inner())
 }
 
+/// Results with server ids in place of indices, as they are stored.
+pub fn by_id(
+    servers: &[ProfileItem],
+    results: Vec<(usize, TestResult)>,
+) -> Vec<(String, TestResult)> {
+    let with_id = |(i, result): (usize, TestResult)| (servers[i].id.clone(), result);
+    results.into_iter().map(with_id).collect()
+}
+
 /// Lowest delay and the index that came with it.
 pub fn fastest(results: &[(usize, TestResult)]) -> Option<(u32, usize)> {
     let answered = results

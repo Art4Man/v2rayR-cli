@@ -36,12 +36,18 @@ async fn main() -> anyhow::Result<()> {
 
         Commands::Connect {
             server,
+            fastest,
+            sub,
             socks_port,
             http_port,
             allow_lan,
             system_proxy,
             follow,
         } => {
+            let server = match fastest {
+                true => Some(cli::handlers::connect::find_fastest(sub).await?),
+                false => server,
+            };
             cli::handlers::connect::handle_connect(
                 server,
                 socks_port,

@@ -33,6 +33,14 @@ pub enum Commands {
         /// Server ID or name (uses active server if not specified)
         server: Option<String>,
 
+        /// Test all servers first and use the fastest one
+        #[arg(long, conflicts_with = "server")]
+        fastest: bool,
+
+        /// Only test the servers of this subscription
+        #[arg(long, requires = "fastest")]
+        sub: Option<String>,
+
         /// SOCKS proxy port
         #[arg(long)]
         socks_port: Option<u16>,

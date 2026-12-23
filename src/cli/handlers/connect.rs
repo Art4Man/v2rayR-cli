@@ -4,10 +4,12 @@ use crate::cli::output;
 use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::{AppConfig, OutputFormat};
-use crate::models::profile::ProfileItem;
+use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::services::autostart::Autostart;
 use crate::services::monitor::Health;
-use crate::services::{autostart, core_updater, monitor, storage, system_proxy, traffic, tun};
+use crate::services::{
+    autostart, core_updater, monitor, speed_test, storage, system_proxy, traffic, tun,
+};
 use crate::utils::text::{duration, format_bytes, printable, truncate};
 use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
@@ -409,6 +411,46 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
         println!("{}", describe_check(&result));
     }
     Ok(())
+}
+
+/// Tests all servers, or those of one subscription, and returns the id of the fastest.
+pub async fn find_fastest(sub: Option<String>) -> Result<String> {
+    let mut servers = storage::load_servers()?;
+    servers.retain(|s| s.config_type != ConfigType::Group);
+    if let Some(query) = sub {
+        let sub = storage::find_subscription(&query)?
+            .with_context(|| format!("Subscription not found: {}", query))?;
+        servers.retain(|s| s.subscription_id.as_ref() == Some(&sub.id));
+    }
+    if servers.is_empty() {
+        bail!("There are no servers to test");
+    }
+    let config = storage::load_config()?;
+    for core in [CoreType::Xray, CoreType::Singbox] {
+        let on_core = |s: &&ProfileItem| {
+            s.via.is_none() && s.effective_core(config.core.default_core) == core
+        };
+        if let Some(server) = servers.iter().find(on_core) {
+            match core_updater::install_missing(server, &config, print_progress).await {
+                Ok(true) => println!(),
+                Ok(false) => {}
+                Err(e) => eprintln!("Warning: {:#}", e),
+            }
+        }
+    }
+
+    println!("Testing {} servers...", servers.len());
+    let results = speed_test::real_delays(&servers, &config).await?;
+    let fastest = speed_test::fastest(&results);
+    let reason = results.iter().find_map(|(_, r)| r.as_ref().err().cloned());
+    storage::save_latencies(&speed_test::by_id(&servers, results))?;
+    let Some((delay, index)) = fastest else {
+        let reason = reason.map(|e| format!(" ({})", e)).unwrap_or_default();
+        bail!("No server answered{}", reason);
+    };
+    let name = printable(&servers[index].label());
+    println!("The fastest is '{}' ({} ms)", name, delay);
+    Ok(servers[index].id.clone())
 }
 
 fn find(query: &str) -> Result<ProfileItem> {

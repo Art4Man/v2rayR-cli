@@ -22,6 +22,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         "Servers",
         &[
             ("Enter, c / d", "connect / disconnect"),
+            ("f", "test shown or marked, use the fastest"),
             ("a / e / x", "add / edit / delete"),
             ("Space / A / Esc", "mark / mark all shown / clear marks"),
             ("n", "group the marked servers, uses the fastest"),
@@ -229,6 +230,7 @@ fn handle_server(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('c') => app.connect_selected(),
         KeyCode::Char('d') => app.disconnect(),
+        KeyCode::Char('f') => app.connect_fastest(),
         KeyCode::Char('a') => app.open_add_form(),
         KeyCode::Char('e') => app.open_edit_form(),
         KeyCode::Char('x') | KeyCode::Delete => app.delete_selected(),

@@ -245,13 +245,11 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
             Err(e) if e.is_no_answer() => {
                 failed.insert(server.id.clone(), e.to_string());
             }
-            Err(e) => untested.push((server, e)),
+            Err(e) => untested.push((server, e.to_string())),
         }
     }
-    let with_ids = results
-        .iter()
-        .map(|(i, r)| (servers[*i].id.clone(), r.clone()));
-    storage::save_latencies(&with_ids.collect::<Vec<_>>())?;
+    let tested = results.len();
+    storage::save_latencies(&speed_test::by_id(&servers, results))?;
 
     if !untested.is_empty() {
         println!("Not tested, so they are kept:");
@@ -272,7 +270,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         println!(
             "Nothing to remove, {} of {} servers failed",
             failed.len(),
-            results.len()
+            tested
         );
         return Ok(());
     }

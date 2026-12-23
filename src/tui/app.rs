@@ -293,6 +293,8 @@ pub struct App {
     /// Test results that are not a number: running, timeout, or an error
     pub test_notes: HashMap<String, String>,
     testing: Option<Vec<(String, TestResult)>>,
+    /// Connect to the best server once the running test is done
+    connect_fastest: bool,
     pub components: [ComponentState; 3],
     updating_subs: bool,
     sub_attempts: HashMap<String, Instant>,
@@ -422,6 +424,7 @@ impl App {
             traffic_generation: Arc::default(),
             test_notes: HashMap::new(),
             testing: None,
+            connect_fastest: false,
             components: Default::default(),
             updating_subs: false,
             sub_attempts: HashMap::new(),
@@ -764,9 +767,26 @@ impl App {
         match self.selected_server().cloned() {
             Some(server) => {
                 self.info(format!("Connecting to '{}'...", server.label()));
-                self.queued = Some(Action::Connect(server));
+                self.connect_to(server);
             }
             None => self.error("No server selected"),
+        }
+    }
+
+    fn connect_to(&mut self, server: ProfileItem) {
+        // The latest choice counts, not that of a test still running
+        self.connect_fastest = false;
+        self.queued = Some(Action::Connect(server));
+    }
+
+    /// Tests the marked servers, or all shown ones, and connects to the fastest.
+    pub fn connect_fastest(&mut self) {
+        if self.testing.is_none() {
+            let marked = self.tab == Tab::Servers && !self.marked.is_empty();
+            self.test_servers(!marked, true);
+            self.connect_fastest = self.testing.is_some();
+        } else {
+            self.notify("A test is already running");
         }
     }
 
@@ -776,6 +796,7 @@ impl App {
             return;
         }
         self.info("Disconnecting...");
+        self.connect_fastest = false;
         self.queued = Some(Action::Disconnect);
     }
 
@@ -785,7 +806,7 @@ impl App {
         match id.and_then(|id| self.server(&id).cloned()) {
             Some(server) => {
                 self.info(format!("{} — reconnecting...", reason));
-                self.queued = Some(Action::Connect(server));
+                self.connect_to(server);
             }
             None => self.notify(reason),
         }
@@ -1436,6 +1457,27 @@ impl App {
         let saved = storage::save_latencies(&results);
         if self.check(saved).is_some() {
             self.reload_or_report();
+        }
+        if std::mem::take(&mut self.connect_fastest) {
+            let answered = results
+                .iter()
+                .filter_map(|(id, r)| Some((r.as_ref().ok()?, id)));
+            let fastest = answered
+                .min()
+                .and_then(|(ms, id)| Some((*ms, self.server(id)?)));
+            match fastest.map(|(ms, server)| (ms, server.clone())) {
+                Some((ms, server)) => {
+                    let name = truncate(&server.label(), 40);
+                    self.info(format!("Connecting to '{}' ({} ms)...", name, ms));
+                    self.connect_to(server);
+                }
+                None => {
+                    let reason = results.iter().find_map(|(_, r)| r.as_ref().err());
+                    let reason = reason.map(|e| format!(" ({})", e)).unwrap_or_default();
+                    self.error(format!("No server answered{}", reason));
+                }
+            }
+            return;
         }
         match results.as_slice() {
             [(id, result)] => {
