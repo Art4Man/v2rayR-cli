@@ -230,7 +230,8 @@ fn unit(exe: &str, environment: &[(&str, String)], our_linger: bool) -> String {
     let note = if our_linger { OUR_LINGER } else { "" };
     format!(
         "{note}[Unit]\nDescription=v2rayR proxy\n\n\
-         [Service]\nType=oneshot\nRemainAfterExit=yes\n{environment}\
+         [Service]\nType=oneshot\nRemainAfterExit=yes\n\
+         SuccessExitStatus=4 6\n{environment}\
          ExecStart=\"{exe}\" connect\nExecStop=\"{exe}\" disconnect\n\n\
          [Install]\nWantedBy=default.target\n"
     )

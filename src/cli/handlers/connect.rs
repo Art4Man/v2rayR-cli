@@ -4,15 +4,17 @@ use crate::cli::handlers::logs::{visit_line, NewVisits};
 use crate::cli::output;
 use crate::core::manager;
 use crate::core::session::SessionInfo;
-use crate::models::app_config::{AppConfig, OutputFormat};
+use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
+use crate::say;
 use crate::services::autostart::Autostart;
-use crate::services::monitor::Health;
+use crate::services::monitor::{Health, Problem, State};
 use crate::services::{
     autostart, core_updater, monitor, speed_test, storage, subscription, system_proxy, traffic, tun,
 };
-use crate::utils::text::{duration, format_bytes, printable, truncate};
-use crate::utils::{http, process};
+use crate::utils::fail::{self, Fail};
+use crate::utils::text::{duration, format_bytes, local_time, printable, truncate};
+use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
 use crossterm::terminal::{Clear, ClearType};
@@ -28,7 +30,7 @@ pub async fn handle_connect(
 ) -> Result<()> {
     let mut config = storage::load_config()?;
     let profile = match server {
-        Some(query) => find(&query)?,
+        Some(query) => storage::find_server(&query)?,
         None => active_server(&config)?,
     };
 
@@ -59,7 +61,7 @@ pub async fn follow() -> Result<()> {
     let Some(session) = SessionInfo::load() else {
         return Ok(());
     };
-    println!("Showing the sites that are opened. Press Ctrl+C to disconnect");
+    say!("Showing the sites that are opened. Press Ctrl+C to disconnect");
     let mut log = NewVisits::default();
     let mut working = None;
     let mut core_pid = manager::get_running_core().map(|(_, pid)| pid);
@@ -67,23 +69,23 @@ pub async fn follow() -> Result<()> {
     let mut stop = std::pin::pin!(process::stop_requested());
     loop {
         for visit in log.read(usize::MAX) {
-            println!("{}", visit_line(&visit));
+            say!("{}", visit_line(&visit));
         }
 
         if Instant::now() >= next_look {
             next_look = Instant::now() + Duration::from_secs(2);
             if SessionInfo::load().is_none_or(|s| s.started_at != session.started_at) {
-                println!("The connection was ended or replaced by another command");
+                say!("The connection was ended or replaced by another command");
                 return Ok(());
             }
             let pid = manager::get_running_core().map(|(_, pid)| pid);
             if pid.is_some() && pid != core_pid {
-                println!("The core was restarted");
+                say!("The core was restarted");
                 core_pid = pid;
             }
             let now_working = Health::load().map(|h| h.delay_ms.is_some());
             if now_working != working && now_working.is_some() {
-                println!(
+                say!(
                     "{}",
                     watch_line(Some(&session), Health::load().as_ref(), true)
                 );
@@ -93,7 +95,7 @@ pub async fn follow() -> Result<()> {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(300)) => {}
             _ = &mut stop => {
-                println!();
+                say!();
                 return handle_disconnect();
             }
         }
@@ -106,14 +108,14 @@ pub async fn handle_reconnect() -> Result<()> {
 }
 
 pub async fn handle_switch(server: String) -> Result<()> {
-    connect(&find(&server)?, &storage::load_config()?).await
+    connect(&storage::find_server(&server)?, &storage::load_config()?).await
 }
 
 pub fn handle_disconnect() -> Result<()> {
     if manager::disconnect()? {
-        println!("Disconnected");
+        say!("Disconnected");
     } else {
-        println!("Not connected");
+        say!("Not connected");
     }
     Ok(())
 }
@@ -135,91 +137,190 @@ fn describe_lan(info: &SessionInfo) -> Option<String> {
     }
 }
 
-pub async fn handle_status(format: &OutputFormat) -> Result<()> {
-    manager::cleanup_after_crash();
-    let config = storage::load_config()?;
-    let running = manager::get_running_core();
-    let info = running.and_then(|_| SessionInfo::load());
-    let check = match &info {
-        Some(info) => Some(monitor::check(info, &config.ping).await),
-        None => None,
-    };
-    let server = match (&info, &config.general.active_server_id) {
-        (Some(info), _) => Some(info.server.clone()),
-        (None, Some(id)) => storage::find_server(id)?.map(|s| s.label()),
-        (None, None) => None,
-    };
-    let (socks_port, http_port) = match &info {
-        Some(info) => (info.socks_port, info.http_port),
-        None => (
-            Some(config.inbound.socks_port),
-            Some(config.inbound.http_port),
-        ),
-    };
+/// Everything `status` tells, and `connect` after it is done.
+struct Status {
+    state: State,
+    running: Option<(CoreType, u32)>,
+    info: Option<SessionInfo>,
+    /// `None` while not connected. `Some(None)`: not tested
+    delay: Option<Result<Option<u32>>>,
+    checked_at: Option<i64>,
+    outdated: bool,
+    config: AppConfig,
+}
 
-    if matches!(format, OutputFormat::Json) {
-        let delay = check
-            .as_ref()
-            .and_then(|c| c.as_ref().ok().copied().flatten());
-        output::print_json(&serde_json::json!({
-            "connected": running.is_some(),
+impl Status {
+    fn new(config: &AppConfig, delay: Option<Result<Option<u32>>>) -> Result<Self> {
+        let running = manager::get_running_core();
+        let info = running.and_then(|_| SessionInfo::load());
+        let answers = match &delay {
+            Some(Ok(Some(_))) => Some(true),
+            Some(Err(_)) => Some(false),
+            _ => None,
+        };
+        let stored = (storage::load_config()?, storage::load_routing_rulesets()?);
+        Ok(Self {
+            state: State::new(
+                running.is_some(),
+                answers,
+                answers == Some(false) && monitor::is_offline(),
+            ),
+            outdated: info
+                .as_ref()
+                .is_some_and(|i| i.is_outdated(&stored.0, &stored.1)),
+            checked_at: answers.map(|_| chrono::Utc::now().timestamp()),
+            running,
+            info,
+            delay,
+            config: config.clone(),
+        })
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let info = self.info.as_ref();
+        let config = info.map_or(&self.config, |i| &i.config);
+        let (socks_port, http_port) = match info {
+            Some(info) => (info.socks_port, info.http_port),
+            None => (
+                Some(config.inbound.socks_port),
+                Some(config.inbound.http_port),
+            ),
+        };
+        let active = || {
+            let id = self.config.general.active_server_id.clone()?;
+            let server = storage::find_server(&id).ok()?;
+            Some((server.id.clone(), server.label()))
+        };
+        let (server_id, server) = info
+            .map(|i| (i.server_id.clone(), i.server.clone()))
+            .or_else(active)
+            .unzip();
+        serde_json::json!({
+            "state": self.state,
+            "connected": self.running.is_some(),
             // null: not tested
-            "working": match &check {
+            "working": match &self.delay {
                 Some(Ok(Some(_))) => Some(true),
                 Some(Err(_)) => Some(false),
                 _ => None,
             },
-            "delay_ms": delay,
-            "connected_since": info.as_ref().map(|i| i.started_at),
-            "core": running.map(|r| r.0),
-            "pid": running.map(|r| r.1),
+            "delay_ms": self.delay.as_ref().and_then(|d| d.as_ref().ok().copied().flatten()),
+            "checked_at": self.checked_at,
+            "connected_since": info.map(|i| i.started_at),
+            "core": self.running.map(|r| r.0),
+            "pid": self.running.map(|r| r.1),
             "server": server,
+            "server_id": server_id,
             "socks_port": socks_port,
             "http_port": http_port,
-            "lan_port": info.as_ref().and_then(|i| i.lan_port),
-            "open_to_lan": info.as_ref().is_some_and(|i| i.open_to_lan),
+            "lan_port": info.and_then(|i| i.lan_port),
+            "open_to_lan": info.is_some_and(|i| i.open_to_lan),
             "system_proxy": system_proxy::is_active(),
             "tun": tun::is_running(),
+            "route_mode": config.routing.routing_mode,
+            "ruleset_id": config.routing.active_ruleset,
+            "reconnect_needed": self.outdated,
             "monitored": monitor::is_running(),
-        }));
-        return Ok(());
+            "last_error": Problem::load(),
+            "log_dir": paths::log_dir(),
+        })
     }
 
-    let Some((core, pid)) = running else {
-        println!(
-            "Status:  {}",
-            match monitor::is_running() {
-                true => "Restarting, the core stopped",
-                false => "Disconnected",
-            }
-        );
-        return Ok(());
+    /// The state as an error with its exit code, unless the connection works.
+    fn check(&self) -> Result<()> {
+        let (code, exit, message, hint) = match self.state {
+            State::Connected => return Ok(()),
+            State::NoTraffic => (
+                "no_traffic",
+                fail::NO_TRAFFIC,
+                "Connected, but no traffic gets through",
+                "v2rayr connect --fastest",
+            ),
+            State::Offline => (
+                "offline",
+                fail::OFFLINE,
+                "This computer has no internet",
+                "The connection works again once the internet is back",
+            ),
+            State::Restarting => (
+                "restarting",
+                fail::NOT_CONNECTED,
+                "The core stopped and is being restarted",
+                "v2rayr status",
+            ),
+            State::Disconnected => (
+                "not_connected",
+                fail::NOT_CONNECTED,
+                "Not connected",
+                "v2rayr connect",
+            ),
+        };
+        Err(Fail::new(code, exit, message, hint).into())
+    }
+}
+
+/// With `check` the exit code tells whether the connection works.
+pub async fn handle_status(check: bool) -> Result<()> {
+    manager::cleanup_after_crash();
+    let config = storage::load_config()?;
+    let info = manager::get_running_core().and_then(|_| SessionInfo::load());
+    let delay = match &info {
+        Some(info) => Some(monitor::check(info, &config.ping).await),
+        None => None,
     };
-    println!("Status:  Connected");
-    if let Some(check) = &check {
-        println!("Test:    {}", describe_check(check));
+    let status = Status::new(&config, delay)?;
+    output::result(status.json());
+    if !output::is_json() {
+        print_status(&status);
     }
-    if let Some(server) = server {
-        println!("Server:  {}", server);
+    match check {
+        true => status.check(),
+        false => Ok(()),
     }
-    if let Some(info) = &info {
+}
+
+fn print_status(status: &Status) {
+    println!(
+        "Status:  {}",
+        match status.state {
+            State::Restarting => "Restarting, the core stopped",
+            State::Disconnected => "Disconnected",
+            State::Offline => "Connected, but this computer has no internet",
+            State::NoTraffic => "Connected, but no traffic gets through",
+            State::Connected => "Connected",
+        }
+    );
+    let Some((core, pid)) = status.running else {
+        if let Some(problem) = Problem::load() {
+            let at = local_time(Some(problem.at), "%Y-%m-%d %H:%M");
+            println!("Reason:  {} ({})", problem.message, at);
+        }
+        return;
+    };
+    if let Some(delay) = &status.delay {
+        println!("Test:    {}", describe_check(delay));
+    }
+    if let Some(info) = &status.info {
+        println!("Server:  {}", printable(&info.server));
         let seconds = chrono::Utc::now().timestamp() - info.started_at;
         println!("Time:    {}", duration(seconds));
-    }
-    println!("Core:    {} (PID {})", core, pid);
-    for (name, port) in [("SOCKS:", socks_port), ("HTTP:", http_port)] {
-        if let Some(port) = port {
-            println!("{:<8} 127.0.0.1:{}", name, port);
+        for (name, port) in [("SOCKS:", info.socks_port), ("HTTP:", info.http_port)] {
+            if let Some(port) = port {
+                println!("{:<8} 127.0.0.1:{}", name, port);
+            }
+        }
+        if let Some(lan) = describe_lan(info) {
+            println!("LAN:     {}", lan);
         }
     }
-    if let Some(lan) = info.as_ref().and_then(describe_lan) {
-        println!("LAN:     {}", lan);
-    }
+    println!("Core:    {} (PID {})", core, pid);
     println!("Proxy:   {}", on_off(system_proxy::is_active()));
     println!("TUN:     {}", on_off(tun::is_running()));
-    let alerts = config.general.notifications && monitor::is_running();
+    let alerts = status.config.general.notifications && monitor::is_running();
     println!("Alerts:  {}", on_off(alerts));
-    Ok(())
+    if status.outdated {
+        println!("The settings changed since. Use them with: v2rayr reconnect");
+    }
 }
 
 /// Redraws one line until Ctrl+C. The connection is not affected.
@@ -263,12 +364,12 @@ pub async fn handle_watch() -> Result<()> {
             write!(out, "{}", truncate(&line, width.saturating_sub(1) as usize))?;
             out.flush()?;
         } else {
-            println!("{}", line);
+            say!("{}", line);
         }
         tokio::select! {
             _ = tokio::time::sleep(STEP) => {}
             _ = &mut stop => {
-                println!();
+                say!();
                 return Ok(());
             }
         }
@@ -300,7 +401,9 @@ pub fn handle_proxy(action: Toggle) -> Result<()> {
         Toggle::On => true,
         Toggle::Off => false,
         Toggle::Status => {
-            println!("System proxy: {}", on_off(system_proxy::is_active()));
+            let active = system_proxy::is_active();
+            say!("System proxy: {}", on_off(active));
+            output::result(serde_json::json!({ "system_proxy": active }));
             return Ok(());
         }
     };
@@ -310,12 +413,12 @@ pub fn handle_proxy(action: Toggle) -> Result<()> {
     })?;
     if !wanted {
         system_proxy::disable_if_ours()?;
-        println!("System proxy: off");
+        say!("System proxy: off");
     } else if manager::get_running_core().is_some() {
         system_proxy::enable(config.inbound.socks_port, config.inbound.http_port)?;
-        println!("System proxy: on");
+        say!("System proxy: on");
     } else {
-        println!("The system proxy will be set when you connect");
+        say!("The system proxy will be set when you connect");
     }
     Ok(())
 }
@@ -326,7 +429,9 @@ pub fn handle_autostart(action: AutostartArg) -> Result<()> {
         AutostartArg::Login => Autostart::Login,
         AutostartArg::Off => Autostart::Off,
         AutostartArg::Status => {
-            println!("Autostart: {}", autostart::state());
+            let state = autostart::state().to_string();
+            say!("Autostart: {}", state);
+            output::result(serde_json::json!({ "autostart": state }));
             return Ok(());
         }
     };
@@ -350,33 +455,33 @@ pub fn handle_autostart(action: AutostartArg) -> Result<()> {
              login. Turn it off for autostart: v2rayr config set general.tun_mode false"
         );
     }
-    println!("Autostart: {}", autostart::state());
+    say!("Autostart: {}", autostart::state());
     Ok(())
 }
 
 async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     if core_updater::install_missing(profile, config, print_progress).await? {
-        println!();
+        say!();
     }
-    println!("Connecting to '{}'...", profile.label());
+    say!("Connecting to '{}'...", profile.label());
     let session = manager::connect(profile, config)?;
     storage::modify_config(|c| {
         c.general.active_server_id = Some(profile.id.clone());
         Ok(())
     })?;
 
-    println!("Connected (PID: {}, Core: {})", session.pid, session.core);
-    println!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
-    println!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
+    say!("Connected (PID: {}, Core: {})", session.pid, session.core);
+    say!("  SOCKS: 127.0.0.1:{}", config.inbound.socks_port);
+    say!("  HTTP:  127.0.0.1:{}", config.inbound.http_port);
     let info = SessionInfo::load();
     if let Some(lan) = info.as_ref().and_then(describe_lan) {
-        println!("  LAN:   {}", lan);
+        say!("  LAN:   {}", lan);
     }
     if system_proxy::is_active() {
-        println!("  System proxy: on");
+        say!("  System proxy: on");
     }
     if config.general.tun_mode {
-        println!("  TUN:   on");
+        say!("  TUN:   on");
     }
     for warning in session.warnings {
         eprintln!("Warning: {}", warning);
@@ -389,7 +494,10 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
             tokio::time::sleep(Duration::from_secs(1)).await;
             result = monitor::check(&info, &config.ping).await;
         }
-        println!("{}", describe_check(&result));
+        say!("{}", describe_check(&result));
+        let status = Status::new(config, Some(result))?;
+        output::result(status.json());
+        return status.check();
     }
     Ok(())
 }
@@ -399,8 +507,7 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
     let mut servers = storage::load_servers()?;
     servers.retain(|s| s.config_type != ConfigType::Group);
     if let Some(query) = sub {
-        let sub = storage::find_subscription(&query)?
-            .with_context(|| format!("Subscription not found: {}", query))?;
+        let sub = storage::find_subscription(&query)?;
         servers.retain(|s| s.subscription_id.as_ref() == Some(&sub.id));
     }
     if servers.is_empty() {
@@ -413,34 +520,46 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
         };
         if let Some(server) = servers.iter().find(on_core) {
             match core_updater::install_missing(server, &config, print_progress).await {
-                Ok(true) => println!(),
+                Ok(true) => say!(),
                 Ok(false) => {}
                 Err(e) => eprintln!("Warning: {:#}", e),
             }
         }
     }
 
-    println!("Testing {} servers...", servers.len());
+    let connection = || SessionInfo::load().map(|s| (s.server_id, s.started_at));
+    let before = connection();
+    say!("Testing {} servers...", servers.len());
     let results = process::stoppable(speed_test::real_delays(&servers, &config)).await?;
     let fastest = speed_test::fastest(&results);
     let reason = results.iter().find_map(|(_, r)| r.as_ref().err().cloned());
     storage::save_latencies(&speed_test::by_id(&servers, results))?;
     let Some((delay, index)) = fastest else {
+        if monitor::is_offline() {
+            let message = "This computer has no internet. Nothing was changed";
+            return Err(Fail::new("offline", fail::OFFLINE, message, "").into());
+        }
         let reason = reason.map(|e| format!(" ({})", e)).unwrap_or_default();
-        bail!("No server answered{}", reason);
+        let message = format!("No server answered{}. Nothing was changed", reason);
+        return Err(Fail::new("no_answer", fail::NO_TRAFFIC, message, "").into());
     };
+    if connection() != before {
+        bail!("Another program changed the connection during the test, so it was left alone");
+    }
     let name = printable(&servers[index].label());
-    println!("The fastest is '{}' ({} ms)", name, delay);
+    say!("The fastest is '{}' ({} ms)", name, delay);
     Ok(servers[index].id.clone())
-}
-
-fn find(query: &str) -> Result<ProfileItem> {
-    storage::find_server(query)?.with_context(|| format!("Server not found: {}", query))
 }
 
 fn active_server(config: &AppConfig) -> Result<ProfileItem> {
     let Some(id) = &config.general.active_server_id else {
-        bail!("No server specified and no active server set. Use: v2rayr server select <server>");
+        return Err(Fail::new(
+            "no_server",
+            fail::NOT_FOUND,
+            "No server specified and no active server set",
+            "v2rayr connect --fastest",
+        )
+        .into());
     };
     let servers = storage::load_servers()?;
     if let Some(server) = servers.iter().find(|s| s.id == *id) {
@@ -448,7 +567,7 @@ fn active_server(config: &AppConfig) -> Result<ProfileItem> {
     }
     let (server, message) = subscription::replacement(id, config, &servers)
         .context("The active server no longer exists. Select one with: v2rayr server select")?;
-    println!("{}", message);
+    say!("{}", message);
     // Autostart has no terminal
     if !std::io::stdout().is_terminal() {
         monitor::notify("Server replaced", &message);

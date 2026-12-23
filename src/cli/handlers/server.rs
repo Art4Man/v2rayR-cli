@@ -4,10 +4,11 @@ use crate::core::session::SessionInfo;
 use crate::core::{manager, plan, singbox_config_gen};
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
+use crate::say;
 use crate::services::{config_parser, speed_test, storage};
 use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 
@@ -52,9 +53,9 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
 
             if filtered.is_empty() && !matches!(format, OutputFormat::Json) {
                 if let Some(filter) = sub {
-                    println!("No servers found for: {}", filter);
+                    say!("No servers found for: {}", filter);
                 } else {
-                    println!("No servers found. Add one with: v2rayr server add");
+                    say!("No servers found. Add one with: v2rayr server add");
                 }
             } else {
                 output::print_servers(
@@ -125,7 +126,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
 
             let id = profile.id.clone();
             storage::add_servers(vec![profile])?;
-            println!("Server added: {}", text::short_id(&id));
+            say!("Server added: {}", text::short_id(&id));
+            output::result(serde_json::json!({ "id": id }));
         }
 
         ServerCommands::Rm { servers } => {
@@ -136,7 +138,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             let ids: Vec<String> = found.iter().map(|s| s.id.clone()).collect();
             storage::remove_servers(&ids)?;
             for server in found {
-                println!("Server removed: {}", server.label());
+                say!("Server removed: {}", server.label());
             }
         }
 
@@ -159,7 +161,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             fields::set(&mut profile, &field, &value)?;
             profile.updated_at = chrono::Utc::now().timestamp();
             storage::update_server(&profile)?;
-            println!("{} of '{}' updated", field, profile.label());
+            say!("{} of '{}' updated", field, profile.label());
         }
 
         ServerCommands::Group { name, members, sub } => {
@@ -173,22 +175,22 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 group.members.push(server.id);
             }
             if let Some(query) = sub {
-                let sub = storage::find_subscription(&query)?
-                    .with_context(|| format!("Subscription not found: {}", query))?;
+                let sub = storage::find_subscription(&query)?;
                 group.member_sub = Some(sub.id);
             }
-            let label = group.label();
+            let (id, label) = (group.id.clone(), group.label());
             storage::add_servers(vec![group])?;
-            println!("Group added: {}", label);
+            say!("Group added: {}", label);
+            output::result(serde_json::json!({ "id": id }));
         }
 
         ServerCommands::Dedupe => {
             let config = storage::load_config()?;
             let removed = storage::dedupe_servers(config.general.active_server_id.as_deref())?;
             for name in &removed {
-                println!("  - {}", name);
+                say!("  - {}", name);
             }
-            println!("Removed {} duplicate(s)", removed.len());
+            say!("Removed {} duplicate(s)", removed.len());
         }
 
         ServerCommands::Sort { by } => {
@@ -196,7 +198,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 servers.sort_by(|a, b| by.compare(a, b));
                 Ok(())
             })?;
-            println!("Servers sorted. Their numbers in `server list` have changed");
+            say!("Servers sorted. Their numbers in `server list` have changed");
         }
 
         ServerCommands::Prune { yes, dry_run } => process::stoppable(prune(yes, dry_run)).await?,
@@ -227,7 +229,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 config.general.active_server_id = Some(server.id.clone());
                 Ok(())
             })?;
-            println!("Active server set to: {}", server.label());
+            say!("Active server set to: {}", server.label());
         }
     }
 
@@ -238,11 +240,11 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     let mut servers = storage::load_servers()?;
     servers.retain(|s| s.config_type != ConfigType::Group);
     if servers.is_empty() {
-        println!("No servers to test");
+        say!("No servers to test");
         return Ok(());
     }
     let config = storage::load_config()?;
-    println!("Testing {} servers...", servers.len());
+    say!("Testing {} servers...", servers.len());
     let results = speed_test::real_delays(&servers, &config).await?;
     let fastest = speed_test::fastest(&results);
     let (mut failed, mut untested) = (HashMap::new(), Vec::new());
@@ -260,9 +262,9 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     storage::save_latencies(&speed_test::by_id(&servers, results))?;
 
     if !untested.is_empty() {
-        println!("Not tested, so they are kept:");
+        say!("Not tested, so they are kept:");
         for (server, reason) in untested {
-            println!("  {}: {}", printable(&server.label()), reason);
+            say!("  {}: {}", printable(&server.label()), reason);
         }
     }
     let Some((_, index)) = fastest else {
@@ -275,7 +277,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     let mut dead = speed_test::dead_servers(&stored, &in_use);
     dead.retain(|s| failed.contains_key(&s.id));
     if dead.is_empty() {
-        println!(
+        say!(
             "Nothing to remove, {} of {} servers failed",
             failed.len(),
             tested
@@ -287,9 +289,9 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         bail!("The network went down during the test, so no server is removed");
     }
 
-    println!("These servers do not answer:");
+    say!("These servers do not answer:");
     for server in &dead {
-        println!(
+        say!(
             "  {} ({}:{}): {}",
             printable(&server.label()),
             printable(&server.address),
@@ -298,10 +300,10 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         );
     }
     if dead.iter().any(|s| s.subscription_id.is_some()) {
-        println!("Those of a subscription come back with its next update if it still offers them.");
+        say!("Those of a subscription come back with its next update if it still offers them.");
     }
     if dry_run {
-        println!("{} of {} would be removed", dead.len(), stored.len());
+        say!("{} of {} would be removed", dead.len(), stored.len());
         return Ok(());
     }
     if !yes
@@ -312,11 +314,11 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         ))
         .await?
     {
-        println!("Nothing was removed");
+        say!("Nothing was removed");
         return Ok(());
     }
     let ids: Vec<String> = dead.iter().map(|s| s.id.clone()).collect();
-    println!("Removed {} servers", storage::remove_servers(&ids)?);
+    say!("Removed {} servers", storage::remove_servers(&ids)?);
     Ok(())
 }
 
@@ -340,5 +342,5 @@ async fn confirm(question: &str) -> Result<bool> {
 }
 
 fn find(query: &str) -> Result<ProfileItem> {
-    storage::find_server(query)?.with_context(|| format!("Server not found: {}", query))
+    storage::find_server(query)
 }

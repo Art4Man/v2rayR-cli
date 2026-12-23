@@ -1,6 +1,8 @@
 use crate::cli::app::{RoutingCommands, RuleFields};
+use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::routing::{RoutingRule, RoutingRuleset};
+use crate::say;
 use crate::services::{routing, storage};
 use crate::utils::{fields, paths};
 use anyhow::{ensure, Context, Result};
@@ -10,33 +12,30 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
         RoutingCommands::Show { ruleset } => {
             let ruleset = routing::load(ruleset.as_deref())?;
-            crate::cli::output::print_routing_ruleset(&ruleset, format);
+            output::print_routing_ruleset(&ruleset, format);
         }
 
         RoutingCommands::Set { ruleset } => {
             let (ruleset, dns) = routing::activate(&ruleset)?;
-            println!(
+            say!(
                 "Active ruleset set to: {} ({})",
-                ruleset.remarks, ruleset.id
+                ruleset.remarks,
+                ruleset.id
             );
             if let Some(dns) = dns {
-                println!("Direct DNS set to: {}", dns);
+                say!("Direct DNS set to: {}", dns);
             }
         }
 
         RoutingCommands::List => {
             let config = storage::load_config()?;
             let rulesets = storage::load_routing_rulesets()?;
-            crate::cli::output::print_routing_rulesets(
-                &rulesets,
-                &config.routing.active_ruleset,
-                format,
-            );
+            output::print_routing_rulesets(&rulesets, &config.routing.active_ruleset, format);
         }
 
         RoutingCommands::Create { name, copy_from } => {
             let ruleset = routing::create(&name, copy_from.as_deref())?;
-            println!(
+            say!(
                 "Created ruleset '{}' ({}) with {} rules",
                 ruleset.remarks,
                 ruleset.id,
@@ -46,18 +45,18 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
 
         RoutingCommands::Rename { ruleset, name } => {
             let old = routing::rename(&ruleset, &name)?;
-            println!("Renamed ruleset '{}' to '{}'", old, name.trim());
+            say!("Renamed ruleset '{}' to '{}'", old, name.trim());
         }
 
         RoutingCommands::Delete { ruleset } => {
             let deleted = routing::delete(&ruleset)?;
             if routing::is_preset(&deleted.id) {
-                println!(
+                say!(
                     "'{}' is built in and cannot be removed. Its original name and rules are back",
                     deleted.remarks
                 );
             } else {
-                println!("Deleted ruleset '{}'", deleted.remarks);
+                say!("Deleted ruleset '{}'", deleted.remarks);
             }
         }
 
@@ -91,7 +90,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 for warning in import.warnings {
                     eprintln!("  ! {}", warning);
                 }
-                println!(
+                say!(
                     "Imported ruleset '{}' ({}) with {} rules",
                     ruleset.remarks,
                     ruleset.id,
@@ -109,14 +108,15 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             let json = serde_json::to_string_pretty(&ruleset)?;
             if let Some(file) = file {
                 paths::write_atomic(Path::new(&file), json.as_bytes())?;
-                println!("Exported ruleset '{}' to {}", ruleset.remarks, file);
+                say!("Exported ruleset '{}' to {}", ruleset.remarks, file);
             } else if clipboard {
                 arboard::Clipboard::new()
                     .and_then(|mut cb| cb.set_text(json))
                     .context("Failed to write to the clipboard")?;
-                println!("Copied ruleset '{}'", ruleset.remarks);
+                say!("Copied ruleset '{}'", ruleset.remarks);
             } else {
                 println!("{}", json);
+                output::mark_done();
             }
         }
 
@@ -137,7 +137,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 ruleset.rules.insert(index, rule);
                 Ok((ruleset.remarks.clone(), index))
             })?;
-            println!("Rule added to ruleset '{}' (index {})", remarks, rule_index);
+            say!("Rule added to ruleset '{}' (index {})", remarks, rule_index);
         }
 
         RoutingCommands::RuleEdit {
@@ -156,7 +156,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 routing::check_rule(rule)?;
                 Ok(ruleset.remarks.clone())
             })?;
-            println!("Changed rule #{} of '{}'", index, remarks);
+            say!("Changed rule #{} of '{}'", index, remarks);
         }
 
         RoutingCommands::RuleMove { from, to, ruleset } => {
@@ -167,7 +167,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 ruleset.rules.insert(to, rule);
                 Ok(ruleset.remarks.clone())
             })?;
-            println!("Moved rule #{} of '{}' to #{}", from, remarks, to);
+            say!("Moved rule #{} of '{}' to #{}", from, remarks, to);
         }
 
         RoutingCommands::RuleEnable { index, ruleset } => set_enabled(ruleset, index, true)?,
@@ -178,9 +178,11 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 check_index(ruleset, index)?;
                 Ok((ruleset.remarks.clone(), ruleset.rules.remove(index)))
             })?;
-            println!(
+            say!(
                 "Removed rule #{} (outbound: {}) from '{}'",
-                index, removed.outbound_tag, remarks
+                index,
+                removed.outbound_tag,
+                remarks
             );
         }
     }
@@ -226,7 +228,7 @@ fn set_enabled(ruleset: Option<String>, index: usize, enabled: bool) -> Result<(
         Ok(ruleset.remarks.clone())
     })?;
     let state = if enabled { "on" } else { "off" };
-    println!("Turned {} rule #{} of '{}'", state, index, remarks);
+    say!("Turned {} rule #{} of '{}'", state, index, remarks);
     Ok(())
 }
 

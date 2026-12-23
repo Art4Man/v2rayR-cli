@@ -1,10 +1,13 @@
 use crate::cli::app::SpeedCommands;
+use crate::cli::output;
 use crate::models::profile::ConfigType;
+use crate::say;
 use crate::services::speed_test::{self, TestResult};
 use crate::services::storage;
 use crate::utils::process;
 use crate::utils::text::{printable, truncate};
 use anyhow::{Context, Result};
+use serde_json::json;
 use std::sync::Mutex;
 
 pub async fn handle(cmd: SpeedCommands) -> Result<()> {
@@ -17,20 +20,20 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
             timeout,
         } => {
             let mut servers = match server.filter(|_| !all) {
-                Some(query) => vec![storage::find_server(&query)?
-                    .with_context(|| format!("Server not found: {}", query))?],
+                Some(query) => vec![storage::find_server(&query)?],
                 None => storage::load_servers()?,
             };
             if servers.len() > 1 {
                 servers.retain(|s| s.config_type != ConfigType::Group);
             }
             if servers.is_empty() {
-                println!("No servers to ping");
+                say!("No servers to ping");
+                output::result(json!([]));
                 return Ok(());
             }
 
-            println!("{:<30} {:<30} {:>10}", "Remarks", "Address", "Latency");
-            println!("{}", "-".repeat(72));
+            say!("{:<30} {:<30} {:>10}", "Remarks", "Address", "Latency");
+            say!("{}", "-".repeat(72));
             let results = Mutex::new(Vec::with_capacity(servers.len()));
             let report = |index: usize, result: TestResult| {
                 let server = &servers[index];
@@ -38,7 +41,7 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                     Ok(ms) => format!("{}ms", ms),
                     Err(e) => e.to_string(),
                 };
-                println!(
+                say!(
                     "{:<30} {:<30} {:>10}",
                     truncate(&server.label(), 30),
                     truncate(&format!("{}:{}", server.address, server.port), 30),
@@ -54,11 +57,18 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
             } else {
                 speed_test::tcp_ping_all(&servers, count, timeout, report);
                 if !servers.iter().all(speed_test::supports_tcp_ping) {
-                    println!("UDP servers do not answer TCP pings, test them with --real");
+                    say!("UDP servers do not answer TCP pings, test them with --real");
                 }
             }
             let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
-            storage::save_latencies(&results)
+            storage::save_latencies(&results)?;
+            let as_json = |(id, result): &(String, TestResult)| {
+                let name = servers.iter().find(|s| s.id == *id).map(|s| s.label());
+                let error = result.as_ref().err().map(ToString::to_string);
+                json!({ "id": id, "name": name, "delay_ms": result.as_ref().ok(), "error": error })
+            };
+            output::result(json!(results.iter().map(as_json).collect::<Vec<_>>()));
+            Ok(())
         }
 
         SpeedCommands::Test {
@@ -69,17 +79,17 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                 stored.retain(|s| s.config_type != ConfigType::Group && !s.test_failed);
                 stored
             } else {
-                let find = |query: &String| {
-                    storage::find_server(query)?
-                        .with_context(|| format!("Server not found: {}", query))
-                };
-                servers.iter().map(find).collect::<Result<Vec<_>>>()?
+                servers
+                    .iter()
+                    .map(|query| storage::find_server(query))
+                    .collect::<Result<Vec<_>>>()?
             };
             let config = storage::load_config()?;
-            println!(
+            say!(
                 "Measuring {} server(s), up to 10 s and 25 MB of data each...",
                 servers.len()
             );
+            let mut results = Vec::new();
             for server in &servers {
                 let test = speed_test::server_speed(server, &config, url.as_deref());
                 let result = process::stoppable(test).await;
@@ -88,9 +98,16 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                     Err(e) => format!("{:#}", e),
                 };
                 let name = truncate(&printable(&server.label()), 40);
-                println!("{:<40} {:>12}", name, text);
+                say!("{:<40} {:>12}", name, text);
+                results.push(json!({
+                    "id": server.id,
+                    "name": server.label(),
+                    "mb_per_s": result.as_ref().ok(),
+                    "error": result.as_ref().err().map(|e| format!("{:#}", e)),
+                }));
                 storage::save_speed(&server.id, result.ok())?;
             }
+            output::result(json!(results));
             Ok(())
         }
 
@@ -101,11 +118,12 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                 Some(port) => port,
                 None => storage::load_config()?.inbound.socks_port,
             };
-            println!("Testing download speed through SOCKS port {}...", port);
+            say!("Testing download speed through SOCKS port {}...", port);
             let speed = speed_test::download_speed_test(port, url.as_deref())
                 .await
                 .context("Speed test failed. Are you connected to a server?")?;
-            println!("Download speed: {:.2} MB/s", speed);
+            say!("Download speed: {:.2} MB/s", speed);
+            output::result(json!({ "mb_per_s": speed }));
             Ok(())
         }
     }

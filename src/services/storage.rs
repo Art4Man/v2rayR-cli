@@ -3,6 +3,7 @@ use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::speed_test::{Failure, TestResult};
+use crate::utils::fail::Fail;
 use crate::utils::paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,7 @@ pub fn dedupe_servers(keep_id: Option<&str>) -> Result<Vec<String>> {
 /// and the servers are not called dead.
 pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
     let online = results.iter().any(|(_, result)| result.is_ok());
+    let now = Some(chrono::Utc::now().timestamp());
     let results: HashMap<&str, &TestResult> =
         results.iter().map(|(id, r)| (id.as_str(), r)).collect();
     modify_servers(|servers| {
@@ -106,10 +108,12 @@ pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
             match results.get(server.id.as_str()) {
                 Some(Ok(ms)) => {
                     server.latency = Some(*ms);
+                    server.tested_at = now;
                     server.test_failed = false;
                 }
                 Some(Err(Failure::NoAnswer(_))) => {
                     server.latency = None;
+                    server.tested_at = now;
                     server.test_failed |= online;
                 }
                 Some(Err(Failure::NotTested(_))) | None => {}
@@ -129,25 +133,22 @@ pub fn save_speed(id: &str, speed: Option<f64>) -> Result<()> {
     })
 }
 
-/// Finds a server by list number (as shown by `server list`), id, name, or id prefix.
-pub fn find_server(query: &str) -> Result<Option<ProfileItem>> {
-    let mut servers = load_servers()?;
-    let index = servers
-        .iter()
-        .position(|s| s.id == query || s.remarks == query)
-        .or_else(|| {
-            query
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .filter(|n| *n < servers.len())
-        })
-        .or_else(|| {
-            (query.len() >= 4)
-                .then(|| servers.iter().position(|s| s.id.starts_with(query)))
-                .flatten()
-        });
-    Ok(index.map(|i| servers.swap_remove(i)))
+/// Finds a server by id, name, list number (as shown by `server list`), or id prefix.
+pub fn find_server(query: &str) -> Result<ProfileItem> {
+    let servers = load_servers()?;
+    let with = |test: &dyn Fn(&ProfileItem) -> bool| -> Vec<&ProfileItem> {
+        servers.iter().filter(|s| test(s)).collect()
+    };
+    let number = query.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    let ways = [
+        with(&|s| s.id == query),
+        with(&|s| s.remarks == query),
+        number.and_then(|n| servers.get(n)).into_iter().collect(),
+        with(&|s| query.len() >= 4 && s.id.starts_with(query)),
+    ];
+    let found = ways.into_iter().find(|w| !w.is_empty()).unwrap_or_default();
+    let describe = |s: &ProfileItem| (s.id.clone(), s.label());
+    Ok(Fail::unless_single("server", query, found, describe)?.clone())
 }
 
 pub fn update_server(updated: &ProfileItem) -> Result<()> {
@@ -206,12 +207,19 @@ pub fn remove_subscription(id: &str) -> Result<bool> {
     Ok(removed)
 }
 
-pub fn find_subscription(query: &str) -> Result<Option<SubItem>> {
+pub fn find_subscription(query: &str) -> Result<SubItem> {
     let subs = load_subscriptions()?;
-    let found = subs
-        .into_iter()
-        .find(|s| s.id == query || s.remarks == query || s.id.starts_with(query));
-    Ok(found)
+    let with = |test: &dyn Fn(&SubItem) -> bool| -> Vec<&SubItem> {
+        subs.iter().filter(|s| test(s)).collect()
+    };
+    let ways = [
+        with(&|s| s.id == query),
+        with(&|s| s.remarks == query),
+        with(&|s| !query.is_empty() && s.id.starts_with(query)),
+    ];
+    let found = ways.into_iter().find(|w| !w.is_empty()).unwrap_or_default();
+    let describe = |s: &SubItem| (s.id.clone(), s.remarks.clone());
+    Ok(Fail::unless_single("subscription", query, found, describe)?.clone())
 }
 
 // --- App Config ---

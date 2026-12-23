@@ -2,9 +2,23 @@ use crate::models::app_config::OutputFormat;
 use crate::models::profile::SortMode;
 use clap::{Parser, Subcommand};
 
+const FOR_SCRIPTS: &str = "\
+For scripts and AI agents:
+  --output json prints exactly one JSON document, also for errors:
+  {\"error\": {\"code\", \"message\", \"hint\", \"matches\"}}. Progress goes to stderr.
+
+  v2rayr import - < links.txt      add servers
+  v2rayr connect --fastest         test all servers, use the best one
+  v2rayr status --check            does it work? (exit code)
+  v2rayr logs -n 50                sites, the way they went, failures
+  v2rayr logs --app                what v2rayr itself did
+
+  Exit codes: 0 works, 1 error, 2 wrong arguments, 3 not connected,
+  4 connected but no traffic, 5 not found or ambiguous, 6 no internet";
+
 #[derive(Parser)]
 #[command(name = "v2rayr", about = "Terminal-based V2Ray/Xray client")]
-#[command(version, propagate_version = true)]
+#[command(version, propagate_version = true, after_help = FOR_SCRIPTS)]
 pub struct Cli {
     /// Without a command, the interactive TUI opens
     #[command(subcommand)]
@@ -71,6 +85,10 @@ pub enum Commands {
         /// Keep showing state, delay and traffic until Ctrl+C
         #[arg(long)]
         watch: bool,
+
+        /// Exit with 0 only if the connection works, see `v2rayr --help`
+        #[arg(long, conflicts_with = "watch")]
+        check: bool,
     },
 
     /// Reconnect to current server
@@ -107,7 +125,7 @@ pub enum Commands {
 
     /// Import share links
     Import {
-        /// Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks)
+        /// Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks), or - for stdin
         uris: Vec<String>,
 
         /// Import from clipboard

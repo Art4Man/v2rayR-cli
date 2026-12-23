@@ -1,4 +1,4 @@
-use crate::core::manager;
+use crate::core::{manager, session};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
@@ -1087,8 +1087,7 @@ impl App {
             }
         }
         if let Some(query) = &server.via {
-            let front = storage::find_server(query)?
-                .with_context(|| format!("There is no server '{}' to connect through", query))?;
+            let front = storage::find_server(query).context("Connect through")?;
             if front.id == server.id || front.config_type == ConfigType::Group {
                 bail!("'{}' cannot be used as a front server", front.label());
             }
@@ -1139,7 +1138,7 @@ impl App {
     }
 
     fn save_settings(&mut self, form: &Form) -> Result<()> {
-        let old = connection_settings(&self.config);
+        let old = session::settings(&self.config, &self.rulesets);
         let mut draft = self.config.clone();
         form.apply(&mut draft)?;
         draft.validate()?;
@@ -1169,7 +1168,7 @@ impl App {
             true => "Settings saved. Autostart cannot start TUN mode, it needs your password",
             false => "Settings saved",
         };
-        if connection_settings(&self.config) != old {
+        if session::settings(&self.config, &self.rulesets) != old {
             self.reconnect(message);
         } else {
             self.notify(message);
@@ -1847,23 +1846,6 @@ pub fn on_off(value: bool) -> &'static str {
     } else {
         "OFF"
     }
-}
-
-/// The part of the settings that only takes effect on a new connection.
-fn connection_settings(config: &AppConfig) -> serde_json::Value {
-    let mut json = serde_json::to_value(config).unwrap_or_default();
-    json["logging"] = config.logging.network_log_enabled.into();
-    json["ping"].take();
-    for background in [
-        "dropped_server",
-        "notifications",
-        "auto_switch",
-        "auto_update",
-        "auto_update_geo",
-    ] {
-        json["general"][background].take();
-    }
-    json
 }
 
 /// Recognizes a single core outbound, or a complete sing-box config. Xray outbounds with a

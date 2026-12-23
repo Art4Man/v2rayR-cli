@@ -106,6 +106,11 @@ pub fn session_file() -> PathBuf {
     config_dir().join("session.json")
 }
 
+/// Why the connection is not working, or was lost
+pub fn problem_file() -> PathBuf {
+    config_dir().join("last_problem.json")
+}
+
 /// Path to the PID file of the connection monitor
 pub fn monitor_pid_file() -> PathBuf {
     config_dir().join("monitor.pid")

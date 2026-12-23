@@ -788,10 +788,17 @@ fn traffic_flows_through_real_servers() {
     assert!(get_through_http_proxy(http).ends_with("origin"));
 
     // The core runs, but its server is dead
-    assert!(env
-        .ok(&["connect", "broken"])
-        .contains("No traffic gets through"));
+    let output = env.run(&["connect", "broken", "--output", "json"]);
+    assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["state"], "no_traffic");
+    assert_eq!(status["reconnect_needed"], false);
+    env.ok(&["config", "set", "routing.mode", "global"]);
+    let output = env.run(&["status", "--check"]);
+    assert_eq!(output.status.code(), Some(4), "{}", text(&output));
     let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
+    assert_eq!(status["reconnect_needed"], true);
+    assert_eq!(status["route_mode"], "rule");
     assert_eq!(status["connected"], true);
     assert_eq!(status["working"], false);
     let started = Instant::now();

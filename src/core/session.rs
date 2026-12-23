@@ -1,8 +1,10 @@
-use crate::models::app_config::AppConfig;
+use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::CoreType;
+use crate::models::routing::RoutingRuleset;
 use crate::utils::paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::PathBuf;
 
 /// What the running connection was started with. The settings may have changed since, and
@@ -15,6 +17,9 @@ pub struct SessionInfo {
     /// Including the options of `connect`
     #[serde(default)]
     pub config: AppConfig,
+    /// The stored settings at that time, see `settings`
+    #[serde(default)]
+    pub settings: Value,
     pub core: CoreType,
     pub binary: PathBuf,
     pub config_path: PathBuf,
@@ -45,9 +50,39 @@ impl SessionInfo {
         paths::write_atomic(&paths::session_file(), &serde_json::to_vec_pretty(self)?)
     }
 
+    /// Whether the stored settings changed since, so that only a reconnect applies them.
+    pub fn is_outdated(&self, config: &AppConfig, rulesets: &[RoutingRuleset]) -> bool {
+        !self.settings.is_null() && self.settings != settings(config, rulesets)
+    }
+
     pub fn remove() {
         let _ = std::fs::remove_file(paths::session_file());
     }
+}
+
+/// The part of the settings that only takes effect on a new connection.
+pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
+    let mut json = serde_json::to_value(config).unwrap_or_default();
+    json["logging"] = config.logging.network_log_enabled.into();
+    json["ping"].take();
+    for live in [
+        "active_server_id",
+        "system_proxy_enabled",
+        "dropped_server",
+        "notifications",
+        "auto_switch",
+        "auto_update",
+        "auto_update_geo",
+    ] {
+        json["general"][live].take();
+    }
+    if config.routing.routing_mode == RoutingMode::Rule {
+        let active = rulesets
+            .iter()
+            .find(|r| r.id == config.routing.active_ruleset);
+        json["rules"] = serde_json::to_value(active.map(|r| &r.rules)).unwrap_or_default();
+    }
+    json
 }
 
 /// Keeps two programs from starting, stopping or restarting the core at the same time.

@@ -2,6 +2,7 @@ use crate::core::session::{self, SessionInfo};
 use crate::core::{plan, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
+use crate::services::monitor::Problem;
 use crate::services::{app_logger, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
@@ -124,6 +125,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         server: profile.label(),
         server_id: profile.id.clone(),
         config: config.clone(),
+        settings: session::settings(&storage::load_config()?, &storage::load_routing_rulesets()?),
         core,
         binary,
         config_path,
@@ -158,6 +160,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
             warnings.push(format!("System proxy was not set: {:#}", e));
         }
     }
+    Problem::clear();
     if let Err(e) = monitor::start() {
         warnings.push(format!(
             "You will not be told if the connection drops: {:#}",
@@ -266,6 +269,7 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
 pub fn disconnect() -> Result<bool> {
     let _lock = session::lock()?;
     let (stopped, proxy) = stop_everything()?;
+    Problem::clear();
     proxy?;
     Ok(stopped)
 }

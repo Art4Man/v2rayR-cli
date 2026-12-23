@@ -1,14 +1,19 @@
 use crate::cli::app::Toggle;
 use crate::cli::handlers::core::print_progress;
+use crate::cli::output;
+use crate::say;
 use crate::services::{self_update, storage};
 use anyhow::Result;
+use serde_json::json;
 
 pub async fn handle(auto: Option<Toggle>) -> Result<()> {
     let Some(toggle) = auto else {
-        println!("Looking for a new version...");
-        match self_update::update(print_progress).await? {
-            Some(version) => println!("\nUpdated to {}", version),
-            None => println!("v{} is the newest version", env!("CARGO_PKG_VERSION")),
+        say!("Looking for a new version...");
+        let updated = self_update::update(print_progress).await?;
+        output::result(json!({ "updated_to": updated, "version": env!("CARGO_PKG_VERSION") }));
+        match updated {
+            Some(version) => say!("\nUpdated to {}", version),
+            None => say!("v{} is the newest version", env!("CARGO_PKG_VERSION")),
         }
         return Ok(());
     };
@@ -24,6 +29,7 @@ pub async fn handle(auto: Option<Toggle>) -> Result<()> {
         })?,
         None => storage::load_config()?.general.auto_update,
     };
-    println!("Automatic updates: {}", if enabled { "on" } else { "off" });
+    say!("Automatic updates: {}", if enabled { "on" } else { "off" });
+    output::result(json!({ "auto_update": enabled }));
     Ok(())
 }

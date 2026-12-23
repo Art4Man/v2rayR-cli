@@ -1,4 +1,5 @@
 pub mod base64_util;
+pub mod fail;
 pub mod fields;
 pub mod http;
 pub mod paths;

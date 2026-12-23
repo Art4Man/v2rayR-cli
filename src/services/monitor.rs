@@ -10,6 +10,7 @@ use crate::services::{
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::net::UdpSocket;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -47,6 +48,72 @@ pub struct Health {
     pub delay_ms: Option<u32>,
     /// Unix time in seconds
     pub checked_at: i64,
+    /// Not the server's fault: this computer has no network
+    #[serde(default)]
+    pub offline: bool,
+}
+
+/// What a connection is doing, in the words that people and scripts get to see.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Connected,
+    NoTraffic,
+    Offline,
+    Restarting,
+    Disconnected,
+}
+
+impl State {
+    /// `answers` is the last test result, `None` when there is none.
+    pub fn new(running: bool, answers: Option<bool>, offline: bool) -> Self {
+        match (running, answers) {
+            (false, _) if is_running() => Self::Restarting,
+            (false, _) => Self::Disconnected,
+            (true, Some(false)) if offline => Self::Offline,
+            (true, Some(false)) => Self::NoTraffic,
+            (true, _) => Self::Connected,
+        }
+    }
+}
+
+/// Whether this computer has no way out at all. Asks the system only, nothing is sent.
+pub fn is_offline() -> bool {
+    let routed = |bind: &str, target: &str| {
+        UdpSocket::bind(bind).is_ok_and(|socket| socket.connect(target).is_ok())
+    };
+    !routed("0.0.0.0:0", "1.1.1.1:53") && !routed("[::]:0", "[2606:4700:4700::1111]:53")
+}
+
+/// The latest trouble with the connection. Kept after it ended, and gone once one works.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Problem {
+    pub code: String,
+    pub message: String,
+    /// Unix time in seconds
+    pub at: i64,
+}
+
+impl Problem {
+    pub fn load() -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(paths::problem_file()).ok()?).ok()
+    }
+
+    pub fn save(code: &str, message: &str) {
+        let problem = Self {
+            code: code.to_string(),
+            message: message.to_string(),
+            at: chrono::Utc::now().timestamp(),
+        };
+        let json = serde_json::to_vec(&problem).unwrap_or_default();
+        if let Err(e) = paths::write_atomic(&paths::problem_file(), &json) {
+            app_logger::warn("monitor", &format!("{:#}", e));
+        }
+    }
+
+    pub fn clear() {
+        let _ = std::fs::remove_file(paths::problem_file());
+    }
 }
 
 impl Health {
@@ -58,6 +125,7 @@ impl Health {
         let health = Self {
             delay_ms,
             checked_at: chrono::Utc::now().timestamp(),
+            offline: delay_ms.is_none() && is_offline(),
         };
         let json = serde_json::to_vec(&health).unwrap_or_default();
         if let Err(e) = paths::write_atomic(&paths::health_file(), &json) {
@@ -159,6 +227,7 @@ async fn watch() -> Result<()> {
         }
         if tun_up && !tun::is_running() {
             tun_up = false;
+            Problem::save("tun_stopped", "TUN mode stopped");
             notify(
                 "TUN mode stopped",
                 "Traffic no longer goes through the proxy. Reconnect to turn it on again.",
@@ -169,12 +238,14 @@ async fn watch() -> Result<()> {
             let ping = storage::load_config().unwrap_or_default().ping;
             if let Some(result) = check(&session, &ping).await.transpose() {
                 let change = tracker.record(result.is_ok());
-                if tracker.failures == 0 || tracker.up == Some(false) {
+                // Whether a new connection works at all should be known within seconds
+                let first = tracker.up.is_none() && tracker.failures > 1;
+                if tracker.failures == 0 || tracker.up == Some(false) || first {
                     Health::save(result.as_ref().ok().copied());
                 }
                 announce(&session.server, change, result);
             }
-            if tracker.up == Some(false) {
+            if tracker.up == Some(false) && !is_offline() {
                 match search.replace(&session).await {
                     Ok(Some((new, delay))) => {
                         notify(
@@ -185,6 +256,7 @@ async fn watch() -> Result<()> {
                             ),
                         );
                         Health::save(Some(delay));
+                        Problem::clear();
                         session = new;
                         started = Instant::now();
                         tracker = Tracker {
@@ -201,6 +273,7 @@ async fn watch() -> Result<()> {
             next_check = Instant::now()
                 + match tracker.failures {
                     0 => CHECK_INTERVAL,
+                    _ if tracker.up.is_none() => TICK,
                     _ => RETRY_INTERVAL,
                 };
         }
@@ -266,15 +339,24 @@ fn candidates(mut servers: Vec<ProfileItem>, current: &str) -> Vec<ProfileItem> 
 fn announce(server: &str, change: Option<Change>, result: Result<u32>) {
     let delay = result.unwrap_or_default();
     match change {
+        Some(Change::Works | Change::Back) => Problem::clear(),
+        Some(Change::Down) if is_offline() => {
+            Problem::save("offline", "This computer has no internet")
+        }
+        Some(Change::Down) => Problem::save("no_answer", "The server does not answer"),
+        None => {}
+    }
+    match change {
         Some(Change::Works) => notify("Connected", &format!("{} ({} ms)", server, delay)),
         Some(Change::Back) => notify(
             "Connection is back",
             &format!("{} answers again ({} ms)", server, delay),
         ),
-        Some(Change::Down) => notify(
-            "Connection lost",
-            &format!("{} does not answer, or this computer is offline.", server),
+        Some(Change::Down) if is_offline() => notify(
+            "No internet",
+            "This computer is offline. The connection waits for it.",
         ),
+        Some(Change::Down) => notify("Connection lost", &format!("{} does not answer.", server)),
         None => {}
     }
 }
@@ -301,6 +383,10 @@ async fn restart(session: &SessionInfo, crashes: &mut usize) -> bool {
         }
     }
     manager::give_up();
+    Problem::save(
+        "core_stopped",
+        &format!("{} keeps stopping. {}", session.core, reason),
+    );
     let tun_hint = match tun::is_running() {
         true => " TUN mode still blocks all traffic, run: v2rayr disconnect",
         false => "",

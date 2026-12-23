@@ -1,8 +1,23 @@
+use crate::cli::output;
+use crate::say;
 use crate::services::{config_parser, share_link, storage};
-use anyhow::{Context, Result};
+use crate::utils::text::printable;
+use anyhow::{bail, Context, Result};
+use serde_json::json;
+use std::io::{IsTerminal, Read};
 
-pub fn handle_import(uris: Vec<String>, clipboard: bool, file: Option<String>) -> Result<()> {
+/// `-`, or a pipe when nothing else is given, reads from stdin.
+pub fn handle_import(mut uris: Vec<String>, clipboard: bool, file: Option<String>) -> Result<()> {
     let mut inputs = Vec::new();
+    let nothing_given = uris.is_empty() && !clipboard && file.is_none();
+    if uris.iter().any(|u| u == "-") || (nothing_given && !std::io::stdin().is_terminal()) {
+        uris.retain(|u| u != "-");
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("Failed to read stdin")?;
+        inputs.push(text);
+    }
     if !uris.is_empty() {
         inputs.push(uris.join("\n"));
     }
@@ -17,38 +32,40 @@ pub fn handle_import(uris: Vec<String>, clipboard: bool, file: Option<String>) -
             .with_context(|| format!("Failed to read file: {}", path))?;
         inputs.push(content);
     }
-    if inputs.is_empty() {
-        println!("No input provided. Use --clipboard, --file, or provide URIs.");
-        return Ok(());
+    if inputs.iter().all(|text| text.trim().is_empty()) {
+        bail!("Nothing to import. Give links, --file, --clipboard, or pipe them in");
     }
 
-    let (mut imported, mut duplicates, mut errors) = (0, 0, 0);
+    let (mut imported, mut duplicates, mut errors) = (Vec::new(), 0, Vec::new());
     storage::modify_servers(|servers| {
         for input in &inputs {
             let result = config_parser::parse_from_clipboard(input, servers);
             for profile in &result.imported {
-                println!("  + {}", profile.label());
+                say!("  + {}", printable(&profile.label()));
+                imported.push(json!({ "id": profile.id, "name": profile.label() }));
             }
             for error in &result.errors {
                 eprintln!("  ! {}", error);
             }
-            imported += result.imported.len();
             duplicates += result.duplicates.len();
-            errors += result.errors.len();
+            errors.extend(result.errors);
             servers.extend(result.imported);
         }
         Ok(())
     })?;
 
-    print!("\nImported: {}", imported);
+    let mut summary = format!("\nImported: {}", imported.len());
     if duplicates > 0 {
-        print!(", Duplicates skipped: {}", duplicates);
+        summary += &format!(", Duplicates skipped: {}", duplicates);
     }
-    if errors > 0 {
-        print!(", Errors: {}", errors);
+    if !errors.is_empty() {
+        summary += &format!(", Errors: {}", errors.len());
     }
-    println!();
-    anyhow::ensure!(errors == 0 || imported + duplicates > 0, "Nothing imported");
+    say!("{}", summary);
+    if !errors.is_empty() && imported.is_empty() && duplicates == 0 {
+        bail!("Nothing imported. {}", errors.join("; "));
+    }
+    output::result(json!({ "imported": imported, "duplicates": duplicates, "errors": errors }));
     Ok(())
 }
 
@@ -58,19 +75,19 @@ pub fn handle_export(servers: Vec<String>, all: bool, qr: bool) -> Result<()> {
     } else {
         servers
             .iter()
-            .map(|query| {
-                storage::find_server(query)?.with_context(|| format!("Server not found: {}", query))
-            })
+            .map(|query| storage::find_server(query))
             .collect::<Result<_>>()?
     };
     if profiles.is_empty() {
-        println!("No servers to export");
+        say!("No servers to export");
+        output::result(json!([]));
         return Ok(());
     }
 
+    let mut links = Vec::new();
     for profile in &profiles {
         let result = share_link::to_link(profile).and_then(|link| {
-            Ok(match qr {
+            Ok(match qr && !output::is_json() {
                 true => format!(
                     "{}\n{}",
                     profile.label(),
@@ -80,10 +97,14 @@ pub fn handle_export(servers: Vec<String>, all: bool, qr: bool) -> Result<()> {
             })
         });
         match result {
+            Ok(link) if output::is_json() => {
+                links.push(json!({ "id": profile.id, "name": profile.label(), "link": link }))
+            }
             Ok(text) => println!("{}", text),
             Err(e) => eprintln!("# Cannot export '{}': {:#}", profile.label(), e),
         }
     }
+    output::result(json!(links));
     Ok(())
 }
 

@@ -261,6 +261,9 @@ pub struct ProfileItem {
     /// The server did not answer in its last test, while others did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_failed: bool,
+    /// Unix time of the last delay test
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested_at: Option<i64>,
     /// Download speed in MB/s
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
@@ -365,6 +368,7 @@ impl ProfileItem {
             subscription_id: None,
             latency: None,
             test_failed: false,
+            tested_at: None,
             speed: None,
             sort_order: 0,
             created_at: now,
@@ -458,6 +462,7 @@ impl ProfileItem {
             subscription_id: None,
             latency: None,
             test_failed: false,
+            tested_at: None,
             speed: None,
             sort_order: 0,
             created_at: 0,

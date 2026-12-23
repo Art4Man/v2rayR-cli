@@ -34,6 +34,7 @@ fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
         .env("APPDATA", &appdata)
         .env("LOCALAPPDATA", &localappdata)
         .env("V2RAYR_CONFIG_DIR", &config_dir)
+        .stdin(std::process::Stdio::null())
         .output()
         .expect("Failed to execute binary")
 }
@@ -640,7 +641,7 @@ fn test_sub_add_fetches_servers() {
 
     // The server is gone now: the subscription is kept and the failure reported
     let output = run_with_home(&home, &["sub", "add", &url, "--remarks", "down"]);
-    assert!(output.status.success());
+    assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("could not be fetched"));
     let list = run_with_home(&home, &["sub", "list", "--output", "plain"]);
     assert!(String::from_utf8_lossy(&list.stdout).contains("down"));
@@ -783,5 +784,79 @@ fn test_app_log_keeps_failed_commands() {
     let json = ok(&home, &["logs", "--app", "--output", "json"]);
     let events: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
     assert_eq!(events.len(), 1, "{json}");
+    cleanup(&home);
+}
+
+fn json_error(home: &str, args: &[&str], exit: i32) -> serde_json::Value {
+    let output = run_with_home(home, &[args, &["--output", "json"]].concat());
+    assert_eq!(output.status.code(), Some(exit), "{args:?}: {output:?}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    json["error"].clone()
+}
+
+#[test]
+fn test_scripts_get_one_json_document_and_exit_codes() {
+    let home = create_test_home();
+    let json = |args: &[&str]| -> serde_json::Value {
+        let text = ok(&home, &[args, &["--output", "json"]].concat());
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{args:?}: {e}: {text}"))
+    };
+    let link = "trojan://secret@192.0.2.1:443#same";
+    let other = "trojan://secret2@192.0.2.2:443#same";
+    let imported = json(&["import", link, other]);
+    let id = imported["imported"][1]["id"].as_str().unwrap();
+    assert!(!json(&["server", "list"]).to_string().contains("secret"));
+    assert_eq!(json(&["server", "select", id])["ok"], true);
+    assert_eq!(json(&["sub", "list"]), serde_json::json!([]));
+    assert_eq!(json(&["config", "show"])["inbound"]["socks_port"], 10808);
+    let exported = json(&["export", id]);
+    let exported = exported[0]["link"].as_str().unwrap();
+    assert!(exported.starts_with("trojan://secret2@192.0.2.2:443?"));
+
+    let status = json(&["status"]);
+    assert_eq!(status["state"], "disconnected");
+    assert_eq!(status["server_id"], id);
+    let output = run_with_home(&home, &["status", "--check"]);
+    assert_eq!(output.status.code(), Some(3));
+
+    let error = json_error(&home, &["server", "show", "same"], 5);
+    assert_eq!(error["code"], "ambiguous");
+    assert_eq!(error["matches"].as_array().unwrap().len(), 2);
+    let error = json_error(&home, &["connect", "nowhere"], 5);
+    assert_eq!(error["code"], "server_not_found");
+    assert_eq!(error["hint"], "v2rayr server list");
+    assert_eq!(
+        json_error(&home, &["sub", "show", "x"], 5)["code"],
+        "subscription_not_found"
+    );
+    // Without a terminal, stdin is read; here it is empty
+    json_error(&home, &["import"], 1);
+    json_error(&home, &["config", "set", "inbound.socks_port", "x"], 1);
+    cleanup(&home);
+}
+
+#[test]
+fn test_import_from_stdin() {
+    use std::io::Write;
+    let home = create_test_home();
+    for args in [&["import", "-"][..], &["import"]] {
+        let mut child = Command::new(binary_path())
+            .args(args)
+            .env("HOME", &home)
+            .env("V2RAYR_CONFIG_DIR", format!("{home}/v2rayr-cli-config"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let link = format!("trojan://x@192.0.2.{}:443#piped\n", args.len());
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(link.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(stdout(&output).contains("Imported: 1"), "{output:?}");
+    }
     cleanup(&home);
 }

@@ -4,6 +4,65 @@ use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::{SubItem, Usage};
 use crate::utils::text::{local_time, short_id, truncate};
 use comfy_table::{ContentArrangement, Table};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static JSON: AtomicBool = AtomicBool::new(false);
+static PRINTED: AtomicBool = AtomicBool::new(false);
+
+/// With `--output json`, stdout holds exactly one document.
+pub fn use_json() {
+    JSON.store(true, Ordering::Relaxed);
+}
+
+pub fn is_json() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+/// Whether the document was printed already.
+pub fn is_done() -> bool {
+    PRINTED.load(Ordering::Relaxed)
+}
+
+/// For commands that print their document themselves.
+pub fn mark_done() {
+    PRINTED.store(true, Ordering::Relaxed);
+}
+
+/// `println!` for people. Goes to stderr when stdout is for a program.
+#[macro_export]
+macro_rules! say {
+    ($($text:tt)*) => {
+        match $crate::cli::output::is_json() {
+            true => eprintln!($($text)*),
+            false => println!($($text)*),
+        }
+    };
+}
+
+/// Prints the result of a command that says the same to people with `say!`.
+pub fn result(value: serde_json::Value) {
+    if is_json() {
+        print_json(&value);
+    }
+}
+
+/// Everything about a server except what gives access to it.
+fn without_secrets(server: &ProfileItem) -> serde_json::Value {
+    let mut json = serde_json::to_value(server).unwrap_or_default();
+    if let Some(fields) = json.as_object_mut() {
+        for secret in [
+            "password",
+            "uuid",
+            "obfs_password",
+            "wg_preshared_key",
+            "raw_xray",
+            "raw_singbox",
+        ] {
+            fields.remove(secret);
+        }
+    }
+    json
+}
 
 /// Prints servers with their list number, which commands accept in place of an id.
 pub fn print_servers(
@@ -22,7 +81,7 @@ pub fn print_servers(
     };
     match format {
         OutputFormat::Json => {
-            let servers: Vec<_> = servers.iter().map(|(_, s)| s).collect();
+            let servers: Vec<_> = servers.iter().map(|(_, s)| without_secrets(s)).collect();
             print_json(&servers);
         }
         OutputFormat::Plain => {
@@ -66,6 +125,7 @@ pub fn print_servers(
 }
 
 pub fn print_json<T: serde::Serialize + ?Sized>(value: &T) {
+    mark_done();
     println!(
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_default()

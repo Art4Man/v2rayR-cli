@@ -7,16 +7,46 @@ mod utils;
 
 use clap::{CommandFactory, Parser};
 use cli::app::{Cli, Commands};
+use cli::output;
+use models::app_config::OutputFormat;
+use serde_json::json;
 use std::io::IsTerminal;
+use std::process::ExitCode;
+use utils::fail::Fail;
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = run(cli).await;
-    if let Err(e) = &result {
-        services::app_logger::error("command", &format!("{:#}", e));
+    if matches!(cli.output, OutputFormat::Json) {
+        output::use_json();
     }
-    result
+    let error = match run(cli).await {
+        Ok(()) => {
+            if output::is_json() && !output::is_done() {
+                output::print_json(&json!({ "ok": true }));
+            }
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => e,
+    };
+    let message = format!("{:#}", error);
+    services::app_logger::error("command", &message);
+    let fail = error.downcast_ref::<Fail>();
+    let hint = fail.map_or("", |f| &f.hint);
+    if output::is_json() && !output::is_done() {
+        output::print_json(&json!({ "error": {
+            "code": fail.map_or("error", |f| f.code),
+            "message": message,
+            "hint": Some(hint).filter(|h| !h.is_empty()),
+            "matches": fail.map(|f| &f.matches).filter(|m| !m.is_empty()),
+        }}));
+    } else {
+        eprintln!("Error: {}", message);
+        if !hint.is_empty() {
+            eprintln!("Try: {}", hint);
+        }
+    }
+    ExitCode::from(fail.map_or(1, |f| f.exit))
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
@@ -73,12 +103,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             cli::handlers::connect::handle_disconnect()?;
         }
 
-        Commands::Status { watch: true } => {
+        Commands::Status { watch: true, .. } => {
             cli::handlers::connect::handle_watch().await?;
         }
 
-        Commands::Status { watch: false } => {
-            cli::handlers::connect::handle_status(&cli.output).await?;
+        Commands::Status { check, .. } => {
+            cli::handlers::connect::handle_status(check).await?;
         }
 
         Commands::Reconnect => {
@@ -150,9 +180,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 Some(config.inbound.socks_port)
             };
             let label = if direct { "direct" } else { "proxy" };
-            println!("Checking IP via {}...", label);
+            say!("Checking IP via {}...", label);
             let info = ip_check::check_ip(proxy_port).await?;
-            println!("{}", info.display());
+            say!("{}", info.display());
+            output::result(json!({
+                "ip": info.ip,
+                "country": info.country,
+                "city": info.city,
+                "organization": info.organization,
+            }));
         }
     }
 

@@ -1,13 +1,16 @@
 use crate::cli::app::ConfigCommands;
+use crate::cli::output;
+use crate::say;
 use crate::services::storage;
 use crate::utils::{fields, paths};
 use anyhow::Result;
+use serde_json::json;
 
 pub fn handle(cmd: ConfigCommands) -> Result<()> {
     match cmd {
         ConfigCommands::Show => {
             let config = storage::load_config()?;
-            println!("{}", serde_json::to_string_pretty(&config)?);
+            output::print_json(&config);
         }
 
         ConfigCommands::Set { key, value } => {
@@ -19,23 +22,24 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
                 fields::set(config, path, &value)?;
                 config.validate()
             })?;
-            println!("Set {} successfully", key);
+            say!("Set {} successfully", key);
         }
 
         ConfigCommands::Reset => {
             let config = crate::models::app_config::AppConfig::default();
             storage::save_config(&config)?;
-            println!("Configuration reset to defaults");
+            say!("Configuration reset to defaults");
         }
 
         ConfigCommands::Path => {
-            println!("{}", paths::config_dir().display());
+            say!("{}", paths::config_dir().display());
+            output::result(json!({ "path": paths::config_dir() }));
         }
 
         ConfigCommands::Backup { path } => {
             let dest = std::path::Path::new(&path);
             let backup = storage::export_all(dest)?;
-            println!(
+            say!(
                 "Backup saved to {} ({} servers, {} subscriptions, {} rulesets)",
                 dest.display(),
                 backup.servers.len(),
@@ -47,7 +51,7 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
         ConfigCommands::Restore { path } => {
             let src = std::path::Path::new(&path);
             let backup = storage::import_all(src)?;
-            println!(
+            say!(
                 "Restored: {} servers, {} subscriptions, {} rulesets",
                 backup.servers.len(),
                 backup.subscriptions.len(),
