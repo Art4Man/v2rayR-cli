@@ -152,7 +152,7 @@ fn kill(pid: u64) {
     };
     command.args(match cfg!(windows) {
         true => ["/F", "/PID", &pid],
-        false => ["-9", "--", &pid],
+        false => ["-s", "KILL", &pid],
     });
     assert!(command.output().unwrap().status.success());
 }

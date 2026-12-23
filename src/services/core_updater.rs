@@ -51,11 +51,13 @@ fn asset_name(core: CoreType, tag: &str) -> Result<String> {
             "arm" => "armv7",
             _ => bail!("{}", unsupported()),
         };
-        let extension = if OS == "windows" { "zip" } else { "tar.gz" };
-        Ok(format!(
-            "sing-box-{}-{}-{}.{}",
-            version, os, arch, extension
-        ))
+        let suffix = match OS {
+            "windows" => ".zip",
+            // The only static build, it also runs where there is no glibc
+            "linux" => "-musl.tar.gz",
+            _ => ".tar.gz",
+        };
+        Ok(format!("sing-box-{}-{}-{}{}", version, os, arch, suffix))
     } else {
         if !matches!(OS, "macos" | "linux" | "windows") {
             bail!("{}", unsupported());
