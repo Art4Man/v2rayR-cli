@@ -549,14 +549,24 @@ pub enum SpeedCommands {
         timeout: u64,
     },
 
-    /// Download speed test (requires active connection)
+    /// Download speed test of the current connection, or of the given servers
+    ///
+    /// Servers are measured one after another, for at most 10 seconds each and without
+    /// touching the connection. Each one uses up to 25 MB of data.
     Test {
+        /// Server IDs or names
+        servers: Vec<String>,
+
+        /// All servers, except those that failed their last test
+        #[arg(long, conflicts_with = "servers")]
+        all: bool,
+
         /// Custom test URL
         #[arg(long)]
         url: Option<String>,
 
         /// SOCKS port to test through (defaults to config value)
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["servers", "all"])]
         socks_port: Option<u16>,
     },
 }

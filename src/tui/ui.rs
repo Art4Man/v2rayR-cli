@@ -137,6 +137,12 @@ fn latency_text(app: &App, server: &ProfileItem) -> String {
     }
 }
 
+fn speed_text(server: &ProfileItem) -> String {
+    server
+        .speed
+        .map_or("-".to_string(), |speed| format!("{:.1} MB/s", speed))
+}
+
 fn address_text(app: &App, server: &ProfileItem) -> String {
     if server.config_type == ConfigType::Group {
         let count = plan::group_members(server, &app.servers).len();
@@ -176,13 +182,19 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
         .server_cursor
         .window(table_height(area), app.visible.len());
     let app = &*app;
+    // Without room for both, the speed takes the place of the delay while sorted by it
+    let wide = area.width >= 110;
+    let (latency, speed) = (
+        wide || app.sort != SortMode::Speed,
+        wide || app.sort == SortMode::Speed,
+    );
     let rows = range.map(|position| {
         let index = app.visible[position];
         let server = &app.servers[index];
         let selected = position == app.server_cursor.selected;
         let (marker, style) = row_look(selected, is_connected(app, server));
         let marked = app.marked.contains(&server.id);
-        Row::new([
+        let mut cells = vec![
             format!("{}{}", marker, if marked { "+" } else { " " }),
             (index + 1).to_string(),
             server.label(),
@@ -191,9 +203,10 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
             server.network.to_string(),
             server.stream_security.to_string(),
             core_text(server),
-            latency_text(app, server),
-        ])
-        .style(style)
+        ];
+        cells.extend(latency.then(|| latency_text(app, server)));
+        cells.extend(speed.then(|| speed_text(server)));
+        Row::new(cells).style(style)
     });
 
     let (shown, total) = (app.visible.len(), app.servers.len());
@@ -212,7 +225,7 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
         title += &format!("| {} marked ", app.marked.len());
     }
 
-    let widths = [
+    let mut widths = vec![
         Constraint::Length(2),
         Constraint::Length(5),
         Constraint::Fill(4),
@@ -221,11 +234,15 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(11),
         Constraint::Length(7),
         Constraint::Length(8),
-        Constraint::Length(12),
     ];
-    let header = [
-        "", "#", "Name", "Address", "Type", "Network", "TLS", "Core", "Latency",
-    ];
+    let mut header = vec!["", "#", "Name", "Address", "Type", "Network", "TLS", "Core"];
+    for (_, name) in [(latency, "Latency"), (speed, "Speed")]
+        .into_iter()
+        .filter(|column| column.0)
+    {
+        widths.push(Constraint::Length(12));
+        header.push(name);
+    }
     let table = Table::new(rows, widths)
         .header(Row::new(header).bold())
         .block(Block::bordered().title(title));

@@ -340,30 +340,39 @@ pub async fn http_ping(socks_port: u16, url: &str, timeout_secs: u64) -> Result<
     timed_request(&client, url).await
 }
 
-/// Downloads through the running core for at most ten seconds and returns MB/s.
+/// Downloads through a local SOCKS port for at most ten seconds and returns MB/s.
 pub async fn download_speed_test(socks_port: u16, test_url: Option<&str>) -> Result<f64> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let client = http::client(Some(socks_port))?.build()?;
-    let response = client
-        .get(test_url.unwrap_or(DEFAULT_TEST_URL))
-        .timeout(Duration::from_secs(60))
-        .send()
-        .await?
+    let request = client.get(test_url.unwrap_or(DEFAULT_TEST_URL)).send();
+    let response = tokio::time::timeout_at(deadline, request)
+        .await
+        .context("timeout")??
         .error_for_status()?;
 
     let start = Instant::now();
     let mut stream = response.bytes_stream();
     let mut bytes = 0;
-    while start.elapsed() < Duration::from_secs(10) {
-        match tokio::time::timeout(Duration::from_secs(10), stream.next()).await {
-            Ok(Some(chunk)) => bytes += chunk?.len(),
-            Ok(None) => break,
-            Err(_) => anyhow::bail!("The download stalled"),
-        }
+    while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, stream.next()).await {
+        bytes += chunk?.len();
     }
     if bytes == 0 {
         anyhow::bail!("Nothing was downloaded");
     }
     Ok(bytes as f64 / (1024.0 * 1024.0) / start.elapsed().as_secs_f64().max(0.001))
+}
+
+/// Download speed of any server, through a core of its own.
+pub async fn server_speed(
+    server: &ProfileItem,
+    config: &AppConfig,
+    test_url: Option<&str>,
+) -> Result<f64> {
+    let plan = probe_plan(server, &storage::load_servers()?, config)?;
+    let port = free_ports(1)?[0];
+    let core = plan.core;
+    let _probe = Probe::start(core, &[(plan, port)], config)?;
+    download_speed_test(port, test_url).await
 }
 
 #[cfg(test)]

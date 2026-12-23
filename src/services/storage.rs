@@ -119,6 +119,16 @@ pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
     })
 }
 
+/// Stores a measured download speed, or that there is none.
+pub fn save_speed(id: &str, speed: Option<f64>) -> Result<()> {
+    modify_servers(|servers| {
+        if let Some(server) = servers.iter_mut().find(|s| s.id == id) {
+            server.speed = speed;
+        }
+        Ok(())
+    })
+}
+
 /// Finds a server by list number (as shown by `server list`), id, name, or id prefix.
 pub fn find_server(query: &str) -> Result<Option<ProfileItem>> {
     let mut servers = load_servers()?;

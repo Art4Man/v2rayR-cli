@@ -16,7 +16,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
 - **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core, and can switch to another server when one dies
 - **System proxy**: macOS, Windows, GNOME and KDE
-- **Tests**: TCP ping, real delay through the server, download speed
+- **Tests**: TCP ping, real delay through the server, download speed of the connection or of many servers
 - **Autostart**: connect when the computer boots or when you log in, `v2rayr autostart on` or in the Settings tab
 - **Core installer**: downloads the tested core versions on the first connect and checks their SHA-256
 - **Self-update**: `v2rayr update`, or automatically once a day if you turn it on
@@ -120,6 +120,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 | `D` / `X` | Remove duplicate servers / servers that failed their last test |
 | `Ctrl+R` / `Ctrl+T` | TCP ping: selected / all |
 | `p` / `P` | Real delay: selected / all |
+| `m` | Download speed of the selected or marked servers, `m` again stops |
 | `Ctrl+P` / `i` | HTTP ping / external IP |
 | `1` `2` `3` / `R` | Rule, global, direct / choose ruleset |
 | `C` | Core used for this server |
@@ -145,7 +146,7 @@ v2rayr export      Export share links, or QR codes with --qr
 v2rayr core        install, install-singbox, update-geo, version, path
 v2rayr config      show, set, reset, path, backup, restore
 v2rayr routing     show, set, list, rule-add, rule-rm
-v2rayr speed       ping (--real for a request through the server), test
+v2rayr speed       ping (--real for a request through the server), test (connection, servers or --all)
 v2rayr ip          Check external IP address
 v2rayr update      Update v2rayr, --auto on|off|status for automatic updates
 v2rayr tui         Launch interactive TUI (also: v2rayr without a command)
@@ -193,13 +194,16 @@ Other devices then use port 10810 of this computer (`inbound.lan_port`) as SOCKS
 ```sh
 v2rayr connect --fastest              # test all servers, connect to the fastest
 v2rayr connect --fastest --sub <sub>  # only those of one subscription
-v2rayr server sort latency            # or name, protocol; stores the order
+v2rayr server sort latency            # or name, speed, protocol; stores the order
+v2rayr speed test 1 2 5               # download speed of these servers, or --all
 v2rayr server prune      # test all servers and remove the ones that do not answer
 ```
 
 `prune` shows the dead servers and asks before it removes them (`--yes` for scripts, `--dry-run` to only look). The active server, groups, and servers that could not be tested are kept. Nothing is removed when no server answers, because then this computer is probably offline. Servers of a subscription come back with its next update if it still offers them; `v2rayr sub set <sub> filter <regex>` keeps them out for good.
 
 In the TUI, `f` connects to the fastest of the shown servers. To remove dead ones, test with `P`, then press `X` to mark the servers that failed and `x` to delete them.
+
+The speed test measures one server after another, for at most 10 seconds each. **It uses up to 25 MB of data per server.** Use `--url` for a smaller file. `--all` leaves out servers that failed their last test. In the TUI, press `m` to measure the selected or marked servers.
 
 Sorting in the TUI with `s` only changes the view until you press `O`. Subscription updates keep a stored order.
 

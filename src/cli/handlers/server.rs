@@ -5,8 +5,8 @@ use crate::core::{manager, plan, singbox_config_gen};
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::services::{config_parser, speed_test, storage};
-use crate::utils::fields;
 use crate::utils::text::{self, printable};
+use crate::utils::{fields, process};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
@@ -199,7 +199,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             println!("Servers sorted. Their numbers in `server list` have changed");
         }
 
-        ServerCommands::Prune { yes, dry_run } => prune(yes, dry_run).await?,
+        ServerCommands::Prune { yes, dry_run } => process::stoppable(prune(yes, dry_run)).await?,
 
         ServerCommands::Show { server } => {
             let server = find(&server)?;
@@ -309,7 +309,8 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
             "Remove {} of {} servers?",
             dead.len(),
             stored.len()
-        ))?
+        ))
+        .await?
     {
         println!("Nothing was removed");
         return Ok(());
@@ -326,14 +327,15 @@ fn servers_in_use() -> Result<Vec<String>> {
     Ok(connected.into_iter().chain(active).collect())
 }
 
-fn confirm(question: &str) -> Result<bool> {
+async fn confirm(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!("Nobody can answer here. Add --yes to do it without asking");
     }
     print!("{} [y/N] ", question);
     std::io::stdout().flush()?;
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
+    // In the background, or Ctrl+C would do nothing here
+    let line = tokio::task::spawn_blocking(|| std::io::stdin().lines().next());
+    let answer = line.await?.transpose()?.unwrap_or_default();
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 

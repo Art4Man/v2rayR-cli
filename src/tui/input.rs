@@ -34,6 +34,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ),
             ("Ctrl+R / Ctrl+T", "TCP ping: selected / all shown"),
             ("p / P", "real delay: selected / all shown"),
+            ("m", "download speed: selected or marked, uses data"),
             ("Ctrl+P / i", "HTTP ping / external IP of this connection"),
             ("t / S", "TUN mode / system proxy"),
             ("1 2 3 / R", "rule, global, direct / choose ruleset"),
@@ -238,6 +239,7 @@ fn handle_server(app: &mut App, code: KeyCode) {
         KeyCode::Char('Q') => app.show_qr(),
         KeyCode::Char('p') => app.test_servers(false, true),
         KeyCode::Char('P') => app.test_servers(true, true),
+        KeyCode::Char('m') => app.measure_speed(),
         KeyCode::Char('C') => app.cycle_core(),
         _ => {}
     }

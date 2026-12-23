@@ -22,7 +22,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::Notify;
 
 const TICK: Duration = Duration::from_millis(100);
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
@@ -222,6 +224,8 @@ enum Msg {
     Traffic(u64, (u64, u64)),
     Latency(String, TestResult),
     LatencyDone,
+    Measuring(String),
+    MeasuringDone(Result<()>),
     Installed(Component, Option<String>),
     Available(Component, Result<String>),
     Progress(Component, String),
@@ -273,6 +277,12 @@ pub struct App {
     /// Test results that are not a number: running, timeout, or an error
     pub test_notes: HashMap<String, String>,
     testing: Option<Vec<(String, TestResult)>>,
+    /// Whether download speeds are being measured
+    measuring: bool,
+    /// Ends the running test
+    stop_test: Arc<Notify>,
+    /// The last test that started cores
+    test_thread: Option<JoinHandle<()>>,
     /// Connect to the best server once the running test is done
     connect_fastest: bool,
     pub components: [ComponentState; 3],
@@ -298,6 +308,7 @@ pub fn run() -> Result<()> {
     let result = event_loop(&mut app, &mut terminal);
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
+    app.end_test();
     result
 }
 
@@ -364,6 +375,13 @@ fn block_on<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
         .block_on(future)
 }
 
+async fn until_stopped(stop: &Notify, work: impl Future<Output = Result<()>>) -> Result<()> {
+    tokio::select! {
+        result = work => result,
+        _ = stop.notified() => Ok(()),
+    }
+}
+
 impl App {
     pub fn new() -> Result<Self> {
         let (tx, rx) = mpsc::channel();
@@ -404,6 +422,9 @@ impl App {
             traffic_generation: Arc::default(),
             test_notes: HashMap::new(),
             testing: None,
+            measuring: false,
+            stop_test: Arc::default(),
+            test_thread: None,
             connect_fastest: false,
             components: Default::default(),
             updating_subs: false,
@@ -437,9 +458,9 @@ impl App {
         });
     }
 
-    fn spawn(&self, work: impl FnOnce(mpsc::Sender<Msg>) + Send + 'static) {
+    fn spawn(&self, work: impl FnOnce(mpsc::Sender<Msg>) + Send + 'static) -> JoinHandle<()> {
         let tx = self.tx.clone();
-        std::thread::spawn(move || work(tx));
+        std::thread::spawn(move || work(tx))
     }
 
     // --- Status line ---
@@ -767,7 +788,7 @@ impl App {
 
     /// Tests the marked servers, or all shown ones, and connects to the fastest.
     pub fn connect_fastest(&mut self) {
-        if self.testing.is_none() {
+        if !self.is_testing() {
             let marked = self.tab == Tab::Servers && !self.marked.is_empty();
             self.test_servers(!marked, true);
             self.connect_fastest = self.testing.is_some();
@@ -825,9 +846,11 @@ impl App {
                     let _ = tx.send(Msg::Connected(server, result));
                 });
             }
-            Action::Disconnect => self.spawn(|tx| {
-                let _ = tx.send(Msg::Disconnected(manager::disconnect()));
-            }),
+            Action::Disconnect => {
+                self.spawn(|tx| {
+                    let _ = tx.send(Msg::Disconnected(manager::disconnect()));
+                });
+            }
         }
     }
 
@@ -1374,7 +1397,7 @@ impl App {
 
     /// Tests the chosen servers, or all visible ones (on a subscription: its servers).
     pub fn test_servers(&mut self, all: bool, real: bool) {
-        if self.testing.is_some() {
+        if self.is_testing() {
             self.notify("A test is already running");
             return;
         }
@@ -1403,14 +1426,16 @@ impl App {
         self.testing = Some(Vec::with_capacity(servers.len()));
         self.info(format!("Testing {} server(s)...", servers.len()));
         let config = self.config.clone();
-        self.spawn(move |tx| {
+        self.stop_test = Arc::default();
+        let stop = self.stop_test.clone();
+        let thread = self.spawn(move |tx| {
             let report = |index: usize, result| {
                 let id = servers[index].id.clone();
                 let _ = tx.send(Msg::Latency(id, result));
             };
             if real {
-                let result = block_on(speed_test::real_delay_all(&servers, &config, report));
-                if let Err(e) = result {
+                let test = speed_test::real_delay_all(&servers, &config, report);
+                if let Err(e) = block_on(until_stopped(&stop, test)) {
                     let _ = tx.send(Msg::Notice(Err(e)));
                 }
             } else {
@@ -1418,6 +1443,64 @@ impl App {
             }
             let _ = tx.send(Msg::LatencyDone);
         });
+        self.test_thread = real.then_some(thread);
+    }
+
+    /// Leaves no test core behind.
+    fn end_test(&mut self) {
+        self.stop_test.notify_one();
+        if let Some(thread) = self.test_thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    fn is_testing(&self) -> bool {
+        self.testing.is_some() || self.measuring
+    }
+
+    /// Measures the download speed of the chosen servers one by one, or ends that.
+    pub fn measure_speed(&mut self) {
+        if self.measuring {
+            self.stop_test.notify_one();
+            self.notify("Speed test stopped");
+            return;
+        }
+        if self.is_testing() {
+            self.notify("A test is already running");
+            return;
+        }
+        let mut servers = self.chosen_servers();
+        servers.retain(|s| s.config_type != ConfigType::Group);
+        if servers.is_empty() {
+            self.notify("Select or mark servers to measure");
+            return;
+        }
+        self.measuring = true;
+        self.stop_test = Arc::default();
+        let stop = self.stop_test.clone();
+        let config = self.config.clone();
+        self.test_thread = Some(self.spawn(move |tx| {
+            let work = async {
+                for (number, server) in (1..).zip(&servers) {
+                    let name = truncate(&server.label(), 40);
+                    let _ = tx.send(Msg::Measuring(format!(
+                        "Speed {}/{}, up to 25 MB each, m: stop. {}",
+                        number,
+                        servers.len(),
+                        name
+                    )));
+                    let result = speed_test::server_speed(server, &config, None).await;
+                    storage::save_speed(&server.id, result.as_ref().ok().copied())?;
+                    let result = match result {
+                        Ok(speed) => Ok(format!("{}: {:.2} MB/s", name, speed)),
+                        Err(e) => Err(e.context(name)),
+                    };
+                    let _ = tx.send(Msg::Notice(result));
+                }
+                Ok(())
+            };
+            let _ = tx.send(Msg::MeasuringDone(block_on(until_stopped(&stop, work))));
+        }));
     }
 
     fn handle_latency(&mut self, id: String, result: TestResult) {
@@ -1684,6 +1767,12 @@ impl App {
             }
             Msg::Latency(id, result) => self.handle_latency(id, result),
             Msg::LatencyDone => self.handle_latency_done(),
+            Msg::Measuring(message) => self.info(message),
+            Msg::MeasuringDone(result) => {
+                self.measuring = false;
+                self.check(result);
+                self.reload_or_report();
+            }
             Msg::Installed(component, version) => {
                 self.components[component as usize].installed = version;
             }

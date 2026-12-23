@@ -16,6 +16,10 @@ pub fn print_servers(
         None if s.test_failed => "failed".to_string(),
         None => "-".to_string(),
     };
+    let speed = |s: &ProfileItem| match s.speed {
+        Some(speed) => format!("{:.1} MB/s", speed),
+        None => "-".to_string(),
+    };
     match format {
         OutputFormat::Json => {
             let servers: Vec<_> = servers.iter().map(|(_, s)| s).collect();
@@ -24,14 +28,15 @@ pub fn print_servers(
         OutputFormat::Plain => {
             for (_, s) in servers {
                 println!(
-                    "{}\t{}\t{}:{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}:{}\t{}\t{}\t{}\t{}",
                     short_id(&s.id),
                     s.label(),
                     s.address,
                     s.port,
                     s.config_type,
                     s.network,
-                    latency(s)
+                    latency(s),
+                    speed(s)
                 );
             }
         }
@@ -39,7 +44,7 @@ pub fn print_servers(
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
             table.set_header(vec![
-                "#", "ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency",
+                "#", "ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency", "Speed",
             ]);
             for (number, s) in servers {
                 let active = active_id == Some(s.id.as_str());
@@ -52,6 +57,7 @@ pub fn print_servers(
                     s.network.to_string(),
                     s.stream_security.to_string(),
                     latency(s),
+                    speed(s),
                 ]);
             }
             println!("{table}");

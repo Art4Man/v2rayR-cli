@@ -261,6 +261,7 @@ pub struct ProfileItem {
     /// The server did not answer in its last test, while others did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_failed: bool,
+    /// Download speed in MB/s
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
     #[serde(default)]
@@ -277,6 +278,7 @@ pub enum SortMode {
     Default,
     Name,
     Latency,
+    Speed,
     Protocol,
 }
 
@@ -285,7 +287,8 @@ impl SortMode {
         match self {
             Self::Default => Self::Name,
             Self::Name => Self::Latency,
-            Self::Latency => Self::Protocol,
+            Self::Latency => Self::Speed,
+            Self::Speed => Self::Protocol,
             Self::Protocol => Self::Default,
         }
     }
@@ -297,6 +300,10 @@ impl SortMode {
             Self::Latency => {
                 let key = |s: &ProfileItem| (s.latency.is_none(), s.latency, s.test_failed);
                 key(a).cmp(&key(b))
+            }
+            Self::Speed => {
+                let key = |s: &ProfileItem| s.speed.unwrap_or(-1.0);
+                key(b).total_cmp(&key(a))
             }
             Self::Protocol => a.config_type.to_string().cmp(&b.config_type.to_string()),
         }
@@ -475,5 +482,36 @@ impl ProfileItem {
             CoreType::Singbox => self.raw_singbox.as_ref(),
             CoreType::Mihomo => self.raw_mihomo.as_ref(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_without_a_value_come_last() {
+        let server = |name: &str, latency, test_failed, speed| {
+            let mut s = ProfileItem::new(ConfigType::VLESS, "h".into(), 1);
+            s.remarks = name.into();
+            (s.latency, s.test_failed, s.speed) = (latency, test_failed, speed);
+            s
+        };
+        let mut servers = [
+            server("failed", None, true, None),
+            server("untested", None, false, None),
+            server("Slow", Some(300), false, Some(9.5)),
+            server("fast", Some(20), false, Some(1.0)),
+        ];
+        let mut order = |by: SortMode| -> Vec<String> {
+            servers.sort_by(|a, b| by.compare(a, b));
+            servers.iter().map(ProfileItem::label).collect()
+        };
+        let by_latency = ["fast", "Slow", "untested", "failed"];
+        assert_eq!(order(SortMode::Latency), by_latency);
+        assert_eq!(order(SortMode::Default), by_latency);
+        assert_eq!(order(SortMode::Speed)[..2], ["Slow", "fast"]);
+        let by_name = ["failed", "fast", "Slow", "untested"];
+        assert_eq!(order(SortMode::Name), by_name);
     }
 }

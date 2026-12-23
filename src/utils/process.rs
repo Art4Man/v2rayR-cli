@@ -127,6 +127,15 @@ pub async fn stop_requested() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Runs work that has its own processes, such as test cores. They are detached, so they
+/// have to be ended here when this program is stopped.
+pub async fn stoppable<T>(work: impl std::future::Future<Output = T>) -> T {
+    tokio::select! {
+        result = work => result,
+        _ = stop_requested() => std::process::exit(130),
+    }
+}
+
 /// Stops the process a PID file refers to. Returns false if it was not running.
 pub fn stop(pid_file: &Path) -> Result<bool> {
     let Some(process) = running(pid_file) else {

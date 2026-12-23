@@ -440,7 +440,7 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
     }
 
     println!("Testing {} servers...", servers.len());
-    let results = speed_test::real_delays(&servers, &config).await?;
+    let results = process::stoppable(speed_test::real_delays(&servers, &config)).await?;
     let fastest = speed_test::fastest(&results);
     let reason = results.iter().find_map(|(_, r)| r.as_ref().err().cloned());
     storage::save_latencies(&speed_test::by_id(&servers, results))?;

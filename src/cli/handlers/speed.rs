@@ -2,7 +2,8 @@ use crate::cli::app::SpeedCommands;
 use crate::models::profile::ConfigType;
 use crate::services::speed_test::{self, TestResult};
 use crate::services::storage;
-use crate::utils::text::truncate;
+use crate::utils::process;
+use crate::utils::text::{printable, truncate};
 use anyhow::{Context, Result};
 use std::sync::Mutex;
 
@@ -49,7 +50,7 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
 
             if real {
                 let config = storage::load_config()?;
-                speed_test::real_delay_all(&servers, &config, report).await?;
+                process::stoppable(speed_test::real_delay_all(&servers, &config, report)).await?;
             } else {
                 speed_test::tcp_ping_all(&servers, count, timeout, report);
                 if !servers.iter().all(speed_test::supports_tcp_ping) {
@@ -60,7 +61,42 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
             storage::save_latencies(&results)
         }
 
-        SpeedCommands::Test { url, socks_port } => {
+        SpeedCommands::Test {
+            servers, all, url, ..
+        } if all || !servers.is_empty() => {
+            let servers = if all {
+                let mut stored = storage::load_servers()?;
+                stored.retain(|s| s.config_type != ConfigType::Group && !s.test_failed);
+                stored
+            } else {
+                let find = |query: &String| {
+                    storage::find_server(query)?
+                        .with_context(|| format!("Server not found: {}", query))
+                };
+                servers.iter().map(find).collect::<Result<Vec<_>>>()?
+            };
+            let config = storage::load_config()?;
+            println!(
+                "Measuring {} server(s), up to 10 s and 25 MB of data each...",
+                servers.len()
+            );
+            for server in &servers {
+                let test = speed_test::server_speed(server, &config, url.as_deref());
+                let result = process::stoppable(test).await;
+                let text = match &result {
+                    Ok(speed) => format!("{:.2} MB/s", speed),
+                    Err(e) => format!("{:#}", e),
+                };
+                let name = truncate(&printable(&server.label()), 40);
+                println!("{:<40} {:>12}", name, text);
+                storage::save_speed(&server.id, result.ok())?;
+            }
+            Ok(())
+        }
+
+        SpeedCommands::Test {
+            url, socks_port, ..
+        } => {
             let port = match socks_port {
                 Some(port) => port,
                 None => storage::load_config()?.inbound.socks_port,
