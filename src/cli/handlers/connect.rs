@@ -8,7 +8,7 @@ use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::services::autostart::Autostart;
 use crate::services::monitor::Health;
 use crate::services::{
-    autostart, core_updater, monitor, speed_test, storage, system_proxy, traffic, tun,
+    autostart, core_updater, monitor, speed_test, storage, subscription, system_proxy, traffic, tun,
 };
 use crate::utils::text::{duration, format_bytes, printable, truncate};
 use crate::utils::{http, paths, process};
@@ -461,8 +461,18 @@ fn active_server(config: &AppConfig) -> Result<ProfileItem> {
     let Some(id) = &config.general.active_server_id else {
         bail!("No server specified and no active server set. Use: v2rayr server select <server>");
     };
-    storage::find_server(id)?
-        .context("The active server no longer exists. Select one with: v2rayr server select")
+    let servers = storage::load_servers()?;
+    if let Some(server) = servers.iter().find(|s| s.id == *id) {
+        return Ok(server.clone());
+    }
+    let (server, message) = subscription::replacement(id, config, &servers)
+        .context("The active server no longer exists. Select one with: v2rayr server select")?;
+    println!("{}", message);
+    // Autostart has no terminal
+    if !std::io::stdout().is_terminal() {
+        monitor::notify("Server replaced", &message);
+    }
+    Ok(server.clone())
 }
 
 fn on_off(value: bool) -> &'static str {

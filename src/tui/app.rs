@@ -810,9 +810,19 @@ impl App {
     /// Applies changed settings to the running connection.
     fn reconnect(&mut self, reason: &str) {
         let id = self.connection.as_ref().and_then(|c| c.server_id.clone());
-        match id.and_then(|id| self.server(&id).cloned()) {
+        let mut message = format!("{} — reconnecting...", reason);
+        let server = id.and_then(|id| {
+            let replace = || subscription::replacement(&id, &self.config, &self.servers);
+            self.server(&id).cloned().or_else(|| {
+                let (server, change) = replace()?;
+                message = change.clone();
+                self.spawn(move |_| monitor::notify("Server replaced", &change));
+                Some(server.clone())
+            })
+        });
+        match server {
             Some(server) => {
-                self.info(format!("{} — reconnecting...", reason));
+                self.info(message);
                 self.connect_to(server);
             }
             None => self.notify(reason),
@@ -1124,7 +1134,10 @@ impl App {
         draft.validate()?;
         let wanted = form.autostart();
         let active = draft.general.active_server_id.as_deref();
-        let has_server = active.is_some_and(|id| self.server(id).is_some());
+        let has_server = active.is_some_and(|id| {
+            self.server(id).is_some()
+                || subscription::replacement(id, &draft, &self.servers).is_some()
+        });
         if wanted != autostart::state() {
             if wanted != Autostart::Off && !has_server {
                 bail!("Connect to a server once first, it is the one used by autostart");
@@ -1830,6 +1843,7 @@ fn connection_settings(config: &AppConfig) -> serde_json::Value {
     json["logging"] = config.logging.network_log_enabled.into();
     json["ping"].take();
     for background in [
+        "dropped_server",
         "notifications",
         "auto_switch",
         "auto_update",

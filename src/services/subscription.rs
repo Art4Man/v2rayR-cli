@@ -1,8 +1,9 @@
 use crate::core::manager;
-use crate::models::profile::ProfileItem;
+use crate::models::app_config::{AppConfig, DroppedServer};
+use crate::models::profile::{ProfileItem, SortMode};
 use crate::models::subscription::{Limit, SubItem, Usage};
 use crate::services::{app_logger, config_parser, monitor, storage};
-use crate::utils::http;
+use crate::utils::{http, text::printable};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -117,11 +118,47 @@ pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
         s.profile_count = count;
         s.usage = usage;
     })?;
-    storage::modify_servers(|servers| {
+    let active = storage::load_config()?.general.active_server_id;
+    let dropped = storage::modify_servers(|servers| {
+        let is_active = |s: &&ProfileItem| Some(&s.id) == active.as_ref();
+        let before = servers.iter().find(is_active).cloned();
         merge(servers, fetched, &sub.id);
-        Ok(())
+        Ok(before.filter(|b| !servers.iter().any(|s| s.id == b.id)))
     })?;
+    if let Some(server) = dropped {
+        storage::modify_config(|c| {
+            c.general.dropped_server = Some(DroppedServer {
+                name: server.label(),
+                id: server.id,
+                subscription_id: sub.id.clone(),
+            });
+            Ok(())
+        })?;
+    }
     Ok(count)
+}
+
+/// The server to use in place of `id` after an update removed it: the fastest known one of
+/// the same subscription. Comes with a message, the user has to know about the change.
+pub fn replacement<'a>(
+    id: &str,
+    config: &AppConfig,
+    servers: &'a [ProfileItem],
+) -> Option<(&'a ProfileItem, String)> {
+    let dropped = config.general.dropped_server.as_ref()?;
+    if dropped.id != id {
+        return None;
+    }
+    let server = servers
+        .iter()
+        .filter(|s| s.subscription_id.as_ref() == Some(&dropped.subscription_id))
+        .min_by(|a, b| SortMode::Latency.compare(a, b))?;
+    let message = format!(
+        "'{}' is no longer in its subscription. Using '{}' instead",
+        printable(&dropped.name),
+        printable(&server.label())
+    );
+    Some((server, message))
 }
 
 /// Subscriptions whose update interval has passed, except those tried a moment ago.
@@ -344,6 +381,36 @@ mod tests {
         merge(&mut empty, vec![ours("1"), ours("2")], "s");
         let names: Vec<&str> = empty.iter().map(|s| s.remarks.as_str()).collect();
         assert_eq!(names, ["x", "1", "2"]);
+    }
+
+    #[test]
+    fn a_dropped_server_is_replaced_by_the_fastest_of_its_subscription() {
+        let known = |name: &str, sub, latency| {
+            let mut s = server(name, name, sub);
+            s.latency = latency;
+            s
+        };
+        let servers = [
+            known("mine", None, Some(1)),
+            known("untested", Some("s"), None),
+            known("slow", Some("s"), Some(90)),
+            known("fast", Some("s"), Some(30)),
+        ];
+        let mut config = AppConfig::default();
+        assert!(replacement("old", &config, &servers).is_none());
+        config.general.dropped_server = Some(DroppedServer {
+            id: "old".into(),
+            name: "DE\x1b 1".into(),
+            subscription_id: "s".into(),
+        });
+        let (server, message) = replacement("old", &config, &servers).unwrap();
+        assert_eq!(server.remarks, "fast");
+        assert!(
+            message.contains("'DE 1'") && message.contains("'fast'"),
+            "{message}"
+        );
+        assert!(replacement("other", &config, &servers).is_none());
+        assert!(replacement("old", &config, &servers[..1]).is_none());
     }
 
     #[test]

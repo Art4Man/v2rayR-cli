@@ -28,10 +28,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("n", "group the marked servers, uses the fastest"),
             ("Ctrl+V / y / Q", "paste / copy link / show QR code"),
             ("/ / s / O", "search / sort / keep this order"),
-            (
-                "D / X",
-                "remove duplicates / servers that failed",
-            ),
+            ("D / X", "remove duplicates / servers that failed"),
             ("Ctrl+R / Ctrl+T", "TCP ping: selected / all shown"),
             ("p / P", "real delay: selected / all shown"),
             ("m", "download speed: selected or marked, uses data"),

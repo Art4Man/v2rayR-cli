@@ -213,6 +213,8 @@ Set an interval in minutes with `v2rayr sub add <url> --interval 720`, `v2rayr s
 
 An update you start yourself goes directly to the subscription server. If that fails while you are connected, it is tried again through the proxy. With `v2rayr sub update --proxy`, or `Ctrl+U` in the TUI, it only goes through the proxy and is never tried directly.
 
+When an update removes the server you used last, `connect` without a server, `reconnect` and autostart use the fastest known server of the same subscription and tell you which one.
+
 If the provider sends them, the used quota and the expiry date are shown in `v2rayr sub list`, `v2rayr sub show` and the Subscriptions tab. While connected, a notification tells you once when 90% of the quota is used and once when the subscription ends within three days. The numbers are those of the last update.
 
 ## Updates

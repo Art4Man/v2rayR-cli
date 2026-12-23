@@ -573,6 +573,43 @@ fn traffic_flows_through_real_servers() {
     }
     env.ok(&["config", "set", "fragment.enabled", "false"]);
 
+    // Download speed through a core of its own
+    let url = "http://probe.test/";
+    env.ok(&["speed", "test", "ws", "hy2", "broken", "--url", url]);
+    let list: Value =
+        serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap();
+    for server in list.as_array().unwrap() {
+        let measured = ["ws", "hy2"].contains(&server["remarks"].as_str().unwrap());
+        assert_eq!(server["speed"].is_f64(), measured, "{}", server["remarks"]);
+    }
+
+    // Dead servers go, except the active one, a group, and what could not be tested
+    env.ok(&["server", "select", "broken"]);
+    env.ok(&["server", "group", "dead-group", "--members", "broken"]);
+    env.ok(&["import", &format!("vless://{UUID}@127.0.0.1:1#full-config")]);
+    env.ok(&[
+        "server",
+        "set",
+        "full-config",
+        "raw_xray",
+        r#"{"outbounds":[]}"#,
+    ]);
+    let count = |env: &Env| {
+        env.ok(&["server", "list", "--output", "plain"])
+            .lines()
+            .count()
+    };
+    let before = count(&env);
+    let shown = env.ok(&["server", "prune", "--dry-run"]);
+    assert!(shown.contains("broken-pin"), "{shown}");
+    assert!(shown.contains("1 of"), "{shown}");
+    let output = env.run(&["server", "prune"]);
+    assert!(!output.status.success(), "removed without an answer");
+    assert_eq!(count(&env), before);
+    env.ok(&["server", "prune", "--yes"]);
+    assert_eq!(count(&env), before - 1);
+    env.ok(&["server", "rm", "dead-group", "full-config"]);
+
     // Full connections, including a fastest-server group and a chain
     let (socks, http) = (free_port().to_string(), free_port());
     env.ok(&["config", "set", "inbound.socks_port", &socks]);
@@ -621,6 +658,11 @@ fn traffic_flows_through_real_servers() {
             assert!(config.to_string().contains("dialerProxy"));
         }
     }
+
+    let connected = env.ok(&["connect", "--fastest"]);
+    assert!(connected.contains("The server works"), "{connected}");
+    assert!(!connected.contains("'broken'"), "{connected}");
+    assert!(get_through_http_proxy(http).ends_with("origin"));
 
     // LAN devices need the password, local programs do not
     let lan = free_port();

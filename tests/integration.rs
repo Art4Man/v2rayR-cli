@@ -492,3 +492,99 @@ fn test_sub_update_proxy_never_goes_directly() {
     assert!(listener.accept().is_err(), "it was requested directly");
     cleanup(&home);
 }
+
+/// Answers one request per body, with a quota header, and returns the URL.
+fn serve_subscription(bodies: &'static [&'static str]) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/sub", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for body in bodies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
+                 Subscription-Userinfo: upload=1073741824; download=0; total=2147483648; expire=x\r\n\
+                 Connection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        }
+    });
+    url
+}
+
+fn stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn test_removed_server_is_replaced_and_quota_shown() {
+    let home = create_test_home();
+    let run = |args: &[&str]| run_with_home(&home, args);
+    let url = serve_subscription(&[
+        "trojan://p@h:1#One\ntrojan://p@h:2#Two\n",
+        "trojan://p@h:2#Two\ntrojan://p@h:3#Three\n",
+    ]);
+    run(&["config", "set", "general.notifications", "false"]);
+    // Nothing must be downloaded or started here
+    run(&["config", "set", "core.xray_path", "/nonexistent"]);
+    run(&["sub", "add", &url, "--remarks", "s"]);
+    run(&["server", "select", "One"]);
+    let list = stdout(&run(&["sub", "list", "--output", "plain"]));
+    assert!(list.contains("50% of 2.0 GB used"), "{list}");
+
+    assert!(run(&["sub", "update"]).status.success());
+    let output = run(&["reconnect"]);
+    let said = "'One' is no longer in its subscription. Using 'Two' instead";
+    assert!(stdout(&output).contains(said), "{output:?}");
+
+    // Without its subscription there is nothing to choose from
+    run(&["sub", "rm", "s"]);
+    let output = run(&["reconnect"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no longer exists"));
+    cleanup(&home);
+}
+
+#[test]
+fn test_failed_servers_and_sorting() {
+    let home = create_test_home();
+    let run = |args: &[&str]| run_with_home(&home, args);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = |l: &std::net::TcpListener, name: &str| {
+        format!(
+            "trojan://p@127.0.0.1:{}#{}",
+            l.local_addr().unwrap().port(),
+            name
+        )
+    };
+    let dead = link(&unused, "dead");
+    drop(unused);
+    run(&["import", &dead, &link(&listener, "Alive")]);
+    let list = || stdout(&run(&["server", "list", "--output", "plain"]));
+
+    // Nobody answered, so this may be the fault of this computer
+    run(&["speed", "ping", "dead"]);
+    assert!(!list().contains("failed"), "{}", list());
+    run(&["speed", "ping"]);
+    assert_eq!(list().matches("failed").count(), 1, "{}", list());
+    assert!(run(&["server", "sort", "latency"]).status.success());
+    assert!(list().lines().next().unwrap().contains("Alive"));
+    assert!(run(&["server", "sort", "default"]).status.code() == Some(2));
+
+    // An edit may have repaired it
+    run(&["server", "set", "dead", "port", "1"]);
+    assert!(!list().contains("failed"), "{}", list());
+
+    // Without a core nothing can be tested, so nothing may be deleted
+    run(&["config", "set", "core.xray_path", "/nonexistent"]);
+    run(&["config", "set", "core.singbox_path", "/nonexistent"]);
+    let output = run(&["server", "prune", "--yes"]);
+    assert!(!output.status.success());
+    assert!(stdout(&output).contains("Not tested"), "{output:?}");
+    assert_eq!(list().lines().count(), 2);
+    cleanup(&home);
+}

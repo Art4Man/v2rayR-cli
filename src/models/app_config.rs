@@ -192,6 +192,9 @@ impl Default for DnsConfig {
 pub struct GeneralConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_server_id: Option<String>,
+    /// Set when a subscription update removed the active server
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_server: Option<DroppedServer>,
     #[serde(default)]
     pub system_proxy_enabled: bool,
     #[serde(default)]
@@ -212,10 +215,19 @@ pub struct GeneralConfig {
     pub output_format: OutputFormat,
 }
 
+/// What is left of a server that its provider no longer offers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DroppedServer {
+    pub id: String,
+    pub name: String,
+    pub subscription_id: String,
+}
+
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             active_server_id: None,
+            dropped_server: None,
             system_proxy_enabled: false,
             tun_mode: false,
             auto_switch: false,
