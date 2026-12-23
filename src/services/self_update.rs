@@ -1,6 +1,6 @@
 //! Updates v2rayr itself from its GitHub releases.
 
-use crate::services::core_updater::{client, extract, fetch_release, replace_binary};
+use crate::services::core_updater::{client, extract, fetch_release, is_older, replace_binary};
 use crate::services::{app_logger, notify, storage};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
@@ -64,7 +64,8 @@ pub async fn run_automatically() {
     loop {
         // The connection should be up before the first request
         tokio::time::sleep(Duration::from_secs(60)).await;
-        if storage::load_config().is_ok_and(|c| c.general.auto_update) && is_due() {
+        let enabled = storage::load_config().is_ok_and(|c| c.general.auto_update);
+        if enabled && is_older(&paths::update_check_file(), CHECK_INTERVAL) {
             match update(|_| ()).await {
                 Ok(Some(version)) => notify::send(
                     "v2rayR was updated",
@@ -79,11 +80,6 @@ pub async fn run_automatically() {
             }
         }
     }
-}
-
-fn is_due() -> bool {
-    let checked = std::fs::metadata(paths::update_check_file()).and_then(|m| m.modified());
-    checked.map_or(true, |t| t.elapsed().is_ok_and(|e| e >= CHECK_INTERVAL))
 }
 
 #[cfg(test)]

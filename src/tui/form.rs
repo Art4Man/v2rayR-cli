@@ -122,6 +122,7 @@ const SETTINGS: &[Row] = &[
     ("", "Replace dead server", "general.auto_switch", BOOL),
     ("", "Notifications", "general.notifications", BOOL),
     ("", "Auto-update v2rayr", "general.auto_update", BOOL),
+    ("", "Auto-update geo files", "general.auto_update_geo", BOOL),
     ("", "Autostart at login", AUTOSTART, BOOL),
     ("Logging", "App log", "logging.app_log_enabled", BOOL),
     ("", "App log lines", "logging.app_log_max_lines", NO_CHOICE),

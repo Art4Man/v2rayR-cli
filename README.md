@@ -202,6 +202,8 @@ v2rayr update --auto on   # check once a day while connected, off by default
 
 The switch is also in the Settings tab as "Auto-update v2rayr". Every download is checked against its SHA-256. A new version is used from the next start on; a running connection is not interrupted. Homebrew installations are updated with `brew upgrade v2rayr-cli`.
 
+The geo files behind routing rules like `geosite:cn` are updated with `v2rayr core update-geo`. To do this once a week while connected, turn on "Auto-update geo files" in the Settings tab or run `v2rayr config set general.auto_update_geo true`. New files are used from the next connect on.
+
 ## TUN mode
 
 TUN mode sends all system traffic through the proxy. Press `t` in the TUI, or run `v2rayr config set general.tun_mode true` and `v2rayr reconnect`. It needs sing-box (`v2rayr core install-singbox`), also when the server itself runs on Xray.

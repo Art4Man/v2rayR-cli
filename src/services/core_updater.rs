@@ -1,6 +1,7 @@
 use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{CoreType, ProfileItem};
+use crate::services::{app_logger, storage};
 use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
@@ -17,6 +18,9 @@ const TESTED_SINGBOX: &str = "v1.14.10";
 
 const GEO_REPO: &str = "Loyalsoldier/v2ray-rules-dat";
 const GEO_FILES: [&str; 2] = ["geoip.dat", "geosite.dat"];
+const GEO_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Pause before a failed automatic update is tried again.
+const GEO_RETRY: Duration = Duration::from_secs(60 * 60);
 
 fn repo(core: CoreType) -> Result<&'static str> {
     match core {
@@ -395,10 +399,58 @@ pub async fn update_geo_files(on_progress: impl Fn(String)) -> Result<String> {
     Ok(release.tag)
 }
 
+/// Updates the geo files once a week while connected, if the user turned it on. Runs in the
+/// monitor. The core has read its files already and gets the new ones on the next connect.
+pub async fn update_geo_automatically() {
+    loop {
+        // The connection should be up before the first request
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let enabled = storage::load_config().is_ok_and(|c| c.general.auto_update_geo);
+        if !enabled || !is_older(&geo_version_file(), GEO_INTERVAL) {
+            continue;
+        }
+        match refresh_geo_files().await {
+            Ok(tag) => app_logger::info("geo_update", &format!("Geo files are at {}", tag)),
+            Err(e) => {
+                app_logger::warn("geo_update", &format!("{:#}", e));
+                tokio::time::sleep(GEO_RETRY).await;
+            }
+        }
+    }
+}
+
+async fn refresh_geo_files() -> Result<String> {
+    let latest = fetch_latest_geo_version().await?;
+    if get_geo_version().as_ref() != Some(&latest) {
+        return update_geo_files(|_| ()).await;
+    }
+    // Its age tells when the version was last checked
+    paths::write_atomic(&geo_version_file(), latest.as_bytes())?;
+    Ok(latest)
+}
+
+/// Whether a file is missing or was last written longer ago than `age`.
+pub fn is_older(path: &Path, age: Duration) -> bool {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified());
+    modified.map_or(true, |t| t.elapsed().is_ok_and(|e| e >= age))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn age_of_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("geo.version");
+        assert!(is_older(&path, GEO_INTERVAL));
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(!is_older(&path, GEO_INTERVAL));
+        file.set_modified(std::time::SystemTime::now() - GEO_INTERVAL)
+            .unwrap();
+        assert!(is_older(&path, GEO_INTERVAL));
+    }
 
     #[test]
     fn extracts_only_wanted_files_from_both_formats() {

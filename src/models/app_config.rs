@@ -205,6 +205,9 @@ pub struct GeneralConfig {
     /// Install new v2rayr releases in the background
     #[serde(default)]
     pub auto_update: bool,
+    /// Update the geo files in the background
+    #[serde(default)]
+    pub auto_update_geo: bool,
     #[serde(default)]
     pub output_format: OutputFormat,
 }
@@ -218,6 +221,7 @@ impl Default for GeneralConfig {
             auto_switch: false,
             notifications: true,
             auto_update: false,
+            auto_update_geo: false,
             output_format: OutputFormat::Table,
         }
     }

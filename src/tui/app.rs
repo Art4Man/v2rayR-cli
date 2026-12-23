@@ -1658,6 +1658,9 @@ fn connection_settings(config: &AppConfig) -> serde_json::Value {
     let mut json = serde_json::to_value(config).unwrap_or_default();
     json["logging"] = config.logging.network_log_enabled.into();
     json["ping"].take();
+    for background in ["notifications", "auto_update", "auto_update_geo"] {
+        json["general"][background].take();
+    }
     json
 }
 
