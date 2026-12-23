@@ -1,4 +1,4 @@
-# Publishes docs/ to https://v2rayr-cli.github.io, which is served from its own repository
+# Publishes docs/ to https://art4man.github.io/v2rayR-cli/
 name: Website
 
 on:
@@ -7,17 +7,22 @@ on:
     paths: [docs/**, .github/workflows/website.yml]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 concurrency:
   group: website
 
 jobs:
   website:
+    # GitHub Pages needs a public repository on the free plan
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
     defaults:
       run:
         working-directory: docs
@@ -33,17 +38,8 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - run: npm ci
       - run: npm run build
-      - name: Publish
-        env:
-          DEPLOY_KEY: ${{ secrets.WEBSITE_DEPLOY_KEY }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          install -m 700 -d ~/.ssh
-          (umask 077; printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/website)
-          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
-          cd .vitepress/dist
-          touch .nojekyll
-          git init -q -b main
-          git add -A
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "$GITHUB_SHA"
-          GIT_SSH_COMMAND='ssh -i ~/.ssh/website' git push -qf git@github.com:v2rayR-cli/v2rayR-cli.github.io.git main
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+      - id: deploy
+        uses: actions/deploy-pages@v5

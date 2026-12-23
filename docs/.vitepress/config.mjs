@@ -1,19 +1,21 @@
 import { defineConfig } from 'vitepress'
 
 const REPO = 'https://github.com/Art4Man/v2rayR-cli'
+const BASE = '/v2rayR-cli/'
 
 export default defineConfig({
   title: 'v2rayR',
   description: 'A V2Ray and Xray client for the terminal on macOS, Linux and Windows.',
   lang: 'en',
+  base: BASE,
   appearance: 'dark',
   cleanUrls: true,
   lastUpdated: true,
   // Contents page for readers on GitHub, the site has its sidebar
   srcExclude: ['README.md'],
-  sitemap: { hostname: 'https://v2rayr-cli.github.io/' },
+  sitemap: { hostname: `https://art4man.github.io${BASE}` },
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${BASE}logo.svg` }],
     ['meta', { name: 'theme-color', content: '#0e1010' }],
     ['meta', { property: 'og:title', content: 'v2rayR' }],
     ['meta', { property: 'og:description', content: 'A V2Ray and Xray client for the terminal.' }],
