@@ -54,6 +54,7 @@ jobs:
           cargo run --locked -- core install-singbox
 
       - name: Test with the real cores
+        timeout-minutes: 10
         env:
           V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
         run: cargo test --locked --test cores -- --ignored
