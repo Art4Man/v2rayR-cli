@@ -266,11 +266,13 @@ fn stop_everything() -> Result<(bool, Result<bool>)> {
     if tun::is_running() {
         tun::ensure_authorized()?;
     }
+    // On Windows a core that the monitor restarted ends together with the monitor
+    let was_running = get_running_core().is_some();
     // First, or it would take the stopped core for a crash
     monitor::stop()?;
     let proxy = system_proxy::disable_if_ours();
     let tun = tun::stop();
-    let stopped = process::stop(&paths::pid_file())?;
+    let stopped = process::stop(&paths::pid_file())? || was_running;
     SessionInfo::remove();
     if stopped {
         app_logger::info("core_stop", "Core stopped");
