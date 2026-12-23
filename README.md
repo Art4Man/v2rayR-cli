@@ -17,7 +17,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core
 - **System proxy**: macOS, Windows, GNOME and KDE
 - **Tests**: TCP ping, real delay through the server, download speed
-- **Autostart**: connect at login with launchd, systemd or the Windows registry
+- **Autostart**: connect at login with launchd, systemd or the Windows registry, `v2rayr autostart on` or in the Settings tab
 - **Core installer**: downloads the tested core versions on the first connect and checks their SHA-256
 - **Self-update**: `v2rayr update`, or automatically once a day if you turn it on
 

@@ -4,12 +4,12 @@ use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::models::subscription::SubItem;
 use crate::services::monitor::{self, Health};
 use crate::services::{
-    app_logger, config_parser, core_updater, ip_check, share_link, speed_test, storage,
+    app_logger, autostart, config_parser, core_updater, ip_check, share_link, speed_test, storage,
     subscription, system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
 use crate::tui::{input, ui};
-use crate::utils::{fields, http, paths, text::truncate};
+use crate::utils::{http, paths, text::truncate};
 use anyhow::{bail, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
@@ -254,6 +254,7 @@ pub struct App {
     pub mode: Mode,
     pub should_quit: bool,
     pub config: AppConfig,
+    pub autostart: bool,
     pub servers: Vec<ProfileItem>,
     server_index: HashMap<String, usize>,
     pub subscriptions: Vec<SubItem>,
@@ -372,6 +373,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         let config = storage::load_config()?;
         let mut app = Self {
+            autostart: false,
             tab: Tab::Servers,
             mode: Mode::Normal,
             should_quit: false,
@@ -485,6 +487,7 @@ impl App {
         self.servers = storage::load_servers()?;
         self.subscriptions = storage::load_subscriptions()?;
         self.config = storage::load_config()?;
+        self.autostart = autostart::is_enabled();
         self.rulesets = storage::load_routing_rulesets()?
             .into_iter()
             .map(|r| (r.id, r.remarks))
@@ -598,7 +601,7 @@ impl App {
     }
 
     fn cursor(&mut self) -> Option<(&mut Cursor, usize)> {
-        let settings = || Form::settings(&AppConfig::default()).fields.len();
+        let settings = || Form::settings(&AppConfig::default(), false).fields.len();
         match self.tab {
             Tab::Servers => Some((&mut self.server_cursor, self.visible.len())),
             Tab::Subscriptions => Some((&mut self.sub_cursor, self.sub_tree.len())),
@@ -921,7 +924,8 @@ impl App {
                 None => None,
             },
             Tab::Settings => {
-                let mut form = Form::settings(&self.config);
+                self.autostart = autostart::is_enabled();
+                let mut form = Form::settings(&self.config, self.autostart);
                 form.focus(self.settings_cursor.selected);
                 Some(form)
             }
@@ -1025,6 +1029,22 @@ impl App {
 
     fn save_settings(&mut self, form: &Form) -> Result<()> {
         let old = connection_settings(&self.config);
+        let mut draft = self.config.clone();
+        form.apply(&mut draft)?;
+        draft.validate()?;
+        let wanted = form.autostart();
+        let active = draft.general.active_server_id.as_deref();
+        let has_server = active.is_some_and(|id| self.server(id).is_some());
+        if wanted != autostart::is_enabled() {
+            if !wanted {
+                autostart::disable()?;
+            } else if !has_server {
+                bail!("Connect to a server once first, it is the one used at login");
+            } else {
+                autostart::enable()?;
+            }
+        }
+        self.autostart = wanted;
         self.config = storage::modify_config(|config| {
             form.apply(config)?;
             config.validate()?;
@@ -1036,6 +1056,8 @@ impl App {
         self.settings_cursor.selected = form.active;
         if connection_settings(&self.config) != old {
             self.reconnect("Settings saved");
+        } else if wanted && draft.general.tun_mode {
+            self.info("Settings saved. TUN mode cannot start at login, it needs your password");
         } else {
             self.notify("Settings saved");
         }
@@ -1044,12 +1066,8 @@ impl App {
 
     /// Puts the default values into the open settings form, without saving them.
     pub fn fill_default_settings(&mut self) {
-        let defaults = serde_json::to_value(AppConfig::default()).unwrap_or_default();
         if let Some(form) = &mut self.form {
-            for field in &mut form.fields {
-                field.value = fields::get(&defaults, field.path);
-            }
-            form.focus(form.active);
+            form.fill_defaults();
             self.info("Default values filled in. Save to keep them, Esc to cancel");
         }
     }

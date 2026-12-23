@@ -78,6 +78,9 @@ const ADVANCED: &[Row] = &[
     ("", "Connect through", "via", NO_CHOICE),
 ];
 
+/// Row whose value lives in the operating system, not in the config file.
+const AUTOSTART: &str = "autostart";
+
 const SETTINGS: &[Row] = &[
     ("Inbound", "SOCKS port", "inbound.socks_port", NO_CHOICE),
     ("", "HTTP port", "inbound.http_port", NO_CHOICE),
@@ -114,6 +117,7 @@ const SETTINGS: &[Row] = &[
     ("", "TUN mode", "general.tun_mode", BOOL),
     ("", "Notifications", "general.notifications", BOOL),
     ("", "Auto-update v2rayr", "general.auto_update", BOOL),
+    ("", "Autostart at login", AUTOSTART, BOOL),
     ("Logging", "App log", "logging.app_log_enabled", BOOL),
     ("", "App log lines", "logging.app_log_max_lines", NO_CHOICE),
     ("", "Log key presses", "logging.app_log_key_events", BOOL),
@@ -279,9 +283,29 @@ impl Form {
         Self::new(title, Target::Subscription(Box::new(sub)), is_new, fields)
     }
 
-    pub fn settings(config: &AppConfig) -> Self {
-        let fields = build_fields(config, SETTINGS);
+    pub fn settings(config: &AppConfig, autostart: bool) -> Self {
+        let mut fields = build_fields(config, SETTINGS);
+        for field in fields.iter_mut().filter(|f| f.path == AUTOSTART) {
+            field.value = autostart.to_string();
+            field.original = field.value.clone();
+        }
         Self::new("Settings", Target::Settings, false, fields)
+    }
+
+    /// The autostart choice in the settings form.
+    pub fn autostart(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|f| f.path == AUTOSTART && f.value == "true")
+    }
+
+    /// Puts the default values into the settings form.
+    pub fn fill_defaults(&mut self) {
+        let defaults = Self::settings(&AppConfig::default(), false);
+        for (field, default) in self.fields.iter_mut().zip(defaults.fields) {
+            field.value = default.value;
+        }
+        self.focus(self.active);
     }
 
     fn new(title: &'static str, target: Target, is_new: bool, fields: Vec<Field>) -> Self {
@@ -304,7 +328,8 @@ impl Form {
 
     /// Writes the changed values into `item`.
     pub fn apply<T: Serialize + DeserializeOwned>(&self, item: &mut T) -> Result<()> {
-        for field in self.fields.iter().filter(|f| f.value != f.original) {
+        let changed = |f: &&Field| f.value != f.original && f.path != AUTOSTART;
+        for field in self.fields.iter().filter(changed) {
             fields::set(item, field.path, field.value.trim())
                 .with_context(|| field.label.to_string())?;
         }
@@ -457,7 +482,7 @@ mod tests {
             fields::set(&mut sub, path, sample).unwrap();
         }
         let mut config = AppConfig::default();
-        for (_, _, path, choices) in SETTINGS {
+        for (_, _, path, choices) in SETTINGS.iter().filter(|r| r.2 != AUTOSTART) {
             for value in choices
                 .iter()
                 .copied()
@@ -466,6 +491,17 @@ mod tests {
                 fields::set(&mut config, path, value).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn autostart_is_not_written_to_the_config() {
+        let mut form = Form::settings(&AppConfig::default(), false);
+        select(&mut form, AUTOSTART);
+        press(&mut form, KeyCode::Char(' '));
+        assert!(form.autostart());
+        form.apply(&mut AppConfig::default()).unwrap();
+        form.fill_defaults();
+        assert!(!form.autostart());
     }
 
     #[test]

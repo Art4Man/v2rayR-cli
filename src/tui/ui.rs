@@ -302,7 +302,7 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect) {
             draw_form(f, form, area, " Settings (editing) ", form.active, true);
         }
         _ => {
-            let form = Form::settings(&app.config);
+            let form = Form::settings(&app.config, app.autostart);
             let selected = app.settings_cursor.selected;
             draw_form(f, &form, area, " Settings ", selected, false);
         }
