@@ -150,7 +150,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             if field == "id" {
                 bail!("The id of a server cannot be changed");
             }
-            let mut profile = find(&server)?;
+            let profile = find(&server)?;
             if field == "via" && !value.is_empty() {
                 let front = find(&value)?;
                 if front.id == profile.id || front.config_type == ConfigType::Group {
@@ -158,10 +158,12 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 }
                 value = front.id;
             }
-            fields::set(&mut profile, &field, &value)?;
-            profile.updated_at = chrono::Utc::now().timestamp();
-            storage::update_server(&profile)?;
-            say!("{} of '{}' updated", field, profile.label());
+            let label = storage::modify_server(&profile.id, |stored| {
+                fields::set(stored, &field, &value)?;
+                stored.updated_at = chrono::Utc::now().timestamp();
+                Ok(stored.label())
+            })?;
+            say!("{} of '{}' updated", field, label);
         }
 
         ServerCommands::Group { name, members, sub } => {

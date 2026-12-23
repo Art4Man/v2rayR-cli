@@ -1,20 +1,20 @@
-use crate::models::app_config::{AppConfig, DOMAIN_STRATEGIES, LOG_LEVELS, QUERY_STRATEGIES};
+use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
 use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS};
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
+use crate::tui::settings::{Setting, AUTOSTART};
 use crate::utils::fields;
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
 
-type Choices = &'static [&'static str];
+pub type Choices = &'static [&'static str];
 
-const NO_CHOICE: Choices = &[];
-const BOOL: Choices = &["false", "true"];
-const AUTOSTART_STATES: Choices = &["off", "login", "boot"];
-const CORES: Choices = &["xray", "singbox"];
+pub const NO_CHOICE: Choices = &[];
+pub const BOOL: Choices = &["false", "true"];
 const CORE_OVERRIDE: Choices = &["", "xray", "singbox"];
 const SECURITY: Choices = &["none", "tls", "reality"];
 const CONGESTION: Choices = &["", "bbr", "cubic", "new_reno"];
@@ -41,16 +41,6 @@ const NETWORKS: Choices = &[
     "kcp",
     "quic",
 ];
-const PING_URLS: Choices = &[
-    "google",
-    "cloudflare",
-    "apple",
-    "gstatic",
-    "ubuntu",
-    "microsoft",
-    "custom",
-];
-
 /// Section title, label, field path for `utils::fields`, allowed values.
 /// The section applies to all following rows until the next one.
 type Row = (&'static str, &'static str, &'static str, Choices);
@@ -81,66 +71,6 @@ const ADVANCED: &[Row] = &[
     ("Advanced", "Multiplexing", "mux_enabled", BOOL),
     ("", "Core", "core_override", CORE_OVERRIDE),
     ("", "Connect through", "via", NO_CHOICE),
-];
-
-/// Row whose value lives in the operating system, not in the config file.
-const AUTOSTART: &str = "autostart";
-
-const SETTINGS: &[Row] = &[
-    ("Inbound", "SOCKS port", "inbound.socks_port", NO_CHOICE),
-    ("", "HTTP port", "inbound.http_port", NO_CHOICE),
-    ("", "Allow LAN", "inbound.allow_lan", BOOL),
-    ("", "LAN password", "inbound.lan_password", NO_CHOICE),
-    ("", "LAN username", "inbound.lan_username", NO_CHOICE),
-    ("", "LAN login port", "inbound.lan_port", NO_CHOICE),
-    ("", "Sniffing", "inbound.sniffing", BOOL),
-    ("", "Sniff protocols", "inbound.dest_override", NO_CHOICE),
-    ("Core", "Default core", "core.default_core", CORES),
-    ("", "Log level", "core.log_level", LOG_LEVELS),
-    ("", "Xray path", "core.xray_path", NO_CHOICE),
-    ("", "sing-box path", "core.singbox_path", NO_CHOICE),
-    ("", "Stats API", "core.enable_stats_api", BOOL),
-    ("", "Stats port", "core.stats_api_port", NO_CHOICE),
-    ("DNS", "Remote DNS", "dns.remote_dns", NO_CHOICE),
-    ("", "Direct DNS", "dns.direct_dns", NO_CHOICE),
-    ("", "Bootstrap DNS", "dns.bootstrap_dns", NO_CHOICE),
-    ("", "Query strategy", "dns.query_strategy", QUERY_STRATEGIES),
-    ("", "FakeIP (TUN only)", "dns.fake_ip", BOOL),
-    (
-        "Routing",
-        "Domain strategy",
-        "routing.domain_strategy",
-        DOMAIN_STRATEGIES,
-    ),
-    ("Fragment", "Split TLS hello", "fragment.enabled", BOOL),
-    ("", "Packets", "fragment.packets", NO_CHOICE),
-    ("", "Length", "fragment.length", NO_CHOICE),
-    ("", "Interval (ms)", "fragment.interval", NO_CHOICE),
-    (
-        "General",
-        "System proxy",
-        "general.system_proxy_enabled",
-        BOOL,
-    ),
-    ("", "TUN mode", "general.tun_mode", BOOL),
-    ("", "Replace dead server", "general.auto_switch", BOOL),
-    ("", "Notifications", "general.notifications", BOOL),
-    ("", "Auto-update v2rayr", "general.auto_update", BOOL),
-    ("", "Auto-update geo files", "general.auto_update_geo", BOOL),
-    ("", "Autostart", AUTOSTART, AUTOSTART_STATES),
-    ("Logging", "App log", "logging.app_log", BOOL),
-    ("", "App log lines", "logging.app_log_max_lines", NO_CHOICE),
-    ("", "Log key presses", "logging.app_log_key_events", BOOL),
-    ("", "Core log", "logging.network_log_enabled", BOOL),
-    (
-        "",
-        "Core log lines",
-        "logging.network_log_max_lines",
-        NO_CHOICE,
-    ),
-    ("Ping", "Test URL", "ping.http_ping_url", PING_URLS),
-    ("", "Custom URL", "ping.http_ping_custom_url", NO_CHOICE),
-    ("", "Timeout (s)", "ping.http_ping_timeout_secs", NO_CHOICE),
 ];
 
 const SUBSCRIPTION: &[Row] = &[
@@ -253,7 +183,7 @@ pub struct Field {
 pub enum Target {
     Server(Box<ProfileItem>),
     Subscription(Box<SubItem>),
-    Settings,
+    Setting,
     Ruleset {
         ruleset: RoutingRuleset,
         copy_from: Option<String>,
@@ -270,6 +200,7 @@ pub struct Form {
     pub target: Target,
     pub is_new: bool,
     pub fields: Vec<Field>,
+    stored: Value,
     pub active: usize,
     /// Position in characters inside the active text field
     pub cursor: usize,
@@ -281,8 +212,12 @@ pub enum Outcome {
     Cancel,
 }
 
+fn to_json<T: Serialize>(item: &T) -> Value {
+    serde_json::to_value(item).unwrap_or_default()
+}
+
 fn build_fields<T: Serialize>(item: &T, rows: &[Row]) -> Vec<Field> {
-    let json = serde_json::to_value(item).unwrap_or_default();
+    let json = to_json(item);
     rows.iter()
         .map(|&(section, label, path, choices)| {
             let value = fields::get(&json, path);
@@ -302,7 +237,10 @@ impl Form {
     pub fn server(profile: ProfileItem, is_new: bool) -> Self {
         let fields = build_fields(&profile, &server_rows(&profile.config_type));
         let title = if is_new { "Add Server" } else { "Edit Server" };
-        Self::new(title, Target::Server(Box::new(profile)), is_new, fields)
+        let stored = to_json(&profile);
+        let mut form = Self::new(title, Target::Server(Box::new(profile)), is_new, fields);
+        form.stored = stored;
+        form
     }
 
     pub fn subscription(sub: SubItem, is_new: bool) -> Self {
@@ -336,31 +274,25 @@ impl Form {
         Self::new(title, Target::Rule { rule, index }, is_new, fields)
     }
 
-    pub fn settings(config: &AppConfig, autostart: Autostart) -> Self {
-        let mut fields = build_fields(config, SETTINGS);
-        for field in fields.iter_mut().filter(|f| f.path == AUTOSTART) {
-            field.value = autostart.to_string();
-            field.original = field.value.clone();
+    pub fn setting(config: &AppConfig, autostart: Autostart, setting: &'static Setting) -> Self {
+        let row = ("", setting.label, setting.path, setting.choices);
+        let mut fields = build_fields(config, &[row]);
+        if setting.path == AUTOSTART {
+            fields[0].value = autostart.to_string();
+            fields[0].original = fields[0].value.clone();
         }
-        Self::new("Settings", Target::Settings, false, fields)
+        Self::new(setting.label, Target::Setting, false, fields)
     }
 
-    /// The autostart choice in the settings form.
-    pub fn autostart(&self) -> Autostart {
-        self.fields
-            .iter()
-            .find(|f| f.path == AUTOSTART)
-            .and_then(|f| Autostart::from_str(&f.value, false).ok())
-            .unwrap_or(Autostart::Off)
+    pub fn autostart(&self) -> Option<Autostart> {
+        let field = self.fields.iter().find(|f| f.path == AUTOSTART)?;
+        Autostart::from_str(&field.value, false).ok()
     }
 
-    /// Puts the default values into the settings form.
-    pub fn fill_defaults(&mut self) {
-        let defaults = Self::settings(&AppConfig::default(), Autostart::Off);
-        for (field, default) in self.fields.iter_mut().zip(defaults.fields) {
-            field.value = default.value;
-        }
-        self.focus(self.active);
+    /// What was typed into a field, unless it was left as it was.
+    pub fn changed(&self, path: &str) -> Option<&str> {
+        let field = self.fields.iter().find(|f| f.path == path)?;
+        (field.value != field.original).then(|| field.value.trim())
     }
 
     fn new(title: &'static str, target: Target, is_new: bool, fields: Vec<Field>) -> Self {
@@ -369,6 +301,7 @@ impl Form {
             target,
             is_new,
             fields,
+            stored: Value::Null,
             active: 0,
             cursor: 0,
         };
@@ -410,7 +343,7 @@ impl Form {
         }
     }
 
-    fn cycle(&mut self, step: isize) {
+    pub fn cycle(&mut self, step: isize) {
         let field = &mut self.fields[self.active];
         let count = field.choices.len() as isize;
         let current = field.choices.iter().position(|c| *c == field.value);
@@ -435,6 +368,9 @@ impl Form {
             let _ = fields::set(&mut edited, field.path, field.value.trim());
         }
         self.fields = build_fields(&edited, &server_rows(&edited.config_type));
+        for field in &mut self.fields {
+            field.original = fields::get(&self.stored, field.path);
+        }
         self.target = Target::Server(Box::new(edited));
     }
 
@@ -536,29 +472,6 @@ mod tests {
             let sample = choices.last().copied().unwrap_or("5");
             fields::set(&mut sub, path, sample).unwrap();
         }
-        let mut config = AppConfig::default();
-        for (_, _, path, choices) in SETTINGS.iter().filter(|r| r.2 != AUTOSTART) {
-            for value in choices
-                .iter()
-                .copied()
-                .chain(choices.is_empty().then_some("5"))
-            {
-                fields::set(&mut config, path, value).unwrap();
-            }
-        }
-    }
-
-    #[test]
-    fn autostart_is_not_written_to_the_config() {
-        let mut form = Form::settings(&AppConfig::default(), Autostart::Off);
-        select(&mut form, AUTOSTART);
-        press(&mut form, KeyCode::Char(' '));
-        assert_eq!(form.autostart(), Autostart::Login);
-        press(&mut form, KeyCode::Char(' '));
-        assert_eq!(form.autostart(), Autostart::Boot);
-        form.apply(&mut AppConfig::default()).unwrap();
-        form.fill_defaults();
-        assert_eq!(form.autostart(), Autostart::Off);
     }
 
     #[test]
@@ -573,5 +486,12 @@ mod tests {
         assert!(form.fields.iter().any(|f| f.path == "wg_address"));
         let address = form.fields.iter().find(|f| f.path == "address").unwrap();
         assert_eq!(address.value, "host");
+
+        let mut stored = ProfileItem::new(ConfigType::VMess, "h".into(), 443);
+        stored.remarks = "renamed elsewhere".into();
+        form.apply(&mut stored).unwrap();
+        assert_eq!(stored.address, "host");
+        assert_eq!(stored.config_type, ConfigType::WireGuard);
+        assert_eq!(stored.remarks, "renamed elsewhere");
     }
 }

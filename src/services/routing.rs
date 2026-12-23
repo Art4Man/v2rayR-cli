@@ -1,7 +1,7 @@
 //! Changes to routing rulesets, shared by the CLI and the TUI.
 
 use crate::core::{geodat, manager};
-use crate::models::app_config::DnsConfig;
+use crate::models::app_config::{DnsConfig, RoutingMode};
 use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS};
 use crate::services::storage;
 use crate::utils::{http, text::truncate};
@@ -72,6 +72,7 @@ pub fn activate(query: &str) -> Result<(RoutingRuleset, Option<&'static str>)> {
             config.dns.direct_dns = dns.to_string();
         }
         config.routing.active_ruleset = rulesets[index].id.clone();
+        config.routing.routing_mode = RoutingMode::Rule;
         Ok(new)
     })?;
     Ok((rulesets.swap_remove(index), dns))

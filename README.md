@@ -4,7 +4,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 
 ## Features
 
-- **Interactive TUI**: Servers, Subscriptions, Settings, Update and App Log tabs. Press `?` for all keys
+- **Interactive TUI**: the state of the connection is always on top, `?` lists and searches everything you can do
 - **Full CLI**: every operation is scriptable, with `table`, `json` and `plain` output
 - **Two cores**: [Xray-core](https://github.com/XTLS/Xray-core) and [sing-box](https://github.com/SagerNet/sing-box), chosen automatically, globally or per server
 - **Protocols**: VMess, VLESS (Reality, xtls-rprx-vision), Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS
@@ -91,7 +91,7 @@ v2rayr
 - shows a desktop notification when you are connected, when the server stops answering, and when it is back
 - restarts the core if it crashes, and clears the system proxy if that fails
 
-It can also replace a server that stops answering: turn on "Replace dead server" in the Settings tab, or run `v2rayr config set general.auto_switch true`. The monitor then tests your other servers, those of the same subscription first, and moves the connection to the fastest one that works. Ports, system proxy and TUN mode stay as they are. It is off by default because the new server may be in another country.
+It can also replace a server that stops answering: turn on "Switch if a server dies" in the Settings tab, or run `v2rayr config set general.auto_switch true`. The monitor then tests your other servers, those of the same subscription first, and moves the connection to the fastest one that works. Ports, system proxy and TUN mode stay as they are. It is off by default because the new server may be in another country.
 
 It ends with `v2rayr disconnect`. On Linux, notifications need `notify-send` (package `libnotify`). Turn them off with `v2rayr config set general.notifications false`.
 
@@ -106,27 +106,27 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 ## TUI keybindings
 
 | Key | Action |
-|-----|--------|
-| `?` | Show all keys |
+|---|---|
+| `?` | Everything you can do here, with search, and the same as a shell command |
 | `Tab` / `Shift+Tab` | Switch tabs |
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `g`/`G` | Move |
-| `Enter` or `c` / `d` | Connect / disconnect |
+| `Enter` / `d` | Connect / disconnect |
 | `f` | Test the marked or all shown servers and connect to the fastest |
-| `a` / `e` / `x` | Add / edit / delete (press `x` twice) |
+| `a` / `e` / `x` | Add / edit / delete, `y` confirms |
 | `Space` / `A` | Mark a server / all shown servers |
 | `n` | Group the marked servers |
 | `Ctrl+V` / `y` / `Q` | Paste / copy share link / show QR code |
-| `/` / `s` / `O` | Search / sort / keep this order |
-| `D` / `X` | Remove duplicate servers / servers that failed their last test |
-| `Ctrl+R` / `Ctrl+T` | TCP ping: selected / all |
-| `p` / `P` | Real delay: selected / all |
-| `m` | Download speed of the selected or marked servers, `m` again stops |
-| `Ctrl+P` / `i` | HTTP ping / external IP |
+| `/` / `s` / `O` | Search / change the order / keep this order |
+| `D` / `X` | Delete duplicate servers / servers that failed their last test |
+| `p` / `P` | Test by opening a page: selected / all |
+| `Ctrl+R` / `Ctrl+T` | Test only whether the port answers: selected / all |
+| `b` | Download speed of the selected or marked servers, `b` again stops |
+| `Ctrl+P` / `i` | Test this connection / which address sites see |
 | `1` `2` `3` / `R` | Rule, global, direct / choose and edit rulesets |
 | `C` | Core used for this server |
 | `t` / `S` | TUN mode / system proxy |
 | `u` / `Ctrl+U` / `U` | Update subscription / through the proxy / all |
-| `l` | Show or hide the core log |
+| `l` / `L` | Log under the list / on the whole screen |
 | `q` | Quit, the connection stays up |
 
 ## CLI commands
@@ -148,12 +148,25 @@ v2rayr config      show, set, reset, path, backup, restore
 v2rayr routing     show, set, list, create, rename, delete, import, export,
                    rule-add, rule-edit, rule-move, rule-enable, rule-disable, rule-rm
 v2rayr speed       ping (--real for a request through the server), test (connection, servers or --all)
+v2rayr logs        Sites that were opened and which way they went, --app for v2rayr itself, --follow
 v2rayr ip          Check external IP address
 v2rayr update      Update v2rayr, --auto on|off|status for automatic updates
 v2rayr tui         Launch interactive TUI (also: v2rayr without a command)
 ```
 
-Add `--output json` to any command for machine-readable output.
+### For scripts and AI agents
+
+Add `--output json` to any command: stdout then holds one JSON document, also for errors, as `{"error": {"code", "message", "hint"}}`. Progress goes to stderr. `v2rayr status --check` tests the connection. Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Works |
+| 1 | Any other error |
+| 2 | Wrong usage |
+| 3 | Not connected |
+| 4 | No traffic gets through |
+| 5 | Not found, or the name fits several |
+| 6 | This computer has no internet |
 
 ## Configuration
 
@@ -178,7 +191,7 @@ Set `V2RAYR_CONFIG_DIR` to use another one. It contains:
 
 Change settings in the Settings tab or with `v2rayr config set`, for example `v2rayr config set inbound.socks_port 1080`.
 
-The core log includes every visited host. Turn it off with `v2rayr config set logging.network_log_enabled false`.
+The log lists every site you open and stays on your computer: `l` or `L` in the TUI, or `v2rayr logs`. Turn it off with `v2rayr config set logging.network_log_enabled false`. What v2rayr itself did is in `v2rayr logs --app`, or `L` and then `Tab`.
 
 ### Sharing with the local network
 
@@ -202,7 +215,7 @@ v2rayr server prune      # test all servers and remove the ones that do not answ
 
 `prune` shows the dead servers and asks before it removes them (`--yes` for scripts, `--dry-run` to only look). The active server, groups, and servers that could not be tested are kept. Nothing is removed when no server answers, because then this computer is probably offline. Servers of a subscription come back with its next update if it still offers them; `v2rayr sub set <sub> filter <regex>` keeps them out for good.
 
-In the TUI, `f` connects to the fastest of the shown servers. To remove dead ones, test with `P`, then press `X` to mark the servers that failed and `x` to delete them.
+In the TUI, `f` connects to the fastest of the shown servers. To remove dead ones, test with `P`, then press `X`.
 
 The speed test measures one server after another, for at most 10 seconds each. **It uses up to 25 MB of data per server.** Use `--url` for a smaller file. `--all` leaves out servers that failed their last test. In the TUI, press `m` to measure the selected or marked servers.
 
@@ -222,7 +235,7 @@ v2rayr reconnect
 
 Without `--ruleset` a command changes the active ruleset. In the TUI, press `R` and then `e` to open a ruleset. Changes to the active one are applied when you leave it.
 
-`v2rayr routing import` reads a file, a URL or the clipboard, `routing export` writes a ruleset. Rule lists from v2rayN work too. Rules that need something v2rayr does not have, such as a process name or a certain server as outbound, are imported but turned off, and listed.
+`v2rayr routing import` reads a file, a URL or the clipboard, `routing export` writes a ruleset. Rule lists from v2rayN work too: export the rules there to the clipboard, then press `R` and `Ctrl+V` here. Rules that need something v2rayr does not have, such as a process name or a certain server as outbound, are imported but turned off, and listed.
 
 The built-in rulesets can be changed. Deleting one brings its original rules back.
 
@@ -255,9 +268,9 @@ v2rayr update             # install the newest version now
 v2rayr update --auto on   # check once a day while connected, off by default
 ```
 
-The switch is also in the Settings tab as "Auto-update v2rayr". Every download is checked against its SHA-256. A new version is used from the next start on; a running connection is not interrupted. Homebrew installations are updated with `brew upgrade v2rayr-cli`.
+The switch is also in the Settings tab as "Update v2rayr by itself". Every download is checked against its SHA-256. A new version is used from the next start on; a running connection is not interrupted. Homebrew installations are updated with `brew upgrade v2rayr-cli`.
 
-The geo files behind routing rules like `geosite:cn` are updated with `v2rayr core update-geo`. To do this once a week while connected, turn on "Auto-update geo files" in the Settings tab or run `v2rayr config set general.auto_update_geo true`. New files are used from the next connect on.
+The geo files behind routing rules like `geosite:cn` are updated with `v2rayr core update-geo`. To do this once a week while connected, turn on "Update geo files by itself" in the Settings tab or run `v2rayr config set general.auto_update_geo true`. New files are used from the next connect on.
 
 ## Autostart
 

@@ -2,7 +2,7 @@
 
 use crate::models::routing::{RoutingRule, RoutingRuleset};
 use crate::services::{routing, storage};
-use crate::tui::app::{App, Mode};
+use crate::tui::app::{App, Mode, Question};
 use crate::tui::form::{Form, Target};
 use crate::tui::ui::popup;
 use anyhow::{ensure, Context, Result};
@@ -20,7 +20,6 @@ pub fn mode_after(target: &Target) -> Mode {
 }
 
 pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
-    let confirmed = std::mem::take(&mut app.confirm_delete);
     let count = app.rulesets.len();
     match key.code {
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -37,13 +36,12 @@ pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
         KeyCode::Char('a') => app.name_ruleset(None, true),
         KeyCode::Char('c') => app.name_ruleset(app.open_ruleset().cloned(), true),
         KeyCode::Char('n') => app.name_ruleset(app.open_ruleset().cloned(), false),
-        KeyCode::Char('x') | KeyCode::Delete => app.delete_ruleset(confirmed),
+        KeyCode::Char('x') | KeyCode::Delete => app.ask_delete_ruleset(),
         _ => {}
     }
 }
 
 pub fn handle_rules(app: &mut App, key: KeyEvent) {
-    let confirmed = std::mem::take(&mut app.confirm_delete);
     let count = app.open_ruleset().map_or(0, |r| r.rules.len());
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match key.code {
@@ -64,7 +62,7 @@ pub fn handle_rules(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Char(' ') => app.toggle_rule(),
-        KeyCode::Char('x') | KeyCode::Delete => app.delete_rule(confirmed),
+        KeyCode::Char('x') | KeyCode::Delete => app.ask_delete_rule(),
         _ => {}
     }
 }
@@ -106,23 +104,23 @@ impl App {
         self.open_form(Form::ruleset(ruleset, copy_from, is_new));
     }
 
-    fn delete_ruleset(&mut self, confirmed: bool) {
+    fn ask_delete_ruleset(&mut self) {
         let Some(RoutingRuleset { id, remarks, .. }) = self.open_ruleset().cloned() else {
             return;
         };
-        let preset = routing::is_preset(&id);
-        if !confirmed {
-            self.confirm_delete = true;
-            self.info(match preset {
-                true => format!("Press x again to restore the original rules of '{remarks}'"),
-                false => format!("Press x again to delete '{remarks}'"),
-            });
-            return;
-        }
-        let result = routing::delete(&id).and_then(|_| self.reload_rulesets());
+        let what = match routing::is_preset(&id) {
+            true => format!("Restore the original rules of '{remarks}'"),
+            false => format!("Delete '{remarks}'"),
+        };
+        let text = format!("{what}? y yes, any other key cancels");
+        self.ask(Question::DeleteRuleset(id), text);
+    }
+
+    pub fn delete_ruleset(&mut self, id: &str) {
+        let result = routing::delete(id).and_then(|_| self.reload_rulesets());
         if self.check(result).is_some() {
-            let done = if preset { "Restored" } else { "Deleted" };
-            self.notify(format!("{} '{}'", done, remarks));
+            let preset = routing::is_preset(id);
+            self.notify(if preset { "Restored" } else { "Deleted" });
         }
     }
 
@@ -198,16 +196,15 @@ impl App {
         self.check(result);
     }
 
-    fn delete_rule(&mut self, confirmed: bool) {
+    fn ask_delete_rule(&mut self) {
         let index = self.rule_cursor.selected;
-        if self.selected_rule().is_none() {
-            return;
+        if self.selected_rule().is_some() {
+            let text = format!("Delete rule {index}? y yes, any other key cancels");
+            self.ask(Question::DeleteRule(index), text);
         }
-        if !confirmed {
-            self.confirm_delete = true;
-            self.info(format!("Press x again to delete rule {}", index));
-            return;
-        }
+    }
+
+    pub fn delete_rule(&mut self, index: usize) {
         let result = self.change_rules(|rules| {
             rules.remove(index);
         });
@@ -304,6 +301,6 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
         Constraint::Fill(3),
         Constraint::Fill(2),
     ];
-    let header = Row::new(["#", "", "Outbound", "Conditions", "Name"]).bold();
+    let header = Row::new(["#", "", "Send to", "Conditions", "Name"]).bold();
     f.render_widget(Table::new(rows, widths).header(header).block(block), area);
 }

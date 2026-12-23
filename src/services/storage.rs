@@ -2,6 +2,7 @@ use crate::models::app_config::AppConfig;
 use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
+use crate::services::monitor;
 use crate::services::speed_test::{Failure, TestResult};
 use crate::utils::fail::Fail;
 use crate::utils::paths;
@@ -100,6 +101,9 @@ pub fn dedupe_servers(keep_id: Option<&str>) -> Result<Vec<String>> {
 /// and the servers are not called dead.
 pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
     let online = results.iter().any(|(_, result)| result.is_ok());
+    if !online && monitor::is_offline() {
+        return Ok(());
+    }
     let now = Some(chrono::Utc::now().timestamp());
     let results: HashMap<&str, &TestResult> =
         results.iter().map(|(id, r)| (id.as_str(), r)).collect();
@@ -151,16 +155,15 @@ pub fn find_server(query: &str) -> Result<ProfileItem> {
     Ok(Fail::unless_single("server", query, found, describe)?.clone())
 }
 
-pub fn update_server(updated: &ProfileItem) -> Result<()> {
+pub fn modify_server<R>(id: &str, change: impl FnOnce(&mut ProfileItem) -> Result<R>) -> Result<R> {
     modify_servers(|servers| {
         let existing = servers
             .iter_mut()
-            .find(|s| s.id == updated.id)
+            .find(|s| s.id == id)
             .context("The server no longer exists")?;
-        *existing = updated.clone();
         // The change may have repaired it
         existing.test_failed = false;
-        Ok(())
+        change(existing)
     })
 }
 

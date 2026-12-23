@@ -1,10 +1,10 @@
-use crate::core::{manager, session};
+use crate::core::{manager, session::SessionInfo};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
-use crate::services::monitor::{self, Health};
+use crate::services::monitor::{self, Health, Problem};
 use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
 use crate::services::{
@@ -12,15 +12,15 @@ use crate::services::{
     system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
+use crate::tui::log::Log;
+use crate::tui::start::Start;
 use crate::tui::{input, routing as routing_view, ui};
-use crate::utils::{http, paths, text::truncate};
-use anyhow::{bail, Context, Result};
+use crate::utils::{http, paths, text::printable, text::truncate};
+use anyhow::{bail, ensure, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
@@ -30,9 +30,6 @@ use tokio::sync::Notify;
 const TICK: Duration = Duration::from_millis(100);
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(2);
-const TRAFFIC_ANIMATION: Duration = Duration::from_millis(500);
-/// Only the end of a log is read, however large it has grown.
-const LOG_TAIL_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -40,7 +37,6 @@ pub enum Tab {
     Subscriptions,
     Settings,
     Update,
-    Logs,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +47,9 @@ pub enum Mode {
     Rulesets,
     /// The rules of the ruleset selected in `Rulesets`
     Rules,
-    Help,
+    Actions,
+    Log,
+    Start,
     /// Title and QR code text
     Qr(String, String),
 }
@@ -59,6 +57,16 @@ pub enum Mode {
 pub enum Status {
     Info(String),
     Error(String),
+}
+
+/// Something only `y` does. Any other key cancels it.
+pub enum Question {
+    DeleteServers(Vec<String>),
+    DeleteSub(String),
+    DeleteRuleset(String),
+    DeleteRule(usize),
+    Reconnect,
+    SystemProxy,
 }
 
 /// Selected row of a list and the first visible one.
@@ -140,77 +148,45 @@ pub struct ComponentState {
 pub struct Connection {
     pub server_id: Option<String>,
     pub pid: u32,
-    pub core: CoreType,
+    pub session: Option<SessionInfo>,
+}
+
+impl Connection {
+    pub fn is_tun(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.tun)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Connecting,
+    Disconnecting,
+    Checking,
+    Works(u32),
+    Untested,
+    NoTraffic,
+    Offline,
+    Restarting,
+    Disconnected,
 }
 
 #[derive(Default)]
 pub struct Traffic {
-    from: (u64, u64),
-    to: (u64, u64),
-    changed: Option<Instant>,
+    totals: Option<((u64, u64), Instant)>,
+    /// Upload and download in bytes per second
+    pub speed: (u64, u64),
 }
 
 impl Traffic {
-    fn update(&mut self, to: (u64, u64)) {
-        if to != self.to {
-            self.from = self.shown();
-            self.to = to;
-            self.changed = Some(Instant::now());
-        }
-    }
-
-    fn is_moving(&self) -> bool {
-        self.changed
-            .is_some_and(|t| t.elapsed() < TRAFFIC_ANIMATION + TICK)
-    }
-
-    /// Upload and download totals, easing towards the latest measurement.
-    pub fn shown(&self) -> (u64, u64) {
-        let progress = self.changed.map_or(1.0, |t| {
-            (t.elapsed().as_secs_f64() / TRAFFIC_ANIMATION.as_secs_f64()).min(1.0)
+    fn update(&mut self, new: (u64, u64)) {
+        let now = Instant::now();
+        self.speed = self.totals.map_or((0, 0), |(old, at)| {
+            let seconds = now.duration_since(at).as_secs_f64().max(0.1);
+            let speed = |new: u64, old: u64| (new.saturating_sub(old) as f64 / seconds) as u64;
+            (speed(new.0, old.0), speed(new.1, old.1))
         });
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        let ease = |from: u64, to: u64| (from as f64 + (to as f64 - from as f64) * eased) as u64;
-        (ease(self.from.0, self.to.0), ease(self.from.1, self.to.1))
+        self.totals = Some((new, now));
     }
-}
-
-/// A log file of which only the end is kept.
-#[derive(Default)]
-pub struct LogTail {
-    seen: Option<(u64, SystemTime)>,
-    pub lines: Vec<String>,
-}
-
-impl LogTail {
-    /// Returns whether anything changed.
-    fn refresh(&mut self, path: &Path, max_lines: usize) -> bool {
-        let state = std::fs::metadata(path)
-            .ok()
-            .and_then(|m| Some((m.len(), m.modified().ok()?)));
-        if state == self.seen {
-            return false;
-        }
-        self.seen = state;
-        self.lines = read_tail(path, max_lines).unwrap_or_default();
-        true
-    }
-}
-
-fn read_tail(path: &Path, max_lines: usize) -> std::io::Result<Vec<String>> {
-    let mut file = std::fs::File::open(path)?;
-    let start = file.metadata()?.len().saturating_sub(LOG_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(LOG_TAIL_BYTES).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<String> = text
-        .lines()
-        .skip(usize::from(start > 0))
-        .map(str::to_string)
-        .collect();
-    lines.drain(..lines.len().saturating_sub(max_lines));
-    Ok(lines)
 }
 
 /// Work that must not overlap: it changes the running core.
@@ -222,8 +198,7 @@ enum Action {
 enum Msg {
     Connected(ProfileItem, Result<manager::Session>),
     Disconnected(Result<bool>),
-    /// Running core, its health, and whether the monitor runs
-    Alive(Option<(CoreType, u32)>, Option<Health>, bool),
+    Alive(Alive),
     Traffic(u64, (u64, u64)),
     Latency(String, TestResult),
     LatencyDone,
@@ -235,16 +210,37 @@ enum Msg {
     InstallDone(Component, Result<String>),
     SubUpdated(String, Result<usize>),
     SubsDone,
+    Working(String),
     Notice(Result<String>),
+}
+
+#[derive(PartialEq)]
+struct Alive {
+    running: Option<(CoreType, u32)>,
+    health: Option<Health>,
+    problem: Option<Problem>,
+    monitored: bool,
+}
+
+impl Alive {
+    fn look() -> Self {
+        Self {
+            running: manager::get_running_core(),
+            health: Health::load(),
+            problem: Problem::load(),
+            monitored: monitor::is_running(),
+        }
+    }
 }
 
 pub struct App {
     pub tab: Tab,
     pub mode: Mode,
     pub should_quit: bool,
+    pub force_quit: bool,
     pub config: AppConfig,
     /// State of the list files when they were read
-    loaded: [Option<SystemTime>; 2],
+    loaded: [Option<SystemTime>; 4],
     pub autostart: Autostart,
     pub servers: Vec<ProfileItem>,
     server_index: HashMap<String, usize>,
@@ -259,6 +255,10 @@ pub struct App {
     pub server_cursor: Cursor,
     pub sub_cursor: Cursor,
     pub settings_cursor: Cursor,
+    pub settings_search: String,
+    pub open_groups: HashSet<&'static str>,
+    pub action_search: String,
+    pub action_cursor: Cursor,
     pub component_cursor: Cursor,
     pub ruleset_cursor: Cursor,
     pub rule_cursor: Cursor,
@@ -270,34 +270,39 @@ pub struct App {
     form_needs_terminal: bool,
     pub status: Option<Status>,
     status_expires: Option<Instant>,
-    pub confirm_delete: bool,
+    pub question: Option<(Question, String)>,
     pub connection: Option<Connection>,
     /// What the connection monitor found last
     pub health: Option<Health>,
+    pub problem: Option<Problem>,
+    monitored: bool,
     queued: Option<Action>,
-    busy: bool,
+    /// Name of the server while connecting, empty while disconnecting
+    pub busy: Option<String>,
+    header_age: Option<String>,
     pub traffic: Traffic,
     /// Increased to stop the traffic thread of an earlier connection
     traffic_generation: Arc<AtomicU64>,
     /// Test results that are not a number: running, timeout, or an error
     pub test_notes: HashMap<String, String>,
     testing: Option<Vec<(String, TestResult)>>,
+    testing_total: usize,
     /// Whether download speeds are being measured
     measuring: bool,
     /// Ends the running test
     stop_test: Arc<Notify>,
     /// The last test that started cores
     test_thread: Option<JoinHandle<()>>,
-    /// Connect to the best server once the running test is done
-    connect_fastest: bool,
+    /// Connect to the best server once the running test is done, unless another program
+    /// started a connection since this time
+    connect_fastest: Option<Option<i64>>,
     pub components: [ComponentState; 3],
     updating_subs: bool,
     sub_attempts: HashMap<String, Instant>,
-    pub core_log: LogTail,
-    pub app_log: LogTail,
-    /// Lines scrolled up from the end of the app log
-    pub app_log_scroll: usize,
-    pub show_core_log: bool,
+    pub log: Log,
+    pub show_log: bool,
+    pub log_fits: bool,
+    pub start: Start,
     last_log_read: Option<Instant>,
     dirty: bool,
     tx: mpsc::Sender<Msg>,
@@ -314,11 +319,18 @@ pub fn run() -> Result<()> {
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     app.end_test();
+    if let Some(name) = app.connected_name() {
+        println!(
+            "Still connected to {}. Stop it with: v2rayr disconnect",
+            name
+        );
+    }
     result
 }
 
 fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-    while !app.should_quit {
+    // Stopping halfway through a connect or disconnect would leave parts of it behind
+    while !app.should_quit || (app.is_working() && !app.force_quit) {
         if app.dirty {
             app.dirty = false;
             terminal.draw(|frame| ui::draw(frame, app))?;
@@ -397,7 +409,7 @@ impl App {
             tab: Tab::Servers,
             mode: Mode::Normal,
             should_quit: false,
-            show_core_log: config.logging.network_log_enabled,
+            force_quit: false,
             config,
             loaded: Default::default(),
             servers: Vec::new(),
@@ -408,10 +420,14 @@ impl App {
             visible: Vec::new(),
             marked: HashSet::new(),
             search: String::new(),
-            sort: SortMode::default(),
+            sort: SortMode::Latency,
             server_cursor: Cursor::default(),
             sub_cursor: Cursor::default(),
             settings_cursor: Cursor::default(),
+            settings_search: String::new(),
+            open_groups: HashSet::new(),
+            action_search: String::new(),
+            action_cursor: Cursor::default(),
             component_cursor: Cursor::default(),
             ruleset_cursor: Cursor::default(),
             rule_cursor: Cursor::default(),
@@ -420,36 +436,49 @@ impl App {
             form: None,
             status: None,
             status_expires: None,
-            confirm_delete: false,
+            question: None,
             connection: None,
             health: None,
+            problem: None,
+            monitored: false,
             queued: None,
-            busy: false,
+            busy: None,
+            header_age: None,
             traffic: Traffic::default(),
             traffic_generation: Arc::default(),
             test_notes: HashMap::new(),
             testing: None,
+            testing_total: 0,
             measuring: false,
             stop_test: Arc::default(),
             test_thread: None,
-            connect_fastest: false,
+            connect_fastest: None,
             components: Default::default(),
             updating_subs: false,
             sub_attempts: HashMap::new(),
-            core_log: LogTail::default(),
-            app_log: LogTail::default(),
-            app_log_scroll: 0,
+            log: Log::default(),
+            show_log: false,
+            log_fits: true,
+            start: Start::default(),
             last_log_read: None,
             dirty: true,
             tx,
             rx,
         };
         app.reload()?;
+        app.select_active();
+        if app.servers.is_empty() && app.subscriptions.is_empty() {
+            app.mode = Mode::Start;
+        }
         Ok(app)
     }
 
     fn start_background_work(&mut self) {
-        if let Some((core, pid)) = manager::get_running_core() {
+        let now = Alive::look();
+        self.health = now.health;
+        self.problem = now.problem;
+        self.monitored = now.monitored;
+        if let Some((core, pid)) = now.running {
             self.attach(self.config.general.active_server_id.clone(), core, pid);
         }
         for component in COMPONENTS {
@@ -457,9 +486,7 @@ impl App {
         }
         self.spawn(|tx| loop {
             std::thread::sleep(LIVENESS_INTERVAL);
-            let running = manager::get_running_core();
-            let alive = Msg::Alive(running, Health::load(), monitor::is_running());
-            if tx.send(alive).is_err() {
+            if tx.send(Msg::Alive(Alive::look())).is_err() {
                 break;
             }
         });
@@ -503,8 +530,39 @@ impl App {
         }
     }
 
+    pub fn ask(&mut self, question: Question, text: impl Into<String>) {
+        self.question = Some((question, text.into()));
+        self.dirty = true;
+    }
+
+    pub fn answer(&mut self, yes: bool) {
+        let Some((question, _)) = self.question.take() else {
+            return;
+        };
+        if !yes {
+            let text = match question {
+                Question::Reconnect => "Saved. Used from the next connection on",
+                Question::SystemProxy => "The system proxy stays off. S turns it on",
+                _ => "Nothing was deleted",
+            };
+            return self.notify(text);
+        }
+        match question {
+            Question::DeleteServers(ids) => self.delete_servers(&ids),
+            Question::DeleteSub(id) => self.delete_sub(&id),
+            Question::DeleteRuleset(id) => self.delete_ruleset(&id),
+            Question::DeleteRule(index) => self.delete_rule(index),
+            Question::Reconnect => self.reconnect("Settings changed"),
+            Question::SystemProxy => self.toggle_system_proxy(),
+        }
+    }
+
     pub fn dismiss(&mut self) {
-        self.confirm_delete = false;
+        self.settings_search.clear();
+        if !self.search.is_empty() && self.status.is_none() && self.marked.is_empty() {
+            self.search.clear();
+            self.update_visible();
+        }
         self.status = None;
         self.marked.clear();
     }
@@ -549,7 +607,7 @@ impl App {
     /// Shows what the monitor or another program changed, unless the user is in the middle
     /// of something.
     fn reload_changes(&mut self) {
-        let idle = self.mode == Mode::Normal && !self.confirm_delete && self.testing.is_none();
+        let idle = self.mode == Mode::Normal && self.testing.is_none();
         if idle && self.loaded != list_versions() {
             self.dirty = true;
             self.reload_or_report();
@@ -614,69 +672,93 @@ impl App {
         self.sub_cursor.clamp(self.sub_tree.len());
     }
 
-    fn modify_config(&mut self, change: impl FnOnce(&mut AppConfig)) -> bool {
-        let result = storage::modify_config(|config| {
-            change(config);
-            config.validate()?;
-            Ok(config.clone())
-        });
-        match self.check(result) {
-            Some(config) => {
-                self.config = config;
-                true
-            }
-            None => false,
+    fn select_active(&mut self) {
+        let active = self.config.general.active_server_id.as_deref();
+        let is_active = |i: &usize| Some(self.servers[*i].id.as_str()) == active;
+        if let Some(row) = self.visible.iter().position(is_active) {
+            self.server_cursor.selected = row;
         }
+    }
+
+    /// Returns whether that changed anything.
+    pub fn modify_config_or_fail(
+        &mut self,
+        change: impl FnOnce(&mut AppConfig) -> Result<()>,
+    ) -> Result<bool> {
+        let (old, new) = storage::modify_config(|config| {
+            let old = config.clone();
+            change(config)?;
+            config.validate()?;
+            Ok((old, config.clone()))
+        })?;
+        self.config = new;
+        Ok(serde_json::to_value(old)? != serde_json::to_value(&self.config)?)
+    }
+
+    fn modify_config(&mut self, change: impl FnOnce(&mut AppConfig)) -> bool {
+        let result = self.modify_config_or_fail(|config| {
+            change(config);
+            Ok(())
+        });
+        self.check(result).is_some()
     }
 
     // --- Navigation ---
 
     pub fn switch_tab(&mut self, forward: bool) {
-        let mut tabs = vec![Tab::Servers, Tab::Subscriptions, Tab::Settings, Tab::Update];
-        if self.config.logging.app_log {
-            tabs.push(Tab::Logs);
-        }
+        let tabs = [Tab::Servers, Tab::Subscriptions, Tab::Settings, Tab::Update];
         let current = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
         let step = if forward { 1 } else { tabs.len() - 1 };
         self.tab = tabs[(current + step) % tabs.len()];
-        self.confirm_delete = false;
-        self.last_log_read = None;
     }
 
-    fn cursor(&mut self) -> Option<(&mut Cursor, usize)> {
-        let settings = || {
-            Form::settings(&AppConfig::default(), self.autostart)
-                .fields
-                .len()
-        };
+    fn cursor(&mut self) -> (&mut Cursor, usize) {
         match self.tab {
-            Tab::Servers => Some((&mut self.server_cursor, self.visible.len())),
-            Tab::Subscriptions => Some((&mut self.sub_cursor, self.sub_tree.len())),
-            Tab::Settings => Some((&mut self.settings_cursor, settings())),
-            Tab::Update => Some((&mut self.component_cursor, COMPONENTS.len())),
-            Tab::Logs => None,
+            Tab::Servers => (&mut self.server_cursor, self.visible.len()),
+            Tab::Subscriptions => (&mut self.sub_cursor, self.sub_tree.len()),
+            Tab::Settings => {
+                let count = self.setting_rows().len();
+                (&mut self.settings_cursor, count)
+            }
+            Tab::Update => (&mut self.component_cursor, COMPONENTS.len()),
         }
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
-        self.confirm_delete = false;
-        match self.cursor() {
-            Some((cursor, len)) => cursor.step(delta, len),
-            None => self.scroll_log(delta),
-        }
+        let (cursor, len) = self.cursor();
+        cursor.step(delta, len);
     }
 
     pub fn page_cursor(&mut self, delta: isize) {
-        self.confirm_delete = false;
-        match self.cursor() {
-            Some((cursor, len)) => cursor.page(delta, len),
-            None => self.scroll_log(delta),
+        let (cursor, len) = self.cursor();
+        cursor.page(delta, len);
+    }
+
+    pub fn toggle_log(&mut self) {
+        match self.log_fits {
+            true => self.show_log = !self.show_log,
+            false => self.mode = Mode::Log,
         }
     }
 
-    fn scroll_log(&mut self, delta: isize) {
-        let last = self.app_log.lines.len().saturating_sub(1);
-        self.app_log_scroll = self.app_log_scroll.saturating_add_signed(-delta).min(last);
+    pub fn open_actions(&mut self) {
+        self.action_search.clear();
+        self.action_cursor = Cursor::default();
+        self.mode = Mode::Actions;
+    }
+
+    pub fn search_text(&mut self) -> &mut String {
+        match self.tab {
+            Tab::Settings => &mut self.settings_search,
+            _ => &mut self.search,
+        }
+    }
+
+    pub fn search_changed(&mut self) {
+        match self.tab {
+            Tab::Settings => self.settings_cursor = Cursor::default(),
+            _ => self.update_visible(),
+        }
     }
 
     // --- Selection ---
@@ -777,7 +859,6 @@ impl App {
     pub fn connect_selected(&mut self) {
         match self.selected_server().cloned() {
             Some(server) => {
-                self.info(format!("Connecting to '{}'...", server.label()));
                 self.connect_to(server);
             }
             None => self.error("No server selected"),
@@ -786,8 +867,76 @@ impl App {
 
     fn connect_to(&mut self, server: ProfileItem) {
         // The latest choice counts, not that of a test still running
-        self.connect_fastest = false;
+        self.connect_fastest = None;
+        self.status = None;
         self.queued = Some(Action::Connect(server));
+    }
+
+    fn started_at(&self) -> Option<i64> {
+        SessionInfo::load().map(|s| s.started_at)
+    }
+
+    pub fn connected_name(&self) -> Option<String> {
+        let connection = self.connection.as_ref()?;
+        let server = connection.server_id.as_ref().and_then(|id| self.server(id));
+        let name = server.map(ProfileItem::label);
+        let name = name.or_else(|| Some(connection.session.as_ref()?.server.clone()));
+        Some(printable(&name.unwrap_or_else(|| "a server".to_string())))
+    }
+
+    pub fn is_connected_to(&self, server: &ProfileItem) -> bool {
+        let id = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
+        id == Some(&server.id)
+    }
+
+    pub fn phase(&self) -> Phase {
+        let can_check = |c: &Connection| c.session.as_ref().is_none_or(|s| s.can_check);
+        match (&self.busy, &self.connection, &self.health) {
+            (Some(name), _, _) if name.is_empty() => Phase::Disconnecting,
+            (Some(_), _, _) => Phase::Connecting,
+            (None, None, _) if self.monitored => Phase::Restarting,
+            (None, None, _) => Phase::Disconnected,
+            (None, Some(c), _) if !can_check(c) => Phase::Untested,
+            (None, Some(_), None) if self.monitored => Phase::Checking,
+            (None, Some(_), None) => Phase::Untested,
+            (None, Some(_), Some(health)) => match health.delay_ms {
+                Some(ms) => Phase::Works(ms),
+                None if health.offline => Phase::Offline,
+                None => Phase::NoTraffic,
+            },
+        }
+    }
+
+    pub fn is_outdated(&self) -> bool {
+        let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
+        session.is_some_and(|s| s.is_outdated(&self.config, &self.rulesets))
+    }
+
+    pub fn has_last_server(&self) -> bool {
+        let id = self.config.general.active_server_id.as_deref();
+        id.is_some_and(|id| {
+            self.server(id).is_some()
+                || subscription::replacement(id, &self.config, &self.servers).is_some()
+        })
+    }
+
+    pub fn route_text(&self, config: &AppConfig) -> String {
+        let active = &config.routing.active_ruleset;
+        let ruleset = self.rulesets.iter().find(|r| r.id == *active);
+        match (config.routing.routing_mode, ruleset) {
+            (RoutingMode::Global, _) => "Everything goes through the server".to_string(),
+            (RoutingMode::Direct, _) => "Nothing goes through the server".to_string(),
+            (RoutingMode::Rule, None) => "Rules: none".to_string(),
+            (RoutingMode::Rule, Some(ruleset)) => {
+                match RoutingRuleset::presets().iter().position(|p| p == ruleset) {
+                    Some(0) => "Chinese sites go direct".to_string(),
+                    Some(1) => "Iranian sites go direct".to_string(),
+                    Some(2) => "Russian sites go direct".to_string(),
+                    Some(_) => "Everything goes through the server".to_string(),
+                    None => format!("Rules: {}", truncate(&printable(&ruleset.remarks), 24)),
+                }
+            }
+        }
     }
 
     /// Tests the marked servers, or all shown ones, and connects to the fastest.
@@ -795,19 +944,20 @@ impl App {
         if !self.is_testing() {
             let marked = self.tab == Tab::Servers && !self.marked.is_empty();
             self.test_servers(!marked, true);
-            self.connect_fastest = self.testing.is_some();
+            if self.testing.is_some() {
+                self.connect_fastest = Some(self.started_at());
+            }
         } else {
             self.notify("A test is already running");
         }
     }
 
     pub fn disconnect(&mut self) {
-        if self.connection.is_none() && !self.busy {
+        if self.connection.is_none() && self.busy.is_none() && !self.monitored {
             self.error("Not connected");
             return;
         }
-        self.info("Disconnecting...");
-        self.connect_fastest = false;
+        self.connect_fastest = None;
         self.queued = Some(Action::Disconnect);
     }
 
@@ -826,15 +976,19 @@ impl App {
         });
         match server {
             Some(server) => {
-                self.info(message);
                 self.connect_to(server);
+                self.notify(message);
             }
             None => self.notify(reason),
         }
     }
 
+    fn is_working(&self) -> bool {
+        self.busy.is_some() || self.queued.is_some()
+    }
+
     fn next_action(&mut self) -> Option<Action> {
-        if self.busy {
+        if self.busy.is_some() {
             return None;
         }
         self.queued.take()
@@ -846,13 +1000,17 @@ impl App {
     }
 
     fn start_action(&mut self, action: Action) {
-        self.busy = true;
+        self.busy = Some(match &action {
+            Action::Connect(server) => printable(&server.label()),
+            Action::Disconnect => String::new(),
+        });
+        self.dirty = true;
         match action {
             Action::Connect(server) => {
                 let config = self.config.clone();
                 self.spawn(move |tx| {
                     let progress = |message| {
-                        let _ = tx.send(Msg::Notice(Ok(message)));
+                        let _ = tx.send(Msg::Working(message));
                     };
                     let result =
                         block_on(core_updater::install_missing(&server, &config, progress))
@@ -869,15 +1027,18 @@ impl App {
     }
 
     fn attach(&mut self, server_id: Option<String>, core: CoreType, pid: u32) {
+        let session = SessionInfo::load();
+        let used = session.as_ref().map(|s| s.server_id.clone());
+        let port = session.as_ref().and_then(|s| s.stats_port);
         self.connection = Some(Connection {
-            server_id,
+            server_id: used.filter(|id| !id.is_empty()).or(server_id),
             pid,
-            core,
+            session,
         });
         self.traffic = Traffic::default();
         let generation = self.traffic_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let current = self.traffic_generation.clone();
-        let port = self.config.core.stats_api_port;
+        let Some(port) = port else { return };
         self.spawn(move |tx| {
             let _ = block_on(async {
                 let client = http::client(None)?
@@ -903,8 +1064,18 @@ impl App {
         self.traffic_generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn handle_alive(&mut self, running: Option<(CoreType, u32)>) {
-        if self.busy {
+    fn handle_alive(&mut self, now: Alive) {
+        let running = now.running;
+        self.dirty |= self.health != now.health
+            || self.problem != now.problem
+            || self.monitored != now.monitored;
+        self.health = now.health;
+        self.problem = now.problem;
+        self.monitored = now.monitored;
+        let age = self.health.as_ref().map(ui::checked);
+        self.dirty |= age != self.header_age;
+        self.header_age = age;
+        if self.busy.is_some() {
             return;
         }
         match (running, &self.connection) {
@@ -913,15 +1084,19 @@ impl App {
                 // Connected from another terminal
                 self.reload_or_report();
                 self.attach(self.config.general.active_server_id.clone(), core, pid);
-                self.notify("Connected");
+                self.notify("Connected from another window");
             }
-            (None, Some(connection)) => {
+            (None, Some(_)) if SessionInfo::load().is_none() && self.problem.is_none() => {
+                self.detach();
+                self.notify("Disconnected from another window");
+            }
+            (None, Some(_)) => {
                 let reason = manager::fatal_error(&paths::xray_log_file()).unwrap_or_default();
-                let next = match monitor::is_running() {
-                    true => "stopped, restarting it...",
-                    false => "stopped.",
+                let next = match self.monitored {
+                    true => "The core stopped, starting it again.",
+                    false => "The core stopped.",
                 };
-                let message = format!("Connection lost: {} {} {}", connection.core, next, reason);
+                let message = format!("Connection lost. {} {}", next, reason);
                 self.detach();
                 self.error(message);
                 self.spawn(|_| manager::cleanup_after_crash());
@@ -932,8 +1107,10 @@ impl App {
 
     pub fn toggle_tun(&mut self) {
         if self.modify_config(|c| c.general.tun_mode = !c.general.tun_mode) {
-            let state = on_off(self.config.general.tun_mode);
-            self.reconnect(&format!("TUN mode {}", state));
+            self.reconnect(match self.config.general.tun_mode {
+                true => "TUN is on: every program uses the connection",
+                false => "TUN is off",
+            });
         }
     }
 
@@ -943,7 +1120,7 @@ impl App {
             return;
         }
         if wanted && self.connection.is_none() {
-            self.notify("System proxy will be set when you connect");
+            self.notify("Browsers will use the connection as soon as you connect");
             return;
         }
         let ports = (
@@ -956,7 +1133,10 @@ impl App {
                 true => system_proxy::enable(ports.0, ports.1),
                 false => system_proxy::disable_if_ours().map(|_| ()),
             };
-            let result = result.map(|_| format!("System proxy {}", on_off(wanted)));
+            let result = result.map(|_| match wanted {
+                true => "System proxy is on: browsers use the connection".to_string(),
+                false => "System proxy is off".to_string(),
+            });
             let _ = tx.send(Msg::Notice(result));
         });
     }
@@ -965,7 +1145,7 @@ impl App {
         if self.config.routing.routing_mode != mode
             && self.modify_config(|c| c.routing.routing_mode = mode)
         {
-            self.reconnect(&format!("Routing: {}", mode));
+            self.reconnect(&self.route_text(&self.config));
         }
     }
 
@@ -1023,12 +1203,6 @@ impl App {
                 }
                 None => None,
             },
-            Tab::Settings => {
-                self.autostart = autostart::state();
-                let mut form = Form::settings(&self.config, self.autostart);
-                form.focus(self.settings_cursor.selected);
-                Some(form)
-            }
             _ => None,
         };
         self.enter_form();
@@ -1048,9 +1222,8 @@ impl App {
     }
 
     pub fn save_form(&mut self) {
-        let is_settings = |f: &&Form| matches!(f.target, Target::Settings);
-        let settings = self.form.as_ref().filter(is_settings);
-        self.form_needs_terminal = settings.is_some_and(|f| f.autostart() != autostart::state());
+        let wanted = self.form.as_ref().and_then(Form::autostart);
+        self.form_needs_terminal = wanted.is_some_and(|a| a != autostart::state());
         if !self.form_needs_terminal {
             self.write_form();
         }
@@ -1063,49 +1236,63 @@ impl App {
         let result = match &form.target {
             Target::Server(server) => self.save_server(&form, (**server).clone()),
             Target::Subscription(sub) => self.save_subscription(&form, (**sub).clone()),
-            Target::Settings => self.save_settings(&form),
+            Target::Setting => self.save_setting(&form),
             Target::Ruleset { .. } => self.save_ruleset(&form),
             Target::Rule { .. } => self.save_rule(&form),
         };
         match result {
-            Ok(()) => self.mode = routing_view::mode_after(&form.target),
+            Ok(()) if self.mode == Mode::Form && self.form.is_none() => {
+                self.mode = routing_view::mode_after(&form.target);
+            }
+            Ok(()) => {}
             Err(e) => {
                 self.error(format!("{:#}", e));
-                self.form = Some(form);
+                if self.mode == Mode::Form {
+                    self.form = Some(form);
+                }
             }
         }
     }
 
-    fn save_server(&mut self, form: &Form, mut server: ProfileItem) -> Result<()> {
-        form.apply(&mut server)?;
-        if server.config_type != ConfigType::Group {
-            if server.address.is_empty() {
-                bail!("Address is required");
+    fn save_server(&mut self, form: &Form, server: ProfileItem) -> Result<()> {
+        let front = form.changed("via").filter(|query| !query.is_empty());
+        let front = front.map(storage::find_server).transpose();
+        let front = front.context("Connect through")?;
+        let change = |server: &mut ProfileItem| {
+            form.apply(server)?;
+            if server.config_type != ConfigType::Group {
+                ensure!(!server.address.is_empty(), "Address is required");
+                ensure!(server.port != 0, "Port must not be 0");
             }
-            if server.port == 0 {
-                bail!("Port must not be 0");
+            if let Some(front) = front {
+                let usable = front.id != server.id && front.config_type != ConfigType::Group;
+                ensure!(
+                    usable,
+                    "'{}' cannot be used as a front server",
+                    front.label()
+                );
+                server.via = Some(front.id);
             }
-        }
-        if let Some(query) = &server.via {
-            let front = storage::find_server(query).context("Connect through")?;
-            if front.id == server.id || front.config_type == ConfigType::Group {
-                bail!("'{}' cannot be used as a front server", front.label());
-            }
-            server.via = Some(front.id);
-        }
-        server.updated_at = chrono::Utc::now().timestamp();
-        let label = server.label();
+            server.updated_at = chrono::Utc::now().timestamp();
+            Ok(server.label())
+        };
         let id = server.id.clone();
-        if form.is_new {
+        let label = if form.is_new {
+            let mut server = server;
+            let label = change(&mut server)?;
             storage::add_servers(vec![server])?;
+            label
         } else {
-            storage::update_server(&server)?;
-        }
+            storage::modify_server(&id, change)?
+        };
         app_logger::info("server_saved", &label);
         self.reload()?;
         let connected = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
         if connected == Some(&id) {
-            self.reconnect(&format!("Saved '{}'", label));
+            self.ask(
+                Question::Reconnect,
+                "Saved. It is used after a reconnect. Reconnect now? y yes, any other key later",
+            );
         } else {
             self.notify(format!("Saved '{}'", label));
         }
@@ -1127,7 +1314,12 @@ impl App {
         if form.is_new {
             storage::add_subscription(sub.clone())?;
         } else {
-            storage::modify_subscription(&sub.id, |s| *s = sub.clone())?;
+            let mut result = Ok(());
+            storage::modify_subscription(&sub.id, |s| {
+                result = form.apply(s);
+                s.remarks = sub.remarks.clone();
+            })?;
+            result?;
         }
         self.reload()?;
         self.notify(format!("Saved '{}'", sub.remarks));
@@ -1137,109 +1329,67 @@ impl App {
         Ok(())
     }
 
-    fn save_settings(&mut self, form: &Form) -> Result<()> {
-        let old = session::settings(&self.config, &self.rulesets);
-        let mut draft = self.config.clone();
-        form.apply(&mut draft)?;
-        draft.validate()?;
-        let wanted = form.autostart();
-        let active = draft.general.active_server_id.as_deref();
-        let has_server = active.is_some_and(|id| {
-            self.server(id).is_some()
-                || subscription::replacement(id, &draft, &self.servers).is_some()
-        });
-        if wanted != autostart::state() {
-            if wanted != Autostart::Off && !has_server {
-                bail!("Connect to a server once first, it is the one used by autostart");
-            }
-            autostart::set(wanted)?;
-        }
-        self.autostart = wanted;
-        self.config = storage::modify_config(|config| {
-            form.apply(config)?;
-            config.validate()?;
-            Ok(config.clone())
-        })?;
-        app_logger::set_enabled(self.config.logging.app_log);
-        app_logger::info("settings_saved", "Settings saved");
-        self.show_core_log &= self.config.logging.network_log_enabled;
-        self.settings_cursor.selected = form.active;
-        let message = match wanted != Autostart::Off && self.config.general.tun_mode {
-            true => "Settings saved. Autostart cannot start TUN mode, it needs your password",
-            false => "Settings saved",
-        };
-        if session::settings(&self.config, &self.rulesets) != old {
-            self.reconnect(message);
-        } else {
-            self.notify(message);
-        }
-        Ok(())
-    }
-
-    /// Puts the default values into the open settings form, without saving them.
-    pub fn fill_default_settings(&mut self) {
-        if let Some(form) = &mut self.form {
-            form.fill_defaults();
-            self.info("Default values filled in. Save to keep them, Esc to cancel");
-        }
-    }
-
-    /// Returns whether a delete question was open.
-    pub fn cancel_delete(&mut self) -> bool {
-        let asked = std::mem::take(&mut self.confirm_delete);
-        if asked {
-            self.info("Nothing was deleted");
-        }
-        asked
-    }
-
     pub fn delete_selected(&mut self) {
         let servers = self.chosen_servers();
-        let sub = match self.tab {
-            Tab::Subscriptions => self.selected_sub().cloned(),
-            _ => None,
+        let (question, what) = match servers.as_slice() {
+            [] => match self
+                .selected_sub()
+                .filter(|_| self.tab == Tab::Subscriptions)
+            {
+                Some(sub) => (
+                    Question::DeleteSub(sub.id.clone()),
+                    format!("'{}' and its servers", truncate(&sub.remarks, 30)),
+                ),
+                None => return,
+            },
+            [server] => (
+                Question::DeleteServers(vec![server.id.clone()]),
+                format!("'{}'", truncate(&server.label(), 30)),
+            ),
+            servers => (
+                Question::DeleteServers(servers.iter().map(|s| s.id.clone()).collect()),
+                format!("{} servers", servers.len()),
+            ),
         };
-        let what = match (&sub, servers.as_slice()) {
-            // On a server row of the tree only that server is deleted
-            (_, [server]) => format!("'{}'", server.label()),
-            (_, [_, ..]) => format!("{} servers", servers.len()),
-            (Some(sub), []) => format!("'{}' and its servers", sub.remarks),
-            (None, []) => return,
-        };
-        if !self.confirm_delete {
-            self.confirm_delete = true;
-            self.info(format!(
-                "Press x again to delete {}, any other key cancels",
-                what
-            ));
-            return;
-        }
-        self.confirm_delete = false;
+        self.ask(
+            question,
+            format!("Delete {}? y yes, any other key cancels", what),
+        );
+    }
 
-        let connected = self.connection.as_ref().and_then(|c| c.server_id.clone());
-        let affects_connection = connected.is_some_and(|id| {
-            servers.iter().any(|s| s.id == id)
-                || (servers.is_empty()
-                    && self.server(&id).and_then(|s| s.subscription_id.as_ref())
-                        == sub.as_ref().map(|s| &s.id))
-        });
-        if affects_connection {
-            self.error("The connected server cannot be deleted. Disconnect first");
+    fn is_in_use(&mut self, matches: impl Fn(&ProfileItem) -> bool) -> bool {
+        let id = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
+        let in_use = id.and_then(|id| self.server(id)).is_some_and(matches);
+        if in_use {
+            self.error("The connected server cannot be deleted. Disconnect first with d");
+        }
+        in_use
+    }
+
+    fn delete_servers(&mut self, ids: &[String]) {
+        if self.is_in_use(|server| ids.contains(&server.id)) {
             return;
         }
-        let ids: Vec<String> = servers.into_iter().map(|s| s.id).collect();
-        let result = match sub {
-            Some(sub) if ids.is_empty() => storage::remove_subscription(&sub.id).map(|_| ()),
-            _ => storage::remove_servers(&ids).map(|_| ()),
-        };
-        if self.check(result).is_some() {
+        let result = storage::remove_servers(ids);
+        if let Some(count) = self.check(result) {
+            self.marked.clear();
             self.reload_or_report();
-            self.notify(format!("Deleted {}", what));
+            self.notify(format!("Deleted {}", count_of(count, "server")));
         }
     }
 
-    /// Marks the shown servers that failed their last test, for `delete_selected`.
-    pub fn mark_dead(&mut self) {
+    fn delete_sub(&mut self, id: &str) {
+        if self.is_in_use(|server| server.subscription_id.as_deref() == Some(id)) {
+            return;
+        }
+        let result = storage::remove_subscription(id);
+        if self.check(result).is_some() {
+            self.reload_or_report();
+            self.notify("Deleted the subscription and its servers");
+        }
+    }
+
+    pub fn delete_dead(&mut self) {
         let connected = self.connection.as_ref().and_then(|c| c.server_id.clone());
         let active = self.config.general.active_server_id.clone();
         let in_use: Vec<String> = connected.into_iter().chain(active).collect();
@@ -1250,16 +1400,16 @@ impl App {
             .collect();
         let mut dead = speed_test::dead_servers(&self.servers, &in_use);
         dead.retain(|s| shown.contains(s.id.as_str()));
-        self.marked = dead.into_iter().map(|s| s.id.clone()).collect();
-        self.confirm_delete = !self.marked.is_empty();
-        if self.marked.is_empty() {
-            self.notify("No shown server failed its last test. Test them with P first");
-        } else {
-            self.info(format!(
-                "x: delete {} dead servers (updates may restore them), Esc: keep",
-                self.marked.len()
-            ));
+        if dead.is_empty() {
+            self.notify("No shown server failed its last test. P tests them");
+            return;
         }
+        let ids: Vec<String> = dead.into_iter().map(|s| s.id.clone()).collect();
+        let text = format!(
+            "Delete {} that failed? y yes, any other key cancels",
+            count_of(ids.len(), "server")
+        );
+        self.ask(Question::DeleteServers(ids), text);
     }
 
     pub fn remove_duplicates(&mut self) {
@@ -1292,18 +1442,18 @@ impl App {
     }
 
     pub fn cycle_core(&mut self) {
-        let Some(mut server) = self.selected_server().cloned() else {
+        let Some(id) = self.selected_server().map(|s| s.id.clone()) else {
             return;
         };
-        server.core_override = match server.core_override {
-            None => Some(CoreType::Xray),
-            Some(core) => core.next(),
-        };
-        let label = server
-            .core_override
-            .map_or("automatic".to_string(), |c| c.to_string());
-        let result = storage::update_server(&server);
-        if self.check(result).is_some() {
+        let result = storage::modify_server(&id, |server| {
+            server.core_override = match server.core_override {
+                None => Some(CoreType::Xray),
+                Some(core) => core.next(),
+            };
+            let core = server.core_override;
+            Ok(core.map_or("automatic".to_string(), |c| c.to_string()))
+        });
+        if let Some(label) = self.check(result) {
             self.reload_or_report();
             self.notify(format!("Core: {}", label));
         }
@@ -1339,6 +1489,10 @@ impl App {
             .any(|scheme| text.trim().starts_with(scheme));
         let result = match self.tab {
             _ if self.mode == Mode::Rulesets => self.import_rulesets(text),
+            _ if text.contains("outboundTag") && !text.contains("\"outbounds\"") => {
+                self.open_rulesets();
+                self.import_rulesets(text)
+            }
             Tab::Servers if !is_url => self.import_servers(text),
             Tab::Servers | Tab::Subscriptions => {
                 let sub = SubItem::new(text.trim().to_string(), String::new());
@@ -1351,21 +1505,18 @@ impl App {
 
     fn import_servers(&mut self, text: &str) -> Result<()> {
         if let Some((core, json)) = raw_config(text) {
-            let mut server = self
+            let server = self
                 .selected_server()
-                .cloned()
                 .context("Select the server this core config belongs to")?;
-            match core {
-                CoreType::Singbox => server.raw_singbox = Some(json),
-                _ => server.raw_xray = Some(json),
-            }
-            storage::update_server(&server)?;
+            let label = storage::modify_server(&server.id.clone(), |server| {
+                match core {
+                    CoreType::Singbox => server.raw_singbox = Some(json),
+                    _ => server.raw_xray = Some(json),
+                }
+                Ok(server.label())
+            })?;
             self.reload()?;
-            self.notify(format!(
-                "Custom {} config set for '{}'",
-                core,
-                server.label()
-            ));
+            self.notify(format!("Custom {} config set for '{}'", core, label));
             return Ok(());
         }
 
@@ -1378,9 +1529,9 @@ impl App {
         if result.imported.is_empty() && result.duplicates.is_empty() {
             bail!("{}", result.errors.join("; "));
         }
-        let mut message = format!("Imported {} server(s)", result.imported.len());
+        let mut message = format!("Added {}", count_of(result.imported.len(), "server"));
         if !result.duplicates.is_empty() {
-            message += &format!(", skipped {} duplicate(s)", result.duplicates.len());
+            message += &format!(", {} already there", result.duplicates.len());
         }
         if !result.errors.is_empty() {
             message += &format!(", {} invalid", result.errors.len());
@@ -1399,11 +1550,15 @@ impl App {
             self.error("Nothing to copy");
             return;
         }
+        self.copy(links.join("\n"), &count_of(links.len(), "link"));
+    }
+
+    pub fn copy(&mut self, text: String, what: &str) {
         let result = arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_text(links.join("\n")))
+            .and_then(|mut clipboard| clipboard.set_text(text))
             .context("Failed to write to the clipboard");
         if self.check(result).is_some() {
-            self.notify(format!("Copied {} link(s)", links.len()));
+            self.notify(format!("Copied {}", what));
         }
     }
 
@@ -1448,7 +1603,8 @@ impl App {
             self.test_notes.insert(server.id.clone(), "...".to_string());
         }
         self.testing = Some(Vec::with_capacity(servers.len()));
-        self.info(format!("Testing {} server(s)...", servers.len()));
+        self.testing_total = servers.len();
+        self.status = None;
         let config = self.config.clone();
         self.stop_test = Arc::default();
         let stop = self.stop_test.clone();
@@ -1458,6 +1614,13 @@ impl App {
                 let _ = tx.send(Msg::Latency(id, result));
             };
             if real {
+                let progress = |message| {
+                    let _ = tx.send(Msg::Working(message));
+                };
+                let install = core_updater::install_missing_for_all(&servers, &config, progress);
+                if let Err(e) = block_on(install) {
+                    let _ = tx.send(Msg::Notice(Err(e)));
+                }
                 let test = speed_test::real_delay_all(&servers, &config, report);
                 if let Err(e) = block_on(until_stopped(&stop, test)) {
                     let _ = tx.send(Msg::Notice(Err(e)));
@@ -1476,6 +1639,11 @@ impl App {
         if let Some(thread) = self.test_thread.take() {
             let _ = thread.join();
         }
+    }
+
+    /// Finished and total number of the running test.
+    pub fn test_progress(&self) -> Option<(usize, usize)> {
+        Some((self.testing.as_ref()?.len(), self.testing_total))
     }
 
     fn is_testing(&self) -> bool {
@@ -1508,7 +1676,7 @@ impl App {
                 for (number, server) in (1..).zip(&servers) {
                     let name = truncate(&server.label(), 40);
                     let _ = tx.send(Msg::Measuring(format!(
-                        "Speed {}/{}, up to 25 MB each, m: stop. {}",
+                        "Speed {}/{}, up to 25 MB each, b: stop. {}",
                         number,
                         servers.len(),
                         name
@@ -1551,35 +1719,23 @@ impl App {
         if self.check(saved).is_some() {
             self.reload_or_report();
         }
-        if std::mem::take(&mut self.connect_fastest) {
-            let answered = results
-                .iter()
-                .filter_map(|(id, r)| Some((r.as_ref().ok()?, id)));
-            let fastest = answered
-                .min()
-                .and_then(|(ms, id)| Some((*ms, self.server(id)?)));
-            match fastest.map(|(ms, server)| (ms, server.clone())) {
-                Some((ms, server)) => {
-                    let name = truncate(&server.label(), 40);
-                    self.info(format!("Connecting to '{}' ({} ms)...", name, ms));
-                    self.connect_to(server);
-                }
-                None => {
-                    let reason = results.iter().find_map(|(_, r)| r.as_ref().err());
-                    let reason = reason.map(|e| format!(" ({})", e)).unwrap_or_default();
-                    self.error(format!("No server answered{}", reason));
-                }
-            }
+        let offline = !results.iter().any(|r| r.1.is_ok()) && monitor::is_offline();
+        if let Some(before) = self.connect_fastest.take() {
+            self.use_fastest(&results, before, offline);
+            return;
+        }
+        if offline {
+            self.error("This computer has no internet. No results were saved");
             return;
         }
         match results.as_slice() {
             [(id, result)] => {
                 let name = self.server(id).map(ProfileItem::label).unwrap_or_default();
                 let text = match result {
-                    Ok(ms) => format!("{}ms", ms),
+                    Ok(ms) => format!("works, {} ms", ms),
                     Err(e) => e.to_string(),
                 };
-                self.notify(format!("{}: {}", name, text));
+                self.notify(format!("{}: {}", truncate(&name, 40), text));
             }
             _ => {
                 let ok = results.iter().filter(|r| r.1.is_ok()).count();
@@ -1588,32 +1744,73 @@ impl App {
         }
     }
 
+    fn use_fastest(
+        &mut self,
+        results: &[(String, TestResult)],
+        before: Option<i64>,
+        offline: bool,
+    ) {
+        let answered = results
+            .iter()
+            .filter_map(|(id, r)| Some((r.as_ref().ok()?, id)));
+        let fastest = answered.min().and_then(|(_, id)| self.server(id).cloned());
+        let Some(server) = fastest else {
+            self.close_start();
+            let not_tested = |r: &(String, TestResult)| matches!(&r.1, Err(e) if !e.is_no_answer());
+            if offline {
+                self.error("This computer has no internet. Nothing was changed");
+            } else if !results.iter().all(not_tested) {
+                self.error("No server answered. Nothing was changed");
+            } else if !matches!(self.status, Some(Status::Error(_))) {
+                let reason = results.iter().find_map(|(_, r)| r.as_ref().err());
+                let reason = reason.map(ToString::to_string).unwrap_or_default();
+                self.error(format!("The servers could not be tested. {}", reason));
+            }
+            return;
+        };
+        if self.started_at() != before {
+            self.notify("Another window changed the connection meanwhile, so it was left alone");
+        } else if self.is_connected_to(&server) && !self.is_outdated() {
+            let name = truncate(&server.label(), 40);
+            self.notify(format!("'{}' is the fastest already", name));
+        } else {
+            self.connect_to(server);
+        }
+    }
+
+    /// The port of this connection for tests, or `None` while there is none.
+    fn socks_port(&self) -> Option<u16> {
+        let connection = self.connection.as_ref()?;
+        match &connection.session {
+            Some(session) => session.socks_port,
+            None => Some(self.config.inbound.socks_port),
+        }
+    }
+
     pub fn http_ping(&mut self) {
-        if self.connection.is_none() {
+        let Some(port) = self.socks_port() else {
             self.error("Connect to a server first");
             return;
-        }
-        let port = self.config.inbound.socks_port;
+        };
         let ping = self.config.ping.clone();
         self.info(format!("Requesting {}...", ping.effective_url()));
         self.spawn(move |tx| {
             let request =
                 speed_test::http_ping(port, ping.effective_url(), ping.http_ping_timeout_secs);
-            let result = block_on(request).map(|ms| format!("HTTP ping: {}ms", ms));
-            let _ = tx.send(Msg::Notice(result.context("HTTP ping failed")));
+            let result = block_on(request).map(|ms| format!("The connection works, {} ms", ms));
+            let _ = tx.send(Msg::Notice(result.context("No traffic gets through")));
         });
     }
 
     pub fn check_ip(&mut self) {
-        let proxy_port = self
-            .connection
-            .as_ref()
-            .map(|_| self.config.inbound.socks_port);
-        self.info("Checking external IP...");
+        let proxy_port = self.socks_port();
+        self.info("Asking which address sites see...");
         self.spawn(move |tx| {
             let result = block_on(ip_check::check_ip(proxy_port));
-            let result = result.map(|info| format!("IP: {}", info.display()));
-            let _ = tx.send(Msg::Notice(result.context("IP check failed")));
+            let result = result.map(|info| format!("Sites see {}", info.display()));
+            let _ = tx.send(Msg::Notice(
+                result.context("The address could not be found out"),
+            ));
         });
     }
 
@@ -1693,7 +1890,10 @@ impl App {
             return;
         }
         self.updating_subs = true;
-        self.info(format!("Updating {} subscription(s)...", subs.len()));
+        self.info(format!(
+            "Updating {}...",
+            count_of(subs.len(), "subscription")
+        ));
         self.spawn(move |tx| {
             for sub in subs {
                 let result = block_on(subscription::update_subscription(&sub, route));
@@ -1716,7 +1916,7 @@ impl App {
 
     fn tick(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
-            self.dirty = true;
+            self.dirty |= !matches!(message, Msg::Alive(..) | Msg::Traffic(..));
             self.handle_message(message);
         }
         if self.status_expires.is_some_and(|t| Instant::now() >= t) {
@@ -1724,69 +1924,72 @@ impl App {
             self.status_expires = None;
             self.dirty = true;
         }
-        self.dirty |= self.traffic.is_moving();
-        self.refresh_logs();
-    }
-
-    fn refresh_logs(&mut self) {
         let interval = Duration::from_secs(1);
-        if self.last_log_read.is_some_and(|t| t.elapsed() < interval) {
-            return;
-        }
-        self.last_log_read = Some(Instant::now());
-        let logging = &self.config.logging;
-        if self.show_core_log {
-            let max = logging.network_log_max_lines as usize;
-            self.dirty |= self.core_log.refresh(&paths::access_log_file(), max);
-        }
-        if self.tab == Tab::Logs {
-            let max = logging.app_log_max_lines as usize;
-            self.dirty |= self.app_log.refresh(&paths::app_log_file(), max);
+        let visible = self.mode == Mode::Log || self.show_log;
+        if visible && self.last_log_read.is_none_or(|t| t.elapsed() >= interval) {
+            self.last_log_read = Some(Instant::now());
+            self.dirty |= self.log.refresh(&self.config.logging);
         }
     }
 
     fn handle_message(&mut self, message: Msg) {
         match message {
             Msg::Connected(server, Ok(session)) => {
-                self.busy = false;
+                self.busy = None;
                 let id = Some(server.id.clone());
                 self.modify_config(|c| c.general.active_server_id = id.clone());
+                self.health = Health::load();
+                self.problem = None;
+                self.monitored = monitor::is_running();
                 self.attach(id, session.core, session.pid);
-                app_logger::info("connect", &server.label());
+                app_logger::info("connect", &format!("Using '{}'", server.label()));
                 if session.warnings.is_empty() {
-                    let name = truncate(&server.label(), 40);
-                    self.notify(format!("Connected to '{}' via {}", name, session.core));
+                    self.status = None;
                 } else {
                     self.error(format!("Connected. {}", session.warnings.join(". ")));
                 }
+                if self.mode == Mode::Start {
+                    self.mode = Mode::Normal;
+                    self.select_active();
+                    let general = &self.config.general;
+                    if !general.system_proxy_enabled && !general.tun_mode {
+                        self.ask(
+                            Question::SystemProxy,
+                            "Connected. Use it for browsers and most apps? y yes, any other key no",
+                        );
+                    }
+                }
             }
             Msg::Connected(server, Err(e)) => {
-                self.busy = false;
+                self.busy = None;
                 // Problems found before the switch leave the old connection running
                 if manager::get_running_core().is_none() {
                     self.detach();
                 }
-                self.error(format!("'{}': {:#}", server.label(), e));
+                self.close_start();
+                self.error(format!("'{}': {:#}", truncate(&server.label(), 40), e));
             }
             Msg::Disconnected(result) => {
-                self.busy = false;
+                self.busy = None;
                 if self.check(result).is_some() {
+                    self.monitored = false;
+                    self.problem = None;
                     self.detach();
-                    self.notify("Disconnected");
+                    self.status = None;
                 }
             }
-            Msg::Alive(running, health, monitored) => {
-                self.handle_alive(running);
-                self.dirty |= self.health != health;
-                self.health = health;
+            Msg::Alive(now) => {
+                self.handle_alive(now);
                 self.reload_changes();
-                if !monitored {
+                if !self.monitored {
                     self.update_due_subs();
                 }
             }
             Msg::Traffic(generation, totals) => {
                 if generation == self.traffic_generation.load(Ordering::Relaxed) {
+                    let old = self.traffic.speed;
                     self.traffic.update(totals);
+                    self.dirty |= self.traffic.speed != old;
                 }
             }
             Msg::Latency(id, result) => self.handle_latency(id, result),
@@ -1819,13 +2022,15 @@ impl App {
             }
             Msg::SubUpdated(name, Ok(count)) => {
                 app_logger::info("sub_update", &format!("'{}': {} servers", name, count));
-                self.notify(format!("Updated '{}': {} servers", name, count));
+                self.notify(format!("'{}': {}", name, count_of(count, "server")));
             }
             Msg::SubUpdated(name, Err(e)) => self.error(format!("'{}': {:#}", name, e)),
             Msg::SubsDone => {
                 self.updating_subs = false;
                 self.reload_or_report();
+                self.continue_start();
             }
+            Msg::Working(message) => self.info(message),
             Msg::Notice(result) => {
                 if let Some(message) = self.check(result) {
                     self.notify(message);
@@ -1835,17 +2040,19 @@ impl App {
     }
 }
 
-fn list_versions() -> [Option<SystemTime>; 2] {
-    [paths::servers_file(), paths::subscriptions_file()]
-        .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+fn list_versions() -> [Option<SystemTime>; 4] {
+    [
+        paths::servers_file(),
+        paths::subscriptions_file(),
+        paths::config_file(),
+        paths::routing_file(),
+    ]
+    .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
 
-pub fn on_off(value: bool) -> &'static str {
-    if value {
-        "ON"
-    } else {
-        "OFF"
-    }
+pub fn count_of(count: usize, what: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{} {}{}", count, what, plural)
 }
 
 /// Recognizes a single core outbound, or a complete sing-box config. Xray outbounds with a
@@ -1879,17 +2086,20 @@ mod tests {
     }
 
     #[test]
-    fn log_tail_reads_only_the_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("log");
-        let line = "x".repeat(99);
-        let text: String = (0..5000).map(|i| format!("{line}{i}\n")).collect();
-        std::fs::write(&path, text).unwrap();
-        let mut log = LogTail::default();
-        assert!(log.refresh(&path, 250));
-        assert!(!log.refresh(&path, 250));
-        assert_eq!(log.lines.len(), 250);
-        assert!(log.lines[249].ends_with("4999"));
+    fn speed_is_the_difference_per_second() {
+        let mut traffic = Traffic::default();
+        traffic.update((1000, 5000));
+        assert_eq!(traffic.speed, (0, 0));
+        traffic.totals = Some(((1000, 5000), Instant::now() - Duration::from_secs(2)));
+        traffic.update((3000, 25000));
+        assert!(
+            (900..=1000).contains(&traffic.speed.0),
+            "{:?}",
+            traffic.speed
+        );
+        assert!((9000..=10000).contains(&traffic.speed.1));
+        traffic.update((0, 0));
+        assert_eq!(traffic.speed, (0, 0));
     }
 
     #[test]
