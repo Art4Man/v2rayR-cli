@@ -1054,12 +1054,14 @@ impl App {
         app_logger::info("settings_saved", "Settings saved");
         self.show_core_log &= self.config.logging.network_log_enabled;
         self.settings_cursor.selected = form.active;
+        let message = match wanted && self.config.general.tun_mode {
+            true => "Settings saved. Autostart cannot start TUN mode, it needs your password",
+            false => "Settings saved",
+        };
         if connection_settings(&self.config) != old {
-            self.reconnect("Settings saved");
-        } else if wanted && draft.general.tun_mode {
-            self.info("Settings saved. TUN mode cannot start at login, it needs your password");
+            self.reconnect(message);
         } else {
-            self.notify("Settings saved");
+            self.notify(message);
         }
         Ok(())
     }
