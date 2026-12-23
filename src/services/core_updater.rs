@@ -100,11 +100,12 @@ pub async fn fetch_release(
         ),
         None => format!("https://api.github.com/repos/{}/releases/latest", repo),
     };
-    let response = client
-        .get(&url)
-        .send()
-        .await
-        .context("Failed to reach GitHub")?;
+    let mut request = client.get(&url);
+    // GitHub allows few requests per address, which CI machines and VPN users share
+    if let Ok(token) = std::env::var("V2RAYR_GITHUB_TOKEN") {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.context("Failed to reach GitHub")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         bail!(
             "Release {} of {} does not exist",

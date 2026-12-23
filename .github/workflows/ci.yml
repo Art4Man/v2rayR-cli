@@ -49,6 +49,7 @@ jobs:
         shell: bash
         env:
           V2RAYR_CONFIG_DIR: ${{ runner.temp }}/cores
+          V2RAYR_GITHUB_TOKEN: ${{ github.token }}
         run: |
           cargo run --locked -- core install
           cargo run --locked -- core install-singbox
