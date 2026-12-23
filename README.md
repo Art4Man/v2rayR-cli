@@ -18,7 +18,8 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **System proxy**: macOS, Windows, GNOME and KDE
 - **Tests**: TCP ping, real delay through the server, download speed
 - **Autostart**: connect at login with launchd, systemd or the Windows registry
-- **Core installer**: downloads the tested core versions and checks their SHA-256
+- **Core installer**: downloads the tested core versions on the first connect and checks their SHA-256
+- **Self-update**: `v2rayr update`, or automatically once a day if you turn it on
 
 ## Installation
 
@@ -42,7 +43,11 @@ powershell -c "irm https://github.com/Art4Man/v2rayR-cli/releases/latest/downloa
 
 ### Prebuilt binaries
 
-Download archives for your platform from the [releases page](https://github.com/Art4Man/v2rayR-cli/releases).
+Download archives for your platform from the [releases page](https://github.com/Art4Man/v2rayR-cli/releases). The Linux binaries are static and run on every distribution.
+
+### Offline archive
+
+Where GitHub is blocked, get the archive with `offline` in its name from someone who can reach the releases page. It contains v2rayr, Xray and the geo files, so nothing has to be downloaded. Unpack it and run `v2rayr` from that folder. sing-box is not included: TUN mode and servers that need sing-box still download it.
 
 ### From source
 
@@ -55,17 +60,13 @@ cargo install --path .
 ## Quick start
 
 ```sh
-# Install the proxy core (downloads xray-core + geo data)
-v2rayr core install
-
 # Import a server from a share link
 v2rayr import "vless://..."
 
-# Or add a subscription and fetch its servers
-v2rayr sub add https://example.com/sub --remarks mysub
-v2rayr sub update
+# Or add a subscription, its servers are fetched right away
+v2rayr sub add https://example.com/sub
 
-# List servers and connect
+# List servers and connect. The first time, this downloads the core
 v2rayr server list
 v2rayr connect 1
 
@@ -80,7 +81,7 @@ v2rayr disconnect
 Or just launch the TUI and do everything interactively:
 
 ```sh
-v2rayr tui
+v2rayr
 ```
 
 ## Knowing whether you are connected
@@ -143,7 +144,8 @@ v2rayr config      show, set, reset, path, backup, restore
 v2rayr routing     show, set, list, rule-add, rule-rm
 v2rayr speed       ping (--real for a request through the server), test
 v2rayr ip          Check external IP address
-v2rayr tui         Launch interactive TUI
+v2rayr update      Update v2rayr, --auto on|off|status for automatic updates
+v2rayr tui         Launch interactive TUI (also: v2rayr without a command)
 ```
 
 Add `--output json` to any command for machine-readable output.
@@ -172,6 +174,15 @@ Set `V2RAYR_CONFIG_DIR` to use another one. It contains:
 Change settings in the Settings tab or with `v2rayr config set`, for example `v2rayr config set inbound.socks_port 1080`.
 
 The core log includes every visited host. Turn it off with `v2rayr config set logging.network_log_enabled false`.
+
+## Updates
+
+```sh
+v2rayr update             # install the newest version now
+v2rayr update --auto on   # check once a day while connected, off by default
+```
+
+The switch is also in the Settings tab as "Auto-update v2rayr". Every download is checked against its SHA-256. A new version is used from the next start on; a running connection is not interrupted. Homebrew installations are updated with `brew upgrade v2rayr-cli`.
 
 ## TUN mode
 
