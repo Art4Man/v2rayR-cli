@@ -37,7 +37,10 @@ bundle() { # <release archive> <xray archive> <name>
         [ ! -f "$work/xray-$3/$file" ] || mv "$work/xray-$3/$file" "$dir/cores/"
     done
     cp "$work/xray-$3/LICENSE" "$dir/cores/LICENSE-xray"
-    cp -R "$root/LICENSE" "$root/README.md" "$root/docs" "$dir/"
+    cp "$root/LICENSE" "$root/README.md" "$dir/"
+    mkdir "$dir/docs"
+    cp -R "$root"/docs/*.md "$root/docs/guides" "$root/docs/reference" "$dir/docs/"
+    rm "$dir/docs/index.md" # front page of the website
     [ -f "$dir/cores/geosite.dat" ] && ls "$dir/cores/"xray* >/dev/null
 
     case $1 in

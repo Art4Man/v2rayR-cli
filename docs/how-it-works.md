@@ -4,7 +4,7 @@ v2rayr does not speak the proxy protocols itself. It turns your server, settings
 
 ```mermaid
 flowchart LR
-    A[Browser and apps] -->|system proxy or manual setup| P[SOCKS 10808<br>HTTP 10809]
+    A[Browser and apps] -->|system proxy| P[SOCKS 10808<br>HTTP 10809]
     T[All programs] -->|TUN mode| S[sing-box<br>virtual network card] --> P
     P --> C{Core<br>routing rules}
     C -->|proxy| V[Your server] --> I[Internet]

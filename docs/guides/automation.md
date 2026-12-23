@@ -101,7 +101,7 @@ v2rayr logs -n 200 --output json | jq '.[] | select(.problem != null)'
 
 Update subscriptions from cron, only those that are due:
 
-```cron
+```txt
 */30 * * * * v2rayr sub update --due
 ```
 

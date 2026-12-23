@@ -2,3 +2,6 @@
 *.md
 !README.md
 !/docs/**/*.md
+/docs/node_modules
+/docs/.vitepress/cache
+/docs/.vitepress/dist
