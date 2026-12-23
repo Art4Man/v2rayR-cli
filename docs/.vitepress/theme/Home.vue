@@ -37,7 +37,7 @@ const visits = [
 
 <template>
   <div class="home">
-    <h1>v2rayR</h1>
+    <h1>v2rayr</h1>
     <p>
       A V2Ray and Xray client for your terminal. Paste a link, and it connects to the fastest
       server and keeps running after you close the window.

@@ -1,4 +1,4 @@
-# v2rayR-cli
+# v2rayr
 
 A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v2rayN](https://github.com/2dust/v2rayN). Manage proxy servers, subscriptions, and connections from a CLI or an interactive TUI, no GUI required.
 

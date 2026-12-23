@@ -41,6 +41,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
+    siteTitle: 'v2rayr',
     nav: [
       { text: 'Docs', link: '/quickstart', activeMatch: '^/(quickstart|installation|how|guides|trouble)' },
       { text: 'Reference', link: '/reference/commands', activeMatch: '^/reference/' },
