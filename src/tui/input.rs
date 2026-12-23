@@ -169,6 +169,10 @@ fn handle_rulesets(app: &mut App, key: KeyEvent) {
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {
+    // Any other key could change what the question was about, such as marking all servers
+    if !matches!(key.code, KeyCode::Char('x') | KeyCode::Delete) && app.cancel_delete() {
+        return;
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         let on_list = matches!(app.tab, Tab::Servers | Tab::Subscriptions);
         match key.code {

@@ -1130,6 +1130,15 @@ impl App {
         }
     }
 
+    /// Returns whether a delete question was open.
+    pub fn cancel_delete(&mut self) -> bool {
+        let asked = std::mem::take(&mut self.confirm_delete);
+        if asked {
+            self.info("Nothing was deleted");
+        }
+        asked
+    }
+
     pub fn delete_selected(&mut self) {
         let servers = self.chosen_servers();
         let sub = match self.tab {
@@ -1145,7 +1154,10 @@ impl App {
         };
         if !self.confirm_delete {
             self.confirm_delete = true;
-            self.info(format!("Press x again to delete {}", what));
+            self.info(format!(
+                "Press x again to delete {}, any other key cancels",
+                what
+            ));
             return;
         }
         self.confirm_delete = false;

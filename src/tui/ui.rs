@@ -511,7 +511,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Some(Status::Error(message)) => {
             lines = vec![Line::from(format!(" {}", message)).red()];
         }
-        Some(Status::Info(message)) => lines.push(Line::from(format!(" {}", message)).yellow()),
+        // First, because a long state would push it out of the box
+        Some(Status::Info(message)) => {
+            lines.insert(0, Line::from(format!(" {}", message)).yellow());
+        }
         None => {}
     }
     let status = Paragraph::new(lines)
