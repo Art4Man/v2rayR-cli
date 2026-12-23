@@ -572,7 +572,7 @@ fn build_outbound(profile: &ProfileItem, tag: &str, config: &AppConfig) -> Resul
     }
     if !matches!(kind, "shadowsocks" | "socks") {
         let quic = matches!(kind, "hysteria2" | "tuic");
-        if let Some(tls) = build_tls(profile, config, quic) {
+        if let Some(tls) = build_tls(profile, config, quic)? {
             ob["tls"] = tls;
         }
     }
@@ -654,9 +654,21 @@ fn build_transport(profile: &ProfileItem) -> Result<Option<Value>> {
     }))
 }
 
-fn build_tls(profile: &ProfileItem, config: &AppConfig, quic: bool) -> Option<Value> {
+fn build_tls(profile: &ProfileItem, config: &AppConfig, quic: bool) -> Result<Option<Value>> {
     if profile.stream_security == StreamSecurity::None {
-        return None;
+        return Ok(None);
+    }
+    // sing-box pins the hash of the public key, which a certificate hash cannot be turned into
+    if profile.stream_security == StreamSecurity::Tls && profile.pinned_cert_sha256.is_some() {
+        bail!(
+            "sing-box cannot check the pinned certificate of '{}', and connecting without that \
+             check is not safe. {}",
+            profile.label(),
+            match profile.core_override {
+                Some(_) => "Remove the core override",
+                None => "To give up the pin, clear pinned_cert_sha256 of this server",
+            }
+        );
     }
     let sni = profile
         .sni
@@ -691,7 +703,7 @@ fn build_tls(profile: &ProfileItem, config: &AppConfig, quic: bool) -> Option<Va
             tls["fragment"] = json!(true);
         }
     }
-    Some(tls)
+    Ok(Some(tls))
 }
 
 #[cfg(test)]
@@ -717,6 +729,25 @@ mod tests {
             "2606:4700::1111"
         );
         assert!(dns_server("t", "ftp://x").is_err());
+    }
+
+    #[test]
+    fn a_pinned_certificate_is_never_ignored() {
+        let config = AppConfig::default();
+        for kind in [
+            ConfigType::Hysteria2,
+            ConfigType::Tuic,
+            ConfigType::AnyTls,
+            ConfigType::Trojan,
+        ] {
+            let mut server = ProfileItem::new(kind, "h.com".into(), 443);
+            server.stream_security = StreamSecurity::Tls;
+            server.allow_insecure = true;
+            assert!(build_outbound(&server, "proxy", &config).is_ok());
+            server.pinned_cert_sha256 = Some("ab".repeat(32));
+            let error = build_outbound(&server, "proxy", &config).unwrap_err();
+            assert!(error.to_string().contains("pinned certificate"));
+        }
     }
 
     #[test]

@@ -81,7 +81,7 @@ impl ConfigType {
             Self::Trojan => "trojan",
             Self::Socks => "socks",
             Self::Http => "http",
-            Self::Hysteria2 => "hysteria2",
+            Self::Hysteria2 => "hysteria",
             Self::Tuic => "tuic",
             Self::WireGuard => "wireguard",
             Self::AnyTls => "anytls",
@@ -356,9 +356,12 @@ impl ProfileItem {
     }
 
     /// Current Xray removed certificate-skipping, H2, QUIC, and unencrypted connections to
-    /// public servers, and it never had Shadowsocks plugins.
+    /// public servers, and it never had Shadowsocks plugins. Only Xray can check a pinned
+    /// certificate, so a pinned Hysteria2 server goes there.
     fn requires_singbox(&self) -> bool {
-        self.config_type.requires_singbox()
+        let pinned_hysteria =
+            self.config_type == ConfigType::Hysteria2 && self.pinned_cert_sha256.is_some();
+        (self.config_type.requires_singbox() && !pinned_hysteria)
             || self.ss_plugin.is_some()
             || matches!(self.network, Network::H2 | Network::Quic)
             || (!matches!(self.network, Network::Xhttp | Network::Kcp)

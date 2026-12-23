@@ -196,6 +196,10 @@ Creating the network interface needs administrator rights: macOS and Linux ask f
 
 Xray refuses VLESS and Trojan without TLS or Reality to public addresses. v2rayr uses sing-box for those servers when their transport allows it.
 
+## Pinned certificates
+
+Some links carry the hash of the server's certificate (`pinSHA256` or `pcs`). Only Xray can check it, so those servers run on Xray, including Hysteria2. Where only sing-box could be used, such as TUIC and AnyTLS, v2rayr refuses to connect and does not skip the check.
+
 ## Building
 
 ```sh

@@ -71,6 +71,7 @@ const SIMPLE_TLS: &[Row] = &[
     ("TLS", "SNI", "sni", NO_CHOICE),
     ("", "ALPN", "alpn", NO_CHOICE),
     ("", "Skip cert check", "allow_insecure", BOOL),
+    ("", "Pinned cert SHA-256", "pinned_cert_sha256", NO_CHOICE),
 ];
 const ADVANCED: &[Row] = &[
     ("Advanced", "Multiplexing", "mux_enabled", BOOL),

@@ -266,7 +266,8 @@ fn build_outbound(profile: &ProfileItem, tag: &str, config: &AppConfig) -> Resul
                 "settings": wireguard_settings(profile)?
             }));
         }
-        ConfigType::Hysteria2 | ConfigType::Tuic | ConfigType::AnyTls => bail!(
+        ConfigType::Hysteria2 => settings["version"] = json!(2),
+        ConfigType::Tuic | ConfigType::AnyTls => bail!(
             "{} needs the sing-box core. Remove the core override from '{}'",
             profile.config_type,
             profile.label()
@@ -363,6 +364,27 @@ fn build_stream(profile: &ProfileItem, config: &AppConfig) -> Result<Value> {
         settings
     };
     let mut udp_masks = Vec::new();
+    if profile.config_type == ConfigType::Hysteria2 {
+        stream["network"] = json!("hysteria");
+        stream["hysteriaSettings"] = json!({ "version": 2, "auth": profile.password });
+        match profile.obfs.as_deref() {
+            None | Some("") => {}
+            Some("salamander") => udp_masks.push(json!({
+                "type": "salamander",
+                "settings": { "password": profile.obfs_password.as_deref().unwrap_or_default() }
+            })),
+            Some(other) => bail!("Xray cannot use the Hysteria2 obfuscation '{}'", other),
+        }
+        if let Some(ports) = &profile.hop_ports {
+            udp_masks.push(json!({
+                "type": "udphop",
+                "settings": {
+                    "mode": "intervalLocal,intervalRemote",
+                    "remotePorts": ports.replace(':', "-")
+                }
+            }));
+        }
+    }
 
     match profile.network {
         Network::Ws => stream["wsSettings"] = with_host(json!({ "path": path })),
@@ -480,6 +502,13 @@ fn build_stream(profile: &ProfileItem, config: &AppConfig) -> Result<Value> {
     }
     if !udp_masks.is_empty() {
         masks["udp"] = json!(udp_masks);
+    }
+    if profile.config_type == ConfigType::Hysteria2 {
+        let mbps = |speed: Option<u32>| format!("{} mbps", speed.unwrap_or(0));
+        masks["quicParams"] = json!({
+            "brutalUp": mbps(profile.up_mbps),
+            "brutalDown": mbps(profile.down_mbps)
+        });
     }
     if masks != json!({}) {
         stream["finalmask"] = masks;

@@ -246,9 +246,15 @@ fn parse_hysteria2(uri: &str) -> Result<ProfileItem> {
     // The official format allows `host:443,20000-30000` for port hopping
     let (host_port, inline_hop) = match host_port.split_once(',') {
         Some((hp, hop)) => (hp, Some(hop.trim_end_matches('/').to_string())),
-        None => (host_port, None),
+        None => (host_port.trim_end_matches('/'), None),
     };
-    let (address, port) = parse_host_port(host_port)?;
+    let has_port = host_port
+        .rsplit_once(':')
+        .is_some_and(|(host, _)| !host.starts_with('[') || host.ends_with(']'));
+    let (address, port) = match has_port {
+        true => parse_host_port(host_port)?,
+        false => parse_host_port(&format!("{}:443", host_port))?,
+    };
 
     let mut profile = ProfileItem::new(ConfigType::Hysteria2, address, port);
     profile.password = url_decode(password);
@@ -266,6 +272,9 @@ fn parse_hysteria2(uri: &str) -> Result<ProfileItem> {
             "down" | "down_mbps" | "downmbps" => profile.down_mbps = value.parse().ok(),
             "alpn" => profile.alpn = Some(value),
             "mport" => profile.hop_ports = Some(value),
+            "pinSHA256" | "pcs" => {
+                profile.pinned_cert_sha256 = Some(value.replace([':', '-'], ""));
+            }
             _ => {}
         }
     }
@@ -286,6 +295,7 @@ fn to_hy2_link(profile: &ProfileItem) -> Result<String> {
             ("insecure", insecure_flag(profile)),
             ("alpn", opt(&profile.alpn)),
             ("mport", opt(&profile.hop_ports)),
+            ("pinSHA256", opt(&profile.pinned_cert_sha256)),
         ],
     ))
 }
@@ -319,6 +329,7 @@ fn parse_tuic(uri: &str) -> Result<ProfileItem> {
             "congestion_control" => profile.congestion_control = Some(value),
             "udp_relay_mode" => profile.udp_relay_mode = Some(value),
             "alpn" => profile.alpn = Some(value),
+            "pcs" => profile.pinned_cert_sha256 = Some(value),
             "allow_insecure" | "insecure" | "allowInsecure" => {
                 profile.allow_insecure = is_true(&value)
             }
@@ -346,6 +357,7 @@ fn to_tuic_link(profile: &ProfileItem) -> Result<String> {
             ("udp_relay_mode", opt(&profile.udp_relay_mode)),
             ("alpn", opt(&profile.alpn)),
             ("allow_insecure", insecure_flag(profile)),
+            ("pcs", opt(&profile.pinned_cert_sha256)),
         ],
     ))
 }
@@ -945,6 +957,31 @@ mod tests {
         assert_eq!(profile.port, re_parsed.port);
         assert_eq!(profile.password, re_parsed.password);
         assert_eq!(profile.config_type, re_parsed.config_type);
+    }
+
+    #[test]
+    fn hy2_pin_is_kept_and_needs_xray() {
+        let link = "hy2://pass@h.com/?insecure=1&pinSHA256=BA:88:45#Pin";
+        let profile = parse(link).unwrap();
+        assert_eq!(profile.port, 443);
+        assert_eq!(profile.pinned_cert_sha256.as_deref(), Some("BA8845"));
+        assert_eq!(profile.effective_core(CoreType::Singbox), CoreType::Xray);
+        let again = parse(&to_link(&profile).unwrap()).unwrap();
+        assert!(profile.same_endpoint(&again));
+    }
+
+    #[test]
+    fn hy2_port_is_optional() {
+        for (host, address, port) in [
+            ("h.com", "h.com", 443),
+            ("h.com:8443/", "h.com", 8443),
+            ("[2001:db8::1]", "2001:db8::1", 443),
+            ("[2001:db8::1]:8443", "2001:db8::1", 8443),
+        ] {
+            let profile = parse(&format!("hysteria2://pass@{}?sni=h.com", host)).unwrap();
+            assert_eq!((profile.address.as_str(), profile.port), (address, port));
+        }
+        assert!(parse("hy2://pass@h.com:x").is_err());
     }
 
     // --- TUIC ---

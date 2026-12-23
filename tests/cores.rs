@@ -214,7 +214,7 @@ fn cores_accept_every_protocol_and_transport() {
         "ss://chacha20-ietf-poly1305:pass@example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dh.com"
             .to_string(),
         "ss://2022-blake3-aes-128-gcm:MTIzNDU2Nzg5MDEyMzQ1Ng%3D%3D@example.com:8388".to_string(),
-        "hy2://pass@example.com:443?sni=h.com&insecure=1&obfs=salamander&obfs-password=x"
+        "hy2://pass@example.com:443?sni=h.com&insecure=1&obfs=salamander&obfs-password=salt"
             .to_string(),
         "hy2://pass@example.com:443,20000-30000?sni=h.com".to_string(),
         format!("tuic://{UUID}:pass@example.com:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=h.com"),
@@ -234,6 +234,10 @@ fn cores_accept_every_protocol_and_transport() {
             "path": "/p", "tls": "tls", "sni": "h.com"});
         links.push(format!("vmess://{}", base64(config.to_string().as_bytes())));
     }
+
+    links.push(format!(
+        "hy2://pass@example.com?insecure=1&pinSHA256={pin}&obfs=salamander&obfs-password=salt&mport=20000-30000&up=50&down=100"
+    ));
 
     let mut args = vec!["import"];
     args.extend(links.iter().map(String::as_str));
@@ -462,7 +466,7 @@ fn traffic_flows_through_real_servers() {
         "inbounds": [
             {"type": "hysteria2", "listen": "127.0.0.1", "listen_port": ports[9],
              "users": [{"password": "pass"}], "tls": quic_tls,
-             "obfs": {"type": "salamander", "password": "x"}},
+             "obfs": {"type": "salamander", "password": "salt"}},
             {"type": "tuic", "listen": "127.0.0.1", "listen_port": ports[10],
              "users": [{"uuid": UUID, "password": "pass"}], "tls": quic_tls},
             {"type": "anytls", "listen": "127.0.0.1", "listen_port": ports[11],
@@ -490,7 +494,8 @@ fn traffic_flows_through_real_servers() {
         format!("vless://{UUID}@127.0.0.1:{}?type=grpc&serviceName=svc#grpc", ports[6]),
         format!("vless://{UUID}@127.0.0.1:{}?encryption={client_enc}#encryption", ports[7]),
         format!("vless://{UUID}@127.0.0.1:{}?type=httpupgrade&path=/up#httpupgrade", ports[8]),
-        format!("hy2://pass@127.0.0.1:{}?sni=h.com&insecure=1&obfs=salamander&obfs-password=x#hy2", ports[9]),
+        format!("hy2://pass@127.0.0.1:{}?sni=h.com&insecure=1&obfs=salamander&obfs-password=salt#hy2", ports[9]),
+        format!("hy2://pass@127.0.0.1:{}?sni=h.com&insecure=1&pinSHA256={pin}&obfs=salamander&obfs-password=salt&mport={0}&up=50&down=100#hy2-pinned", ports[9]),
         format!("tuic://{UUID}:pass@127.0.0.1:{}?sni=h.com&allow_insecure=1&alpn=h3#tuic", ports[10]),
         format!("anytls://pass@127.0.0.1:{}?sni=h.com&insecure=1#anytls", ports[11]),
         format!("socks://{}@127.0.0.1:{}#socks", base64(b"user:pass"), ports[12]),
@@ -508,7 +513,12 @@ fn traffic_flows_through_real_servers() {
     env.ok(&["config", "set", "ping.http_ping_timeout_secs", "5"]);
 
     let broken = format!("vless://{UUID}@127.0.0.1:{}#broken", free_port());
-    env.ok(&["import", &broken]);
+    let wrong_pin = format!(
+        "hy2://pass@127.0.0.1:{}?sni=h.com&insecure=1&pinSHA256={}&obfs=salamander&obfs-password=salt#broken-pin",
+        ports[9],
+        "ab".repeat(32)
+    );
+    env.ok(&["import", &broken, &wrong_pin]);
 
     // Every server on its preferred core, then everything that can run on sing-box
     for (core, fragment) in [("xray", "false"), ("singbox", "false"), ("xray", "true")] {
@@ -518,12 +528,12 @@ fn traffic_flows_through_real_servers() {
         let list: Value =
             serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap();
         let servers = list.as_array().unwrap();
-        assert_eq!(servers.len(), links.len() + 1);
+        assert_eq!(servers.len(), links.len() + 2);
         for server in servers {
             let answered = server["latency"].is_u64();
             assert_eq!(
                 answered,
-                server["remarks"] != "broken",
+                !server["remarks"].as_str().unwrap().starts_with("broken"),
                 "{core}, fragment {fragment}: {}",
                 server["remarks"]
             );
@@ -549,11 +559,13 @@ fn traffic_flows_through_real_servers() {
     ]);
     env.ok(&["server", "set", "vmess", "via", "ss"]);
     env.ok(&["server", "set", "anytls", "via", "hy2"]);
+    env.ok(&["server", "set", "hy2-pinned", "via", "ss"]);
     for server in [
         "reality",
         "vmess",
         "fastest",
         "hy2",
+        "hy2-pinned",
         "anytls",
         "fastest-singbox",
     ] {
