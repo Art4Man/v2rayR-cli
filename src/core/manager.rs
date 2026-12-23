@@ -305,6 +305,13 @@ pub fn get_running_core() -> Option<(CoreType, u32)> {
     Some((core, running.pid))
 }
 
+/// Local SOCKS port while connected. With a raw core config the configured one is a guess.
+pub fn socks_port() -> Option<u16> {
+    get_running_core()?;
+    let port = SessionInfo::load().and_then(|s| s.socks_port);
+    port.or_else(|| Some(storage::load_config().ok()?.inbound.socks_port))
+}
+
 fn core_prefix(core: CoreType) -> &'static str {
     match core {
         CoreType::Singbox => "singbox",

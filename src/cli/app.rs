@@ -370,7 +370,7 @@ An empty value clears a field.")]
         #[arg(long, conflicts_with_all = ["sub", "all"])]
         due: bool,
 
-        /// Route request through local SOCKS proxy
+        /// Only go through the local SOCKS proxy, never directly
         #[arg(long)]
         proxy: bool,
     },

@@ -10,7 +10,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Protocols**: VMess, VLESS (Reality, xtls-rprx-vision), Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS
 - **Transports**: TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP, QUIC
 - **Import and export**: share links, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
-- **Subscriptions**: automatic updates, regex filter, own user agent, update through the proxy
+- **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
 - **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), custom rules
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
@@ -186,6 +186,10 @@ v2rayr reconnect
 ```
 
 Other devices then use port 10810 of this computer (`inbound.lan_port`) as SOCKS or HTTP proxy, with the username `v2rayr` (`inbound.lan_username`) and your password. The normal ports stay reachable from this computer only. Without a password, everyone in the network can use the SOCKS and HTTP ports, and v2rayr warns about it on every connect. SOCKS and HTTP proxies do not encrypt the password on its way through the local network.
+
+## Subscription updates
+
+An update goes directly to the subscription server. If that fails while you are connected, it is tried again through the proxy. With `v2rayr sub update --proxy`, or `Ctrl+U` in the TUI, it only goes through the proxy and is never tried directly.
 
 ## Updates
 

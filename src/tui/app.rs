@@ -3,9 +3,10 @@ use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::models::subscription::SubItem;
 use crate::services::monitor::{self, Health};
+use crate::services::subscription::{self, Route};
 use crate::services::{
     app_logger, autostart, config_parser, core_updater, ip_check, share_link, speed_test, storage,
-    subscription, system_proxy, traffic, tun,
+    system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
 use crate::tui::{input, ui};
@@ -1022,7 +1023,7 @@ impl App {
         self.reload()?;
         self.notify(format!("Saved '{}'", sub.remarks));
         if form.is_new {
-            self.update_subs(vec![sub], false);
+            self.update_subs(vec![sub], Route::Direct);
         }
         Ok(())
     }
@@ -1450,34 +1451,37 @@ impl App {
     }
 
     pub fn update_selected_sub(&mut self, use_proxy: bool) {
+        let route = match use_proxy {
+            true => Route::Proxy,
+            false => Route::Direct,
+        };
         if let Some(sub) = self.selected_sub().cloned() {
-            self.update_subs(vec![sub], use_proxy);
+            self.update_subs(vec![sub], route);
         }
     }
 
     pub fn update_all_subs(&mut self) {
         let enabled = |s: &&SubItem| s.enabled;
         let subs = self.subscriptions.iter().filter(enabled).cloned().collect();
-        self.update_subs(subs, false);
+        self.update_subs(subs, Route::Direct);
     }
 
-    fn update_subs(&mut self, subs: Vec<SubItem>, use_proxy: bool) {
+    fn update_subs(&mut self, subs: Vec<SubItem>, route: Route) {
         if subs.is_empty() || self.updating_subs {
             return;
         }
         self.updating_subs = true;
         self.info(format!("Updating {} subscription(s)...", subs.len()));
-        let proxy_port = use_proxy.then_some(self.config.inbound.socks_port);
         self.spawn(move |tx| {
             for sub in subs {
-                let result = block_on(subscription::update_subscription(&sub, proxy_port));
+                let result = block_on(subscription::update_subscription(&sub, route));
                 let _ = tx.send(Msg::SubUpdated(sub.remarks, result));
             }
             let _ = tx.send(Msg::SubsDone);
         });
     }
 
-    /// Starts automatic updates that are due, through the proxy while connected.
+    /// Starts automatic updates that are due.
     fn update_due_subs(&mut self) {
         if self.updating_subs {
             return;
@@ -1494,7 +1498,7 @@ impl App {
         for sub in &due {
             self.sub_attempts.insert(sub.id.clone(), Instant::now());
         }
-        self.update_subs(due, self.connection.is_some());
+        self.update_subs(due, Route::Automatic);
     }
 
     // --- Event loop ---

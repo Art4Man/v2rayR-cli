@@ -1,3 +1,4 @@
+use crate::core::manager;
 use crate::models::profile::ProfileItem;
 use crate::models::subscription::SubItem;
 use crate::services::{config_parser, storage};
@@ -6,12 +7,55 @@ use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Fetch and parse servers from a subscription URL.
-/// If `proxy_port` is Some, route the request through the local SOCKS5 proxy.
-pub async fn fetch_subscription(
-    sub: &SubItem,
-    proxy_port: Option<u16>,
-) -> Result<Vec<ProfileItem>> {
+/// How a subscription server is reached.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Route {
+    /// Nobody chose: through the proxy while connected, then directly
+    Automatic,
+    /// Directly, then through the proxy if connected
+    Direct,
+    /// The user may not want the provider to see this computer, so never directly
+    Proxy,
+}
+
+impl Route {
+    /// SOCKS ports to try in order, `None` being a direct request. `running` is the port
+    /// of the current connection.
+    fn attempts(self, running: Option<u16>, configured: u16) -> Vec<Option<u16>> {
+        match (self, running) {
+            (Self::Proxy, port) => vec![port.or(Some(configured))],
+            (_, None) => vec![None],
+            (Self::Automatic, port) => vec![port, None],
+            (Self::Direct, port) => vec![None, port],
+        }
+    }
+}
+
+/// Fetches and parses the servers of a subscription.
+async fn fetch_subscription(sub: &SubItem, route: Route) -> Result<Vec<ProfileItem>> {
+    let configured = storage::load_config()?.inbound.socks_port;
+    let content = download(sub, &route.attempts(manager::socks_port(), configured)).await?;
+    parse_subscription_content(&content, &sub.id, sub.filter.as_deref())
+}
+
+async fn download(sub: &SubItem, attempts: &[Option<u16>]) -> Result<String> {
+    let mut reasons = Vec::new();
+    for proxy_port in attempts {
+        match request(sub, *proxy_port).await {
+            Ok(content) => return Ok(content),
+            Err(e) => {
+                let way = match proxy_port {
+                    Some(_) => "through the proxy",
+                    None => "directly",
+                };
+                reasons.push(format!("{}: {}", way, e.root_cause()));
+            }
+        }
+    }
+    bail!("Failed to fetch the subscription {}", reasons.join("; "))
+}
+
+async fn request(sub: &SubItem, proxy_port: Option<u16>) -> Result<String> {
     let mut request = http::client(proxy_port)?
         .timeout(Duration::from_secs(60))
         .build()?
@@ -19,16 +63,9 @@ pub async fn fetch_subscription(
     if let Some(agent) = sub.user_agent.as_deref().filter(|a| !a.is_empty()) {
         request = request.header(reqwest::header::USER_AGENT, agent);
     }
-    let content = request
-        .send()
-        .await
-        .context("Failed to fetch subscription")?
-        .error_for_status()
-        .context("The subscription server refused the request")?
-        .text()
-        .await
-        .context("Failed to read subscription response")?;
-    parse_subscription_content(&content, &sub.id, sub.filter.as_deref())
+    let content = async { request.send().await?.error_for_status()?.text().await };
+    // The URL is a secret and errors end up in the log
+    content.await.map_err(|e| e.without_url().into())
 }
 
 /// Parse subscription content: share links (plain or base64) or a JSON config.
@@ -56,8 +93,8 @@ pub fn parse_subscription_content(
 
 /// Replaces the servers of a subscription with freshly fetched ones and returns their number.
 /// Existing servers are only touched once new ones have been parsed.
-pub async fn update_subscription(sub: &SubItem, proxy_port: Option<u16>) -> Result<usize> {
-    let fetched = fetch_subscription(sub, proxy_port).await?;
+pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
+    let fetched = fetch_subscription(sub, route).await?;
     let count = fetched.len();
     // Also fails when the subscription was deleted in the meantime
     storage::modify_subscription(&sub.id, |s| {
@@ -182,6 +219,43 @@ mod tests {
         assert_eq!(servers[2].id, same.id);
         assert_eq!(servers[2].latency, Some(50));
         assert_eq!(servers[2].core_override, Some(CoreType::Singbox));
+    }
+
+    #[test]
+    fn a_chosen_proxy_is_never_bypassed() {
+        assert_eq!(Route::Automatic.attempts(Some(1), 2), [Some(1), None]);
+        assert_eq!(Route::Direct.attempts(Some(1), 2), [None, Some(1)]);
+        assert_eq!(Route::Proxy.attempts(Some(1), 2), [Some(1)]);
+        assert_eq!(Route::Proxy.attempts(None, 2), [Some(2)]);
+        assert_eq!(Route::Automatic.attempts(None, 2), [None]);
+        assert_eq!(Route::Direct.attempts(None, 2), [None]);
+    }
+
+    #[tokio::test]
+    async fn the_second_route_is_tried_and_errors_hide_the_url() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for status in ["200 OK", "403 Forbidden"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let head = "Content-Length: 4\r\nConnection: close";
+                write!(stream, "HTTP/1.1 {status}\r\n{head}\r\n\r\nbody").unwrap();
+            }
+        });
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = unused.local_addr().unwrap().port();
+        drop(unused);
+
+        let sub = SubItem::new(format!("http://{address}/secret"), "s".into());
+        let routes = [Some(closed), None];
+        assert_eq!(download(&sub, &routes).await.unwrap(), "body");
+        let error = format!("{:#}", download(&sub, &routes).await.unwrap_err());
+        assert!(error.contains("through the proxy: "), "{error}");
+        assert!(error.contains("directly: "), "{error}");
+        assert!(error.contains("403"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
     }
 
     #[test]

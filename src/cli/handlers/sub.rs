@@ -2,7 +2,8 @@ use crate::cli::app::SubCommands;
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::subscription::SubItem;
-use crate::services::{storage, subscription};
+use crate::services::storage;
+use crate::services::subscription::{self, Route};
 use crate::utils::{fields, text::short_id};
 use anyhow::{bail, Context, Result};
 
@@ -37,7 +38,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             let (id, name) = (short_id(&sub.id), &sub.remarks);
             storage::add_subscription(sub.clone())?;
             println!("Subscription added: {} ({})", name, id);
-            match subscription::update_subscription(&sub, None).await {
+            match subscription::update_subscription(&sub, Route::Direct).await {
                 Ok(count) => println!("{} servers. Connect with: v2rayr connect <server>", count),
                 Err(e) => eprintln!(
                     "Its servers could not be fetched: {:#}\nTry again with: v2rayr sub update {}",
@@ -78,9 +79,10 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             due,
             proxy,
         } => {
-            let proxy_port = match proxy {
-                true => Some(storage::load_config()?.inbound.socks_port),
-                false => None,
+            let route = match (proxy, due) {
+                (true, _) => Route::Proxy,
+                (false, true) => Route::Automatic,
+                (false, false) => Route::Direct,
             };
             let mut subs = match &query {
                 Some(query) => vec![find(query)?],
@@ -99,7 +101,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
 
             let mut failed = 0;
             for sub in &subs {
-                match subscription::update_subscription(sub, proxy_port).await {
+                match subscription::update_subscription(sub, route).await {
                     Ok(count) => println!("Updated '{}': {} servers", sub.remarks, count),
                     Err(e) => {
                         failed += 1;

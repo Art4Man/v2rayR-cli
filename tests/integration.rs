@@ -464,3 +464,31 @@ fn test_sub_add_fetches_servers() {
     assert!(String::from_utf8_lossy(&list.stdout).contains("down"));
     cleanup(&home);
 }
+
+#[test]
+fn test_sub_update_proxy_never_goes_directly() {
+    let home = create_test_home();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/secret", listener.local_addr().unwrap());
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = unused.local_addr().unwrap().port().to_string();
+    drop(unused);
+    run_with_home(&home, &["config", "set", "inbound.socks_port", &port]);
+
+    let server = std::thread::spawn(move || {
+        drop(listener.accept().unwrap());
+        listener
+    });
+    run_with_home(&home, &["sub", "add", &url]);
+    let listener = server.join().unwrap();
+
+    let output = run_with_home(&home, &["sub", "update", "--proxy"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("through the proxy: "), "{stderr}");
+    assert!(!stderr.contains("directly"), "{stderr}");
+    assert!(!stderr.contains("secret"), "{stderr}");
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "it was requested directly");
+    cleanup(&home);
+}

@@ -1,7 +1,6 @@
 use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{CoreType, ProfileItem};
-use crate::services::storage;
 use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
@@ -75,11 +74,7 @@ fn asset_name(core: CoreType, tag: &str) -> Result<String> {
 
 /// GitHub is blocked in some networks, so downloads go through the proxy while connected.
 pub fn client() -> Result<reqwest::Client> {
-    let proxy_port = match manager::get_running_core() {
-        Some(_) => Some(storage::load_config()?.inbound.socks_port),
-        None => None,
-    };
-    Ok(http::client(proxy_port)?
+    Ok(http::client(manager::socks_port())?
         .read_timeout(Duration::from_secs(30))
         .build()?)
 }
