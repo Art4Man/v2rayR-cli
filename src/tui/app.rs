@@ -1,17 +1,18 @@
 use crate::core::manager;
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
+use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
 use crate::services::monitor::{self, Health};
 use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
 use crate::services::{
-    app_logger, autostart, config_parser, core_updater, ip_check, share_link, storage,
+    app_logger, autostart, config_parser, core_updater, ip_check, routing, share_link, storage,
     system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
-use crate::tui::{input, ui};
+use crate::tui::{input, routing as routing_view, ui};
 use crate::utils::{http, paths, text::truncate};
 use anyhow::{bail, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
@@ -48,6 +49,8 @@ pub enum Mode {
     Form,
     Search,
     Rulesets,
+    /// The rules of the ruleset selected in `Rulesets`
+    Rules,
     Help,
     /// Title and QR code text
     Qr(String, String),
@@ -77,7 +80,7 @@ impl Cursor {
         self.selected = self.selected.saturating_add_signed(delta).min(last);
     }
 
-    fn clamp(&mut self, len: usize) {
+    pub fn clamp(&mut self, len: usize) {
         self.selected = self.selected.min(len.saturating_sub(1));
     }
 
@@ -258,14 +261,16 @@ pub struct App {
     pub settings_cursor: Cursor,
     pub component_cursor: Cursor,
     pub ruleset_cursor: Cursor,
-    /// Id and name
-    pub rulesets: Vec<(String, String)>,
+    pub rule_cursor: Cursor,
+    pub rulesets: Vec<RoutingRuleset>,
+    /// Rules of the active ruleset changed since the connection started
+    pub rules_changed: bool,
     pub form: Option<Form>,
     /// Saving the form may ask for a password
     form_needs_terminal: bool,
     pub status: Option<Status>,
     status_expires: Option<Instant>,
-    confirm_delete: bool,
+    pub confirm_delete: bool,
     pub connection: Option<Connection>,
     /// What the connection monitor found last
     pub health: Option<Health>,
@@ -409,7 +414,9 @@ impl App {
             settings_cursor: Cursor::default(),
             component_cursor: Cursor::default(),
             ruleset_cursor: Cursor::default(),
+            rule_cursor: Cursor::default(),
             rulesets: Vec::new(),
+            rules_changed: false,
             form: None,
             status: None,
             status_expires: None,
@@ -486,7 +493,7 @@ impl App {
     }
 
     /// Reports a failure, or returns the value.
-    fn check<T>(&mut self, result: Result<T>) -> Option<T> {
+    pub fn check<T>(&mut self, result: Result<T>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(e) => {
@@ -520,10 +527,7 @@ impl App {
         self.subscriptions = storage::load_subscriptions()?;
         self.config = storage::load_config()?;
         self.autostart = autostart::state();
-        self.rulesets = storage::load_routing_rulesets()?
-            .into_iter()
-            .map(|r| (r.id, r.remarks))
-            .collect();
+        self.rulesets = storage::load_routing_rulesets()?;
         self.server_index = (0..self.servers.len())
             .map(|i| (self.servers[i].id.clone(), i))
             .collect();
@@ -808,7 +812,7 @@ impl App {
     }
 
     /// Applies changed settings to the running connection.
-    fn reconnect(&mut self, reason: &str) {
+    pub fn reconnect(&mut self, reason: &str) {
         let id = self.connection.as_ref().and_then(|c| c.server_id.clone());
         let mut message = format!("{} — reconnecting...", reason);
         let server = id.and_then(|id| {
@@ -967,7 +971,7 @@ impl App {
 
     pub fn open_rulesets(&mut self) {
         let active = &self.config.routing.active_ruleset;
-        let position = self.rulesets.iter().position(|(id, _)| id == active);
+        let position = self.rulesets.iter().position(|r| r.id == *active);
         self.ruleset_cursor.selected = position.unwrap_or(0);
         self.mode = Mode::Rulesets;
     }
@@ -975,11 +979,16 @@ impl App {
     pub fn choose_ruleset(&mut self) {
         self.mode = Mode::Normal;
         let chosen = self.rulesets.get(self.ruleset_cursor.selected).cloned();
-        if let Some((id, name)) = chosen {
-            if self.modify_config(|c| c.routing.active_ruleset = id) {
-                self.reconnect(&format!("Ruleset: {}", name));
-            }
-        }
+        let result = chosen.map_or(Ok(()), |ruleset| self.use_ruleset(&ruleset));
+        self.check(result);
+    }
+
+    fn use_ruleset(&mut self, ruleset: &RoutingRuleset) -> Result<()> {
+        let (_, dns) = routing::activate(&ruleset.id)?;
+        self.config = storage::load_config()?;
+        let dns = dns.map_or(String::new(), |dns| format!(", direct DNS: {}", dns));
+        self.reconnect(&format!("Ruleset: {}{}", ruleset.remarks, dns));
+        Ok(())
     }
 
     // --- Editing ---
@@ -1025,7 +1034,7 @@ impl App {
         self.enter_form();
     }
 
-    fn enter_form(&mut self) {
+    pub fn enter_form(&mut self) {
         if self.form.is_some() {
             self.mode = Mode::Form;
             self.status = None;
@@ -1033,8 +1042,8 @@ impl App {
     }
 
     pub fn close_form(&mut self) {
-        self.form = None;
-        self.mode = Mode::Normal;
+        let form = self.form.take();
+        self.mode = form.map_or(Mode::Normal, |f| routing_view::mode_after(&f.target));
         self.status = None;
     }
 
@@ -1055,9 +1064,11 @@ impl App {
             Target::Server(server) => self.save_server(&form, (**server).clone()),
             Target::Subscription(sub) => self.save_subscription(&form, (**sub).clone()),
             Target::Settings => self.save_settings(&form),
+            Target::Ruleset { .. } => self.save_ruleset(&form),
+            Target::Rule { .. } => self.save_rule(&form),
         };
         match result {
-            Ok(()) => self.mode = Mode::Normal,
+            Ok(()) => self.mode = routing_view::mode_after(&form.target),
             Err(e) => {
                 self.error(format!("{:#}", e));
                 self.form = Some(form);
@@ -1328,6 +1339,7 @@ impl App {
             .iter()
             .any(|scheme| text.trim().starts_with(scheme));
         let result = match self.tab {
+            _ if self.mode == Mode::Rulesets => self.import_rulesets(text),
             Tab::Servers if !is_url => self.import_servers(text),
             Tab::Servers | Tab::Subscriptions => {
                 let sub = SubItem::new(text.trim().to_string(), String::new());

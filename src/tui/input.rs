@@ -2,6 +2,7 @@ use crate::models::app_config::RoutingMode;
 use crate::services::app_logger;
 use crate::tui::app::{App, Mode, Tab};
 use crate::tui::form::Outcome;
+use crate::tui::routing::{handle_rules, handle_rulesets};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 const PAGE: isize = 15;
@@ -34,7 +35,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("m", "download speed: selected or marked, uses data"),
             ("Ctrl+P / i", "HTTP ping / external IP of this connection"),
             ("t / S", "TUN mode / system proxy"),
-            ("1 2 3 / R", "rule, global, direct / choose ruleset"),
+            ("1 2 3 / R", "rule, global, direct / rulesets"),
             ("C", "core used for this server"),
         ],
     ),
@@ -52,6 +53,16 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("u", "check"),
             ("i / I", "install the tested version / the newest"),
+        ],
+    ),
+    (
+        "Rulesets (R)",
+        &[
+            ("Enter / e", "use the ruleset / open its rules"),
+            ("a / c / n / x", "new / copy / rename / delete"),
+            ("Ctrl+V", "import JSON, also from v2rayN"),
+            ("in the rules: a / e / x", "add / edit / delete"),
+            ("in the rules: Space / J K", "on or off / move down, up"),
         ],
     ),
 ];
@@ -100,7 +111,7 @@ fn handle_paste(app: &mut App, text: &str) {
             app.search.extend(text.chars().filter(|c| !c.is_control()));
             app.update_visible();
         }
-        (Mode::Normal, _) => app.import(text),
+        (Mode::Normal | Mode::Rulesets, _) => app.import(text),
         _ => {}
     }
 }
@@ -120,6 +131,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Form => handle_form(app, key),
         Mode::Search => handle_search(app, key),
         Mode::Rulesets => handle_rulesets(app, key),
+        Mode::Rules => handle_rules(app, key),
         Mode::Help | Mode::Qr(..) => app.mode = Mode::Normal,
     }
 }
@@ -157,17 +169,6 @@ fn handle_search(app: &mut App, key: KeyEvent) {
         _ => {}
     }
     app.update_visible();
-}
-
-fn handle_rulesets(app: &mut App, key: KeyEvent) {
-    let count = app.rulesets.len();
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
-        KeyCode::Down | KeyCode::Char('j') => app.ruleset_cursor.step(1, count),
-        KeyCode::Up | KeyCode::Char('k') => app.ruleset_cursor.step(-1, count),
-        KeyCode::Enter => app.choose_ruleset(),
-        _ => {}
-    }
 }
 
 fn handle_normal(app: &mut App, key: KeyEvent) {

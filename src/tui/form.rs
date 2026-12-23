@@ -1,5 +1,6 @@
 use crate::models::app_config::{AppConfig, DOMAIN_STRATEGIES, LOG_LEVELS, QUERY_STRATEGIES};
 use crate::models::profile::{ConfigType, ProfileItem};
+use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS};
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
 use crate::utils::fields;
@@ -151,6 +152,19 @@ const SUBSCRIPTION: &[Row] = &[
     ("", "Enabled", "enabled", BOOL),
 ];
 
+const RULESET: &[Row] = &[("", "Name", "remarks", NO_CHOICE)];
+
+const RULE: &[Row] = &[
+    ("", "Name", "remarks", NO_CHOICE),
+    ("", "Send to", "outbound_tag", OUTBOUNDS),
+    ("", "Enabled", "enabled", BOOL),
+    ("Conditions, all must match", "Domains", "domain", NO_CHOICE),
+    ("", "IP addresses", "ip", NO_CHOICE),
+    ("", "Ports", "port", NO_CHOICE),
+    ("", "Protocols", "protocol", NO_CHOICE),
+    ("", "Network (tcp, udp)", "network", NO_CHOICE),
+];
+
 fn server_rows(config_type: &ConfigType) -> Vec<Row> {
     if *config_type == ConfigType::Group {
         return vec![
@@ -240,6 +254,15 @@ pub enum Target {
     Server(Box<ProfileItem>),
     Subscription(Box<SubItem>),
     Settings,
+    Ruleset {
+        ruleset: RoutingRuleset,
+        copy_from: Option<String>,
+    },
+    /// A rule and its position in the ruleset
+    Rule {
+        rule: RoutingRule,
+        index: usize,
+    },
 }
 
 pub struct Form {
@@ -290,6 +313,27 @@ impl Form {
             "Edit Subscription"
         };
         Self::new(title, Target::Subscription(Box::new(sub)), is_new, fields)
+    }
+
+    pub fn ruleset(ruleset: RoutingRuleset, copy_from: Option<String>, is_new: bool) -> Self {
+        let fields = build_fields(&ruleset, RULESET);
+        let title = match (is_new, &copy_from) {
+            (true, None) => "New Ruleset",
+            (true, Some(_)) => "Copy Ruleset",
+            (false, _) => "Rename Ruleset",
+        };
+        Self::new(
+            title,
+            Target::Ruleset { ruleset, copy_from },
+            is_new,
+            fields,
+        )
+    }
+
+    pub fn rule(rule: RoutingRule, index: usize, is_new: bool) -> Self {
+        let fields = build_fields(&rule, RULE);
+        let title = if is_new { "Add Rule" } else { "Edit Rule" };
+        Self::new(title, Target::Rule { rule, index }, is_new, fields)
     }
 
     pub fn settings(config: &AppConfig, autostart: Autostart) -> Self {

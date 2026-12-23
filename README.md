@@ -122,7 +122,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 | `p` / `P` | Real delay: selected / all |
 | `m` | Download speed of the selected or marked servers, `m` again stops |
 | `Ctrl+P` / `i` | HTTP ping / external IP |
-| `1` `2` `3` / `R` | Rule, global, direct / choose ruleset |
+| `1` `2` `3` / `R` | Rule, global, direct / choose and edit rulesets |
 | `C` | Core used for this server |
 | `t` / `S` | TUN mode / system proxy |
 | `u` / `Ctrl+U` / `U` | Update subscription / through the proxy / all |
@@ -220,7 +220,7 @@ v2rayr routing set Work
 v2rayr reconnect
 ```
 
-Without `--ruleset` a command changes the active ruleset.
+Without `--ruleset` a command changes the active ruleset. In the TUI, press `R` and then `e` to open a ruleset. Changes to the active one are applied when you leave it.
 
 `v2rayr routing import` reads a file, a URL or the clipboard, `routing export` writes a ruleset. Rule lists from v2rayN work too. Rules that need something v2rayr does not have, such as a process name or a certain server as outbound, are imported but turned off, and listed.
 

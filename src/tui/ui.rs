@@ -4,6 +4,7 @@ use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::tui::app::{App, Mode, Status, Tab, COMPONENTS};
 use crate::tui::form::{Field, Form};
 use crate::tui::input::HELP;
+use crate::tui::routing;
 use crate::utils::paths;
 use crate::utils::text::{format_bytes, local_time, truncate};
 use ratatui::prelude::*;
@@ -48,13 +49,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             }
         }
         Mode::Rulesets => draw_rulesets(f, app),
+        Mode::Rules => routing::draw_rules(f, app),
         Mode::Help => draw_help(f, app.tab),
         Mode::Qr(title, qr) => draw_qr(f, title, qr),
         _ => {}
     }
 }
 
-fn popup(f: &mut Frame, width: u16, height: u16) -> Rect {
+pub fn popup(f: &mut Frame, width: u16, height: u16) -> Rect {
     let area = f.area();
     let (width, height) = (width.min(area.width), height.min(area.height));
     let area = Rect::new(
@@ -74,7 +76,10 @@ fn hints_for(app: &App) -> &'static str {
         }
         (Mode::Form, _) => " ↑↓ move  ←→ change  F2 or Ctrl+S save  Esc cancel",
         (Mode::Search, _) => " Type to filter  ↑↓ move  Enter keep  Esc clear",
-        (Mode::Rulesets, _) => " ↑↓ move  Enter choose  Esc cancel",
+        (Mode::Rulesets, _) => {
+            " Enter choose  e open rules  a new  c copy  n rename  x delete  Ctrl+V import  Esc close"
+        }
+        (Mode::Rules, _) => " a add  e edit  Space on/off  J K move  x delete  Esc back",
         (Mode::Help | Mode::Qr(..), _) => " Press any key to close",
         (_, Tab::Servers) => {
             " Enter connect  d disconnect  p delay  Space mark  / search  t TUN  S proxy  ? all keys"
@@ -497,8 +502,8 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         RoutingMode::Direct => modes.push("DIRECT".to_string()),
         RoutingMode::Rule => {
             let active = &app.config.routing.active_ruleset;
-            let name = app.rulesets.iter().find(|(id, _)| id == active);
-            modes.push(name.map_or(active, |(_, name)| name).clone());
+            let name = app.rulesets.iter().find(|r| r.id == *active);
+            modes.push(name.map_or(active, |r| &r.remarks).clone());
         }
     }
     if app.config.general.tun_mode {
@@ -579,9 +584,13 @@ fn draw_rulesets(f: &mut Frame, app: &App) {
         .rulesets
         .iter()
         .enumerate()
-        .map(|(i, (id, name))| {
-            let active = *id == app.config.routing.active_ruleset;
-            let line = Line::from(format!(" {} {}", if active { "*" } else { " " }, name));
+        .map(|(i, ruleset)| {
+            let active = ruleset.id == app.config.routing.active_ruleset;
+            let line = Line::from(format!(
+                " {} {}",
+                if active { "*" } else { " " },
+                ruleset.remarks
+            ));
             if i == app.ruleset_cursor.selected {
                 line.cyan().reversed()
             } else {
