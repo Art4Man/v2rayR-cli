@@ -2,11 +2,11 @@ use crate::core::session::{self, SessionInfo};
 use crate::core::{plan, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
-use crate::services::{app_logger, monitor, system_proxy, tun};
+use crate::services::{app_logger, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -77,6 +77,17 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         let singbox =
             find_binary(CoreType::Singbox, config).context("TUN mode is provided by sing-box")?;
         tun::ensure_authorized()?;
+        let mut plan = plan.clone();
+        if config.general.auto_switch {
+            // TUN keeps running when the server is replaced, so it has to know every name
+            // that must not be looked up through the proxy
+            let servers = storage::load_servers()?.into_iter();
+            plan.nodes.extend(
+                servers
+                    .filter(|s| s.address.parse::<IpAddr>().is_err() && !s.address.is_empty())
+                    .map(|profile| plan::Node { profile, via: None }),
+            );
+        }
         let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary)?;
         Some((singbox, tun_config))
     } else {
@@ -97,14 +108,13 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         }
     }
 
-    let config_path = paths::config_dir().join(match core {
-        CoreType::Singbox => "singbox_config.json",
-        _ => "generated_config.json",
-    });
+    let config_path = config_path(core);
     write_config(&config_path, &core_config)?;
 
     let info = SessionInfo {
         server: profile.label(),
+        server_id: profile.id.clone(),
+        config: config.clone(),
         core,
         binary,
         config_path,
@@ -144,6 +154,13 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     })
 }
 
+fn config_path(core: CoreType) -> PathBuf {
+    paths::config_dir().join(match core {
+        CoreType::Singbox => "singbox_config.json",
+        _ => "generated_config.json",
+    })
+}
+
 /// Starts the core with the config file that `connect` wrote.
 fn start_core(info: &SessionInfo) -> Result<u32> {
     let (core, log) = (info.core, paths::xray_log_file());
@@ -164,6 +181,44 @@ fn start_core(info: &SessionInfo) -> Result<u32> {
 pub fn restart_core(info: &SessionInfo) -> Result<()> {
     let _lock = session::lock()?;
     start_core(info).map(|_| ())
+}
+
+/// Moves the running connection to another server on the same ports, so TUN, the system
+/// proxy and other programs keep working. The old server is used again if that fails.
+pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<SessionInfo> {
+    let plan = plan::build(profile, &info.config)?;
+    let new = SessionInfo {
+        server: profile.label(),
+        server_id: profile.id.clone(),
+        core: plan.core,
+        binary: find_binary(plan.core, &info.config)?,
+        config_path: config_path(plan.core),
+        ..info.clone()
+    };
+    let core_config = build_config(&plan, &info.config)?;
+    let set_active = |id: &str| {
+        storage::modify_config(|c| {
+            c.general.active_server_id = Some(id.to_string());
+            Ok(())
+        })
+    };
+
+    let _lock = session::lock()?;
+    let old_config = std::fs::read(&info.config_path)?;
+    process::stop(&paths::pid_file())?;
+    let started = write_config(&new.config_path, &core_config)
+        // Before the new process appears, because the TUI then looks at the active server
+        .and_then(|_| set_active(&new.server_id))
+        .and_then(|_| start_core(&new))
+        .and_then(|_| new.save());
+    if let Err(e) = started {
+        process::stop(&paths::pid_file())?;
+        paths::write_atomic(&info.config_path, &old_config)?;
+        set_active(&info.server_id)?;
+        start_core(info)?;
+        return Err(e);
+    }
+    Ok(new)
 }
 
 /// Undoes everything `connect` did. Returns false when nothing was running.

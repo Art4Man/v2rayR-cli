@@ -1,3 +1,4 @@
+use crate::models::app_config::AppConfig;
 use crate::models::profile::CoreType;
 use crate::utils::paths;
 use anyhow::{Context, Result};
@@ -9,6 +10,11 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub server: String,
+    #[serde(default)]
+    pub server_id: String,
+    /// Including the options of `connect`
+    #[serde(default)]
+    pub config: AppConfig,
     pub core: CoreType,
     pub binary: PathBuf,
     pub config_path: PathBuf,

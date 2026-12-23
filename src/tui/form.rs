@@ -115,6 +115,7 @@ const SETTINGS: &[Row] = &[
         BOOL,
     ),
     ("", "TUN mode", "general.tun_mode", BOOL),
+    ("", "Replace dead server", "general.auto_switch", BOOL),
     ("", "Notifications", "general.notifications", BOOL),
     ("", "Auto-update v2rayr", "general.auto_update", BOOL),
     ("", "Autostart at login", AUTOSTART, BOOL),

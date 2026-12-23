@@ -14,7 +14,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
 - **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), custom rules
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
-- **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core
+- **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core, and can switch to another server when one dies
 - **System proxy**: macOS, Windows, GNOME and KDE
 - **Tests**: TCP ping, real delay through the server, download speed
 - **Autostart**: connect at login with launchd, systemd or the Windows registry, `v2rayr autostart on` or in the Settings tab
@@ -90,6 +90,8 @@ v2rayr
 
 - shows a desktop notification when you are connected, when the server stops answering, and when it is back
 - restarts the core if it crashes, and clears the system proxy if that fails
+
+It can also replace a server that stops answering: turn on "Replace dead server" in the Settings tab, or run `v2rayr config set general.auto_switch true`. The monitor then tests your other servers, those of the same subscription first, and moves the connection to the fastest one that works. Ports, system proxy and TUN mode stay as they are. It is off by default because the new server may be in another country.
 
 It ends with `v2rayr disconnect`. On Linux, notifications need `notify-send` (package `libnotify`). Turn them off with `v2rayr config set general.notifications false`.
 

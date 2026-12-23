@@ -535,6 +535,10 @@ fn traffic_flows_through_real_servers() {
     let (socks, http) = (free_port().to_string(), free_port());
     env.ok(&["config", "set", "inbound.socks_port", &socks]);
     env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    // Taken by another program, which must not stop a second connection either
+    let stats = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let stats_port = stats.local_addr().unwrap().port().to_string();
+    env.ok(&["config", "set", "core.stats_api_port", &stats_port]);
     env.ok(&["server", "group", "fastest", "--members", "broken,ws,ss"]);
     env.ok(&[
         "server",
@@ -597,6 +601,21 @@ fn traffic_flows_through_real_servers() {
     let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
     assert_eq!(status["connected"], true);
     assert_eq!(status["working"], false);
+
+    // The monitor finds a server that works, on the ports of this connection
+    env.ok(&["config", "set", "general.auto_switch", "true"]);
+    let started = Instant::now();
+    let status = loop {
+        let json = env.ok(&["status", "--output", "json"]);
+        let status: Value = serde_json::from_str(&json).unwrap();
+        if status["server"] != "broken" && status["working"] == true {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "{status}");
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+    assert_eq!(status["http_port"], http);
 
     assert!(env.ok(&["disconnect"]).contains("Disconnected"));
     assert!(env.ok(&["status"]).contains("Disconnected"));

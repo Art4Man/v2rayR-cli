@@ -8,7 +8,7 @@ use crate::models::profile::ProfileItem;
 use crate::services::monitor::Health;
 use crate::services::{autostart, core_updater, monitor, storage, system_proxy, traffic, tun};
 use crate::utils::text::{duration, format_bytes, truncate};
-use crate::utils::{http, paths};
+use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
 use crossterm::terminal::{Clear, ClearType};
@@ -61,7 +61,7 @@ pub async fn follow() -> Result<()> {
     let mut working = None;
     let mut core_pid = manager::get_running_core().map(|(_, pid)| pid);
     let mut next_look = Instant::now();
-    let mut stop = std::pin::pin!(stop_requested());
+    let mut stop = std::pin::pin!(process::stop_requested());
     loop {
         for (path, position) in &mut logs {
             print!("{}", printable(&read_new(path, position)));
@@ -97,26 +97,6 @@ pub async fn follow() -> Result<()> {
             }
         }
     }
-}
-
-/// Ctrl+C, or on Unix also a closed terminal or `kill`.
-async fn stop_requested() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        if let (Ok(mut hangup), Ok(mut terminate)) = (
-            signal(SignalKind::hangup()),
-            signal(SignalKind::terminate()),
-        ) {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = hangup.recv() => {}
-                _ = terminate.recv() => {}
-            }
-            return;
-        }
-    }
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Complete lines added to a file since `position`. A restarted core begins the file anew.

@@ -107,6 +107,26 @@ fn name_of(pid: u32) -> Option<String> {
     Some(name.to_string())
 }
 
+/// Ctrl+C, or on Unix also a closed terminal or `kill`.
+pub async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let (Ok(mut hangup), Ok(mut terminate)) = (
+            signal(SignalKind::hangup()),
+            signal(SignalKind::terminate()),
+        ) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = hangup.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 /// Stops the process a PID file refers to. Returns false if it was not running.
 pub fn stop(pid_file: &Path) -> Result<bool> {
     let Some(process) = running(pid_file) else {

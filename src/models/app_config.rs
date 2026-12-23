@@ -160,6 +160,9 @@ pub struct GeneralConfig {
     /// Desktop notifications about the connection
     #[serde(default = "default_true")]
     pub notifications: bool,
+    /// Use another server when the connected one stops answering
+    #[serde(default)]
+    pub auto_switch: bool,
     /// Install new v2rayr releases in the background
     #[serde(default)]
     pub auto_update: bool,
@@ -173,6 +176,7 @@ impl Default for GeneralConfig {
             active_server_id: None,
             system_proxy_enabled: false,
             tun_mode: false,
+            auto_switch: false,
             notifications: true,
             auto_update: false,
             output_format: OutputFormat::Table,

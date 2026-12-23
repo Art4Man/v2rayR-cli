@@ -3,11 +3,13 @@
 use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
+use crate::models::profile::{ConfigType, ProfileItem};
 use crate::services::{app_logger, notify, self_update, speed_test, storage, tun};
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Sends a request through the connection. Returns the delay in ms, or `None` when a
@@ -31,6 +33,11 @@ const FAILURES_UNTIL_DOWN: u32 = 3;
 const RESTART_DELAYS: [u64; 3] = [0, 2, 10];
 /// A core that ran this long is not considered to be crashing in a loop.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
+/// Servers tested at once when looking for a replacement
+const CANDIDATES: usize = 30;
+/// Pause between two searches, doubled up to the maximum while nothing answers.
+const SEARCH_PAUSE: Duration = Duration::from_secs(10);
+const MAX_SEARCH_PAUSE: Duration = Duration::from_secs(300);
 
 /// Latest result of the monitor, for programs that only want to look.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,13 +127,22 @@ pub fn is_running() -> bool {
 /// Body of the background process. `disconnect` ends it before it stops the core, so a
 /// core that is gone while this still runs has crashed.
 pub async fn run() -> Result<()> {
-    let session = SessionInfo::load().context("Not connected")?;
+    // Leaving the loop also ends the test cores it may have started
+    tokio::select! {
+        result = watch() => result,
+        _ = process::stop_requested() => std::process::exit(0),
+    }
+}
+
+async fn watch() -> Result<()> {
+    let mut session = SessionInfo::load().context("Not connected")?;
     tokio::spawn(self_update::run_automatically());
     let mut tracker = Tracker::default();
     let mut tun_up = session.tun;
     let mut next_check = Instant::now();
     let mut started = Instant::now();
     let mut crashes = 0;
+    let mut search = Search::default();
     loop {
         if manager::get_running_core().is_none() {
             if started.elapsed() > STABLE_AFTER {
@@ -154,6 +170,30 @@ pub async fn run() -> Result<()> {
                 }
                 announce(&session.server, change, result);
             }
+            if tracker.up == Some(false) {
+                match search.replace(&session).await {
+                    Ok(Some((new, delay))) => {
+                        notify(
+                            "Switched server",
+                            &format!(
+                                "{} does not answer. Now connected to {} ({} ms)",
+                                session.server, new.server, delay
+                            ),
+                        );
+                        Health::save(Some(delay));
+                        session = new;
+                        started = Instant::now();
+                        tracker = Tracker {
+                            up: Some(true),
+                            failures: 0,
+                        };
+                    }
+                    Ok(None) => {}
+                    Err(e) => app_logger::error("monitor", &format!("{:#}", e)),
+                }
+            } else {
+                search = Search::default();
+            }
             next_check = Instant::now()
                 + match tracker.failures {
                     0 => CHECK_INTERVAL,
@@ -162,6 +202,68 @@ pub async fn run() -> Result<()> {
         }
         tokio::time::sleep(TICK).await;
     }
+}
+
+/// Looks for a server that works, a few at a time, while the current one does not.
+#[derive(Default)]
+struct Search {
+    tested: usize,
+    pause: Duration,
+    next: Option<Instant>,
+}
+
+impl Search {
+    async fn replace(&mut self, session: &SessionInfo) -> Result<Option<(SessionInfo, u32)>> {
+        let too_early = self.next.is_some_and(|next| Instant::now() < next);
+        let config = storage::load_config()?;
+        if too_early || !config.general.auto_switch {
+            return Ok(None);
+        }
+        let mut servers = candidates(storage::load_servers()?, &session.server_id);
+        if servers.is_empty() {
+            return Ok(None);
+        }
+        let start = self.tested % servers.len();
+        servers.rotate_left(start);
+        servers.truncate(CANDIDATES);
+        self.tested = start + servers.len();
+
+        let working = Mutex::new(Vec::new());
+        speed_test::real_delay_all(&servers, &session.config, |index, result| {
+            if let (Ok(delay), Ok(mut working)) = (result, working.lock()) {
+                working.push((delay, index));
+            }
+        })
+        .await?;
+        self.pause = (self.pause * 2).clamp(SEARCH_PAUSE, MAX_SEARCH_PAUSE);
+        self.next = Some(Instant::now() + self.pause);
+
+        let fastest = working.into_inner().unwrap_or_default().into_iter().min();
+        let Some((delay, index)) = fastest else {
+            return Ok(None);
+        };
+        // The whole network may have been down and is back now
+        if check(session, &config.ping).await.is_ok() {
+            return Ok(None);
+        }
+        let new = manager::switch_server(session, &servers[index])
+            .with_context(|| format!("Failed to switch to '{}'", servers[index].label()))?;
+        Ok(Some((new, delay)))
+    }
+}
+
+/// Servers of the same subscription first, then those that were fastest in the last test.
+fn candidates(mut servers: Vec<ProfileItem>, current: &str) -> Vec<ProfileItem> {
+    let subscription = servers
+        .iter()
+        .find(|s| s.id == current)
+        .and_then(|s| s.subscription_id.clone());
+    servers.retain(|s| s.id != current && s.config_type != ConfigType::Group);
+    servers.sort_by_key(|s| {
+        let other = s.subscription_id != subscription;
+        (other, s.latency.is_none(), s.latency)
+    });
+    servers
 }
 
 fn announce(server: &str, change: Option<Change>, result: Result<u32>) {
@@ -227,6 +329,32 @@ fn notify(title: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacements_come_from_the_same_subscription_first() {
+        let server = |id: &str, sub: Option<&str>, latency| {
+            let mut s = ProfileItem::new(ConfigType::VLESS, "h".into(), 1);
+            s.id = id.into();
+            s.subscription_id = sub.map(str::to_string);
+            s.latency = latency;
+            s
+        };
+        let mut group = server("group", Some("a"), None);
+        group.config_type = ConfigType::Group;
+        let servers = vec![
+            server("other", Some("b"), Some(1)),
+            server("untested", Some("a"), None),
+            server("current", Some("a"), Some(1)),
+            server("slow", Some("a"), Some(300)),
+            group,
+            server("fast", Some("a"), Some(20)),
+        ];
+        let order: Vec<String> = candidates(servers, "current")
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(order, ["fast", "slow", "untested", "other"]);
+    }
 
     #[test]
     fn only_lasting_changes_are_announced() {
