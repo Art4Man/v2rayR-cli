@@ -5,7 +5,7 @@ edition = "2021"
 license = "GPL-3.0"
 description = "Terminal-based V2Ray/Xray client"
 repository = "https://github.com/Art4Man/v2rayR-cli"
-homepage = "https://github.com/Art4Man/v2rayR-cli"
+homepage = "https://art4man.github.io/v2rayR-cli/"
 
 [[bin]]
 name = "v2rayr"
