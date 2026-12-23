@@ -95,7 +95,7 @@ fn hints_for(app: &App) -> &'static str {
 
 fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     let mut titles = vec!["Servers", "Subscriptions", "Settings", "Update"];
-    if app.config.logging.app_log_enabled {
+    if app.config.logging.app_log {
         titles.push("App Log");
     }
     let tabs = Tabs::new(titles)

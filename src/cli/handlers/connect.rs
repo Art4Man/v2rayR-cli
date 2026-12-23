@@ -1,5 +1,6 @@
 use crate::cli::app::{AutostartArg, Toggle};
 use crate::cli::handlers::core::print_progress;
+use crate::cli::handlers::logs::{visit_line, NewVisits};
 use crate::cli::output;
 use crate::core::manager;
 use crate::core::session::SessionInfo;
@@ -11,12 +12,11 @@ use crate::services::{
     autostart, core_updater, monitor, speed_test, storage, subscription, system_proxy, traffic, tun,
 };
 use crate::utils::text::{duration, format_bytes, printable, truncate};
-use crate::utils::{http, paths, process};
+use crate::utils::{http, process};
 use anyhow::{bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
 use crossterm::terminal::{Clear, ClearType};
-use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant};
 
 pub async fn handle_connect(
@@ -59,17 +59,16 @@ pub async fn follow() -> Result<()> {
     let Some(session) = SessionInfo::load() else {
         return Ok(());
     };
-    println!("Showing the core log. Press Ctrl+C to disconnect");
-    let mut logs = [(paths::xray_log_file(), 0), (paths::access_log_file(), 0)];
+    println!("Showing the sites that are opened. Press Ctrl+C to disconnect");
+    let mut log = NewVisits::default();
     let mut working = None;
     let mut core_pid = manager::get_running_core().map(|(_, pid)| pid);
     let mut next_look = Instant::now();
     let mut stop = std::pin::pin!(process::stop_requested());
     loop {
-        for (path, position) in &mut logs {
-            print!("{}", printable(&read_new(path, position)));
+        for visit in log.read(usize::MAX) {
+            println!("{}", visit_line(&visit));
         }
-        std::io::stdout().flush()?;
 
         if Instant::now() >= next_look {
             next_look = Instant::now() + Duration::from_secs(2);
@@ -81,7 +80,6 @@ pub async fn follow() -> Result<()> {
             if pid.is_some() && pid != core_pid {
                 println!("The core was restarted");
                 core_pid = pid;
-                logs.iter_mut().for_each(|(_, position)| *position = 0);
             }
             let now_working = Health::load().map(|h| h.delay_ms.is_some());
             if now_working != working && now_working.is_some() {
@@ -100,23 +98,6 @@ pub async fn follow() -> Result<()> {
             }
         }
     }
-}
-
-/// Complete lines added to a file since `position`. A restarted core begins the file anew.
-fn read_new(path: &Path, position: &mut u64) -> String {
-    let mut read = || -> std::io::Result<String> {
-        let mut file = std::fs::File::open(path)?;
-        if file.metadata()?.len() < *position {
-            *position = 0;
-        }
-        file.seek(SeekFrom::Start(*position))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        *position += complete as u64;
-        Ok(String::from_utf8_lossy(&bytes[..complete]).into_owned())
-    };
-    read().unwrap_or_default()
 }
 
 pub async fn handle_reconnect() -> Result<()> {
@@ -480,25 +461,5 @@ fn on_off(value: bool) -> &'static str {
         "on"
     } else {
         "off"
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_log_lines_are_read_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("log");
-        let mut position = 0;
-        assert_eq!(read_new(&path, &mut position), "");
-        std::fs::write(&path, "one\ntw").unwrap();
-        assert_eq!(read_new(&path, &mut position), "one\n");
-        std::fs::write(&path, "one\ntwo\n").unwrap();
-        assert_eq!(read_new(&path, &mut position), "two\n");
-        std::fs::write(&path, "new\n").unwrap();
-        assert_eq!(read_new(&path, &mut position), "new\n");
-        assert_eq!(printable("a\x1b[31m\n"), "a[31m\n");
     }
 }

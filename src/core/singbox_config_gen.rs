@@ -224,6 +224,8 @@ fn build_log(config: &AppConfig) -> Value {
         "debug" => "debug",
         "info" => "info",
         "error" | "none" => "error",
+        // Below this sing-box does not tell which connections it opened
+        _ if config.logging.network_log_enabled => "info",
         _ => "warn",
     };
     json!({ "level": level, "timestamp": true, "output": paths::access_log_file() })

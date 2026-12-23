@@ -128,7 +128,7 @@ const SETTINGS: &[Row] = &[
     ("", "Auto-update v2rayr", "general.auto_update", BOOL),
     ("", "Auto-update geo files", "general.auto_update_geo", BOOL),
     ("", "Autostart", AUTOSTART, AUTOSTART_STATES),
-    ("Logging", "App log", "logging.app_log_enabled", BOOL),
+    ("Logging", "App log", "logging.app_log", BOOL),
     ("", "App log lines", "logging.app_log_max_lines", NO_CHOICE),
     ("", "Log key presses", "logging.app_log_key_events", BOOL),
     ("", "Core log", "logging.network_log_enabled", BOOL),

@@ -33,11 +33,16 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
         true => paths::access_log_file(),
         false => "none".into(),
     };
+    let log_level = match config.core.log_level.as_str() {
+        // Below this Xray does not tell which connections failed
+        "warning" if config.logging.network_log_enabled => "info",
+        level => level,
+    };
     let mut xray = json!({
         "log": {
             "access": access_log,
             "error": paths::xray_log_file(),
-            "loglevel": config.core.log_level,
+            "loglevel": log_level,
         },
         "dns": build_dns(plan, config),
         "inbounds": build_inbounds(config),

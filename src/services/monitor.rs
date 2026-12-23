@@ -5,7 +5,7 @@ use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
 use crate::services::{
-    app_logger, core_updater, notify, self_update, speed_test, storage, subscription, tun,
+    app_logger, conn_log, core_updater, notify, self_update, speed_test, storage, subscription, tun,
 };
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
@@ -165,6 +165,7 @@ async fn watch() -> Result<()> {
             );
         }
         if Instant::now() >= next_check {
+            conn_log::trim();
             let ping = storage::load_config().unwrap_or_default().ping;
             if let Some(result) = check(&session, &ping).await.transpose() {
                 let change = tracker.record(result.is_ok());

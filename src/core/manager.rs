@@ -433,9 +433,8 @@ pub fn fatal_error(log: &Path) -> Option<String> {
     let bytes = std::fs::read(log).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     let line = text.lines().rev().find(|l| {
-        ["Failed to", "FATAL", "panic:"]
-            .iter()
-            .any(|w| l.contains(w))
+        let words = ["Failed to", "FATAL", "panic:"];
+        !l.contains("[Info]") && words.iter().any(|w| l.contains(w))
     })?;
     // Xray chains causes with " > "; the last ones are what matters
     let parts: Vec<&str> = line.split(" > ").collect();

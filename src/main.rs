@@ -12,12 +12,20 @@ use std::io::IsTerminal;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let result = run(cli).await;
+    if let Err(e) = &result {
+        services::app_logger::error("command", &format!("{:#}", e));
+    }
+    result
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     utils::paths::init()?;
     if let Err(e) = services::core_updater::install_bundled() {
         eprintln!("Warning: the bundled cores were not installed: {:#}", e);
     }
     if let Ok(config) = services::storage::load_config() {
-        services::app_logger::set_enabled(config.logging.app_log_enabled);
+        services::app_logger::set_enabled(config.logging.app_log);
     }
 
     let command = match cli.command {
@@ -127,6 +135,10 @@ async fn main() -> anyhow::Result<()> {
 
         Commands::Speed { command } => {
             cli::handlers::speed::handle(command).await?;
+        }
+
+        Commands::Logs { app, lines, follow } => {
+            cli::handlers::logs::handle(app, lines, follow, &cli.output).await?;
         }
 
         Commands::Ip { direct } => {

@@ -633,7 +633,7 @@ impl App {
 
     pub fn switch_tab(&mut self, forward: bool) {
         let mut tabs = vec![Tab::Servers, Tab::Subscriptions, Tab::Settings, Tab::Update];
-        if self.config.logging.app_log_enabled {
+        if self.config.logging.app_log {
             tabs.push(Tab::Logs);
         }
         let current = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
@@ -1161,7 +1161,7 @@ impl App {
             config.validate()?;
             Ok(config.clone())
         })?;
-        app_logger::set_enabled(self.config.logging.app_log_enabled);
+        app_logger::set_enabled(self.config.logging.app_log);
         app_logger::info("settings_saved", "Settings saved");
         self.show_core_log &= self.config.logging.network_log_enabled;
         self.settings_cursor.selected = form.active;

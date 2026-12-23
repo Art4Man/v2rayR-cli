@@ -160,6 +160,21 @@ pub enum Commands {
         command: SpeedCommands,
     },
 
+    /// Show which sites were opened and which way they went, or what v2rayr did
+    Logs {
+        /// Messages of v2rayr itself: connects, errors, updates
+        #[arg(long)]
+        app: bool,
+
+        /// Number of lines
+        #[arg(short = 'n', long, default_value_t = 30)]
+        lines: usize,
+
+        /// Keep showing new lines until Ctrl+C
+        #[arg(short, long)]
+        follow: bool,
+    },
+
     /// Check external IP address
     Ip {
         /// Check without proxy (show real IP)

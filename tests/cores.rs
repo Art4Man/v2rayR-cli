@@ -471,6 +471,18 @@ fn lan_address() -> Option<std::net::IpAddr> {
         })
 }
 
+/// Way and problem of the latest connection to `site`, as `v2rayr logs` shows it.
+fn last_visit(env: &Env, site: &str) -> (String, Value) {
+    let json = env.ok(&["logs", "-n", "999", "--output", "json"]);
+    let visits: Vec<Value> = serde_json::from_str(&json).unwrap();
+    let visit = visits.iter().rev().find(|v| v["site"] == site);
+    let visit = visit.unwrap_or_else(|| panic!("{site} is not in {json}"));
+    (
+        visit["way"].as_str().unwrap().to_string(),
+        visit["problem"].clone(),
+    )
+}
+
 fn reachable(address: std::net::IpAddr, port: u16) -> bool {
     TcpStream::connect_timeout(&(address, port).into(), Duration::from_secs(1)).is_ok()
 }
@@ -701,6 +713,8 @@ fn traffic_flows_through_real_servers() {
         assert_eq!(status["connected"], true);
         assert_eq!(status["server"], server);
         assert_eq!(status["working"], true);
+        let (way, problem) = last_visit(&env, "probe.test:80");
+        assert_eq!((way.as_str(), problem), ("server", Value::Null), "{server}");
         // Both hops of a chain must have been used, not just the first
         if server == "vmess" {
             let config: Value =
@@ -780,6 +794,14 @@ fn traffic_flows_through_real_servers() {
     let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
     assert_eq!(status["connected"], true);
     assert_eq!(status["working"], false);
+    let started = Instant::now();
+    while last_visit(&env, "probe.test:80").1 != "refused" {
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "no failure logged"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
 
     // The monitor finds a server that works, on the ports of this connection
     env.ok(&["config", "set", "general.auto_switch", "true"]);

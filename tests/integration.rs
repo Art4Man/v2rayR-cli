@@ -770,3 +770,18 @@ fn test_failed_servers_and_sorting() {
     assert_eq!(list().lines().count(), 2);
     cleanup(&home);
 }
+
+#[test]
+fn test_app_log_keeps_failed_commands() {
+    let home = create_test_home();
+    assert!(ok(&home, &["logs", "--app"]).contains("Nothing was logged"));
+    fails(&home, &["connect", "nowhere"]);
+    let log = ok(&home, &["logs", "--app"]);
+    assert!(log.contains("✗ Server not found: nowhere"), "{log}");
+    ok(&home, &["config", "set", "logging.app_log", "false"]);
+    fails(&home, &["connect", "elsewhere"]);
+    let json = ok(&home, &["logs", "--app", "--output", "json"]);
+    let events: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert_eq!(events.len(), 1, "{json}");
+    cleanup(&home);
+}

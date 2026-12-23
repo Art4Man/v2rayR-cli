@@ -426,8 +426,9 @@ fn default_ping_timeout() -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoggingConfig {
-    #[serde(default)]
-    pub app_log_enabled: bool,
+    /// Not `app_log_enabled`: that was off by default and every stored config has it
+    #[serde(default = "default_true")]
+    pub app_log: bool,
     #[serde(default = "default_true")]
     pub network_log_enabled: bool,
     #[serde(default = "default_log_max_lines")]
@@ -441,7 +442,7 @@ pub struct LoggingConfig {
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
-            app_log_enabled: false,
+            app_log: true,
             network_log_enabled: true,
             app_log_max_lines: 250,
             network_log_max_lines: 250,
