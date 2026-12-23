@@ -78,13 +78,26 @@ The same from the command line:
 
 <img src="docs/public/screenshots/cli.png" width="800" alt="Output of v2rayr status and v2rayr server list in a terminal">
 
+## Benchmark
+
+Compared with v2rayN 7.25.6 on Linux, with the same Xray core:
+
+| | v2rayN | v2rayr |
+|---|---|---|
+| Start | 1.9 s | 0.01 s |
+| Memory, connected, app open | 324 MB | 7.5 MB |
+| Memory, connected, in the background | 243 MB | 5.6 MB |
+| Download speed | the same | the same |
+
+Memory is without the core, which needs another 16 to 35 MB with either app. All numbers, the method, and where v2rayN is better: [Benchmark](docs/benchmark.md).
+
 ## Documentation
 
 | | |
 |---|---|
 | **Get started** | [Quickstart](docs/quickstart.md) · [Installation](docs/installation.md) · [How it works](docs/how-it-works.md) |
 | **Guides** | [Terminal interface](docs/guides/tui.md) · [Servers](docs/guides/servers.md) · [Subscriptions](docs/guides/subscriptions.md) · [Routing](docs/guides/routing.md) · [System proxy, TUN and LAN](docs/guides/proxy-modes.md) · [Reliability](docs/guides/reliability.md) · [Automation](docs/guides/automation.md) |
-| **Reference** | [Commands](docs/reference/commands.md) · [Settings](docs/reference/settings.md) · [Files and environment](docs/reference/files.md) |
+| **Reference** | [Commands](docs/reference/commands.md) · [Settings](docs/reference/settings.md) · [Files and environment](docs/reference/files.md) · [Benchmark](docs/benchmark.md) |
 | **Help** | [Troubleshooting](docs/troubleshooting.md) |
 
 ## Building

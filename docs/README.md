@@ -29,6 +29,7 @@ v2rayR (`v2rayr`) is a V2Ray/Xray client for the terminal. It manages servers, s
 | [Commands](reference/commands.md) | Every command and argument |
 | [Settings](reference/settings.md) | Every setting with its default |
 | [Files and environment](reference/files.md) | Folders, files, variables, and what is sent over the network |
+| [Benchmark](benchmark.md) | Memory, start time and speed next to v2rayN |
 
 ## Help
 

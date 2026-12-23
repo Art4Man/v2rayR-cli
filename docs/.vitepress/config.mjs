@@ -44,7 +44,7 @@ export default defineConfig({
     siteTitle: 'v2rayr',
     nav: [
       { text: 'Docs', link: '/quickstart', activeMatch: '^/(quickstart|installation|how|guides|trouble)' },
-      { text: 'Reference', link: '/reference/commands', activeMatch: '^/reference/' },
+      { text: 'Reference', link: '/reference/commands', activeMatch: '^/(reference/|benchmark)' },
       { text: 'Releases', link: `${REPO}/releases` },
     ],
     sidebar: [
@@ -74,6 +74,7 @@ export default defineConfig({
           { text: 'Commands', link: '/reference/commands', about: 'Every command and argument' },
           { text: 'Settings', link: '/reference/settings', about: 'Every setting with its default' },
           { text: 'Files and environment', link: '/reference/files', about: 'Folders, variables, network requests' },
+          { text: 'Benchmark', link: '/benchmark', about: 'Memory, start time and speed next to v2rayN' },
         ],
       },
       { text: 'Help', items: [{ text: 'Troubleshooting', link: '/troubleshooting', about: 'Start from what you see on the screen' }] },
