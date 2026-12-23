@@ -4,6 +4,8 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 
 **[Website and documentation](https://art4man.github.io/v2rayR-cli/)**
 
+<img src="docs/public/screenshots/tui-servers.png" width="800" alt="The v2rayr terminal interface, connected to a demo server: connection state and speed on top, the server list below">
+
 ## Features
 
 - **Interactive TUI**: the state of the connection is always on top, `?` lists and searches everything you can do
@@ -61,6 +63,20 @@ v2rayr connect --fastest --system-proxy
 v2rayr status
 v2rayr disconnect
 ```
+
+## Screenshots
+
+The log shows which sites were opened and which way they went (`l`):
+
+<img src="docs/public/screenshots/tui-log.png" width="800" alt="The log view: visited sites, each marked as through the server or direct">
+
+Every action in one searchable list (`?`):
+
+<img src="docs/public/screenshots/tui-actions.png" width="800" alt="The list of all actions with their keys, for the selected server and for all servers">
+
+The same from the command line:
+
+<img src="docs/public/screenshots/cli.png" width="800" alt="Output of v2rayr status and v2rayr server list in a terminal">
 
 ## Documentation
 
