@@ -167,7 +167,7 @@ fn draw_empty(f: &mut Frame, area: Rect, title: &str, text: &str) {
 
 fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
     if app.servers.is_empty() {
-        let text = "\n  No servers yet.\n\n  a        add one by hand\n  Ctrl+V   paste share links\n  Tab      add a subscription";
+        let text = "\n  No servers yet.\n\n  a        add one by hand\n  Ctrl+V   paste share links or a subscription URL";
         return draw_empty(f, area, "Servers", text);
     }
 

@@ -432,3 +432,35 @@ fn test_routing_rule_add_and_remove() {
 
     cleanup(&home);
 }
+
+#[test]
+fn test_sub_add_fetches_servers() {
+    use std::io::{Read, Write};
+    let home = create_test_home();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/sub", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let body = "trojan://p@h:1#One\ntrojan://p@h:2#Two\n";
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+    });
+    let output = run_with_home(&home, &["sub", "add", &url]);
+    server.join().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("2 servers"), "{stdout}");
+
+    // The server is gone now: the subscription is kept and the failure reported
+    let output = run_with_home(&home, &["sub", "add", &url, "--remarks", "down"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not be fetched"));
+    let list = run_with_home(&home, &["sub", "list", "--output", "plain"]);
+    assert!(String::from_utf8_lossy(&list.stdout).contains("down"));
+    cleanup(&home);
+}

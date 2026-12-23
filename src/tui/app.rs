@@ -1168,9 +1168,12 @@ impl App {
     }
 
     pub fn import(&mut self, text: &str) {
+        let is_url = ["http://", "https://"]
+            .iter()
+            .any(|scheme| text.trim().starts_with(scheme));
         let result = match self.tab {
-            Tab::Servers => self.import_servers(text),
-            Tab::Subscriptions => {
+            Tab::Servers if !is_url => self.import_servers(text),
+            Tab::Servers | Tab::Subscriptions => {
                 let sub = SubItem::new(text.trim().to_string(), String::new());
                 self.save_subscription(&Form::subscription(sub.clone(), true), sub)
             }

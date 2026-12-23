@@ -24,18 +24,26 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             interval,
             user_agent,
         } => {
-            let remarks = remarks.unwrap_or_else(|| url.clone());
+            let host = url::Url::parse(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string));
+            let remarks = remarks.or(host).unwrap_or_else(|| url.clone());
             let mut sub = SubItem::new(url, remarks);
             sub.filter = filter;
             sub.auto_update_interval = interval;
             sub.user_agent = user_agent;
             validate(&sub)?;
 
-            let id = sub.id.clone();
-            let name = sub.remarks.clone();
-            storage::add_subscription(sub)?;
-            println!("Subscription added: {} ({})", name, short_id(&id));
-            println!("Run 'v2rayr sub update {}' to fetch servers", short_id(&id));
+            let (id, name) = (short_id(&sub.id), &sub.remarks);
+            storage::add_subscription(sub.clone())?;
+            println!("Subscription added: {} ({})", name, id);
+            match subscription::update_subscription(&sub, None).await {
+                Ok(count) => println!("{} servers. Connect with: v2rayr connect <server>", count),
+                Err(e) => eprintln!(
+                    "Its servers could not be fetched: {:#}\nTry again with: v2rayr sub update {}",
+                    e, id
+                ),
+            }
         }
 
         SubCommands::Rm { sub: query } => {
