@@ -95,26 +95,30 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         None
     };
 
+    let mut ports = Vec::new();
+    if raw.is_none() {
+        ports.extend([config.inbound.socks_port, config.inbound.http_port]);
+        ports.extend(config.inbound.lan_login_port());
+    }
+
     let _lock = session::lock()?;
+    // A connection that works must not be stopped for one that cannot start
+    let old = get_running_core().and_then(|_| SessionInfo::load());
+    let old_ports = old.map(|s| [s.socks_port, s.http_port, s.lan_port]);
+    for port in &ports {
+        if !old_ports.is_some_and(|old| old.contains(&Some(*port))) {
+            ensure_port_is_free(*port)?;
+        }
+    }
+
     let mut warnings = Vec::new();
     // At boot nobody may be allowed to change what the last connection left behind
     if let Err(e) = stop_everything()?.1 {
         warnings.push(format!("The old system proxy was not cleared: {:#}", e));
     }
 
-    let mut ports = Vec::new();
-    if raw.is_none() {
-        ports.extend([config.inbound.socks_port, config.inbound.http_port]);
-        ports.extend(config.inbound.lan_login_port());
-    }
     for port in &ports {
-        let address = SocketAddr::from(([127, 0, 0, 1], *port));
-        // Binding alone can succeed next to a program that listens on all addresses
-        if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
-            || TcpListener::bind(address).is_err()
-        {
-            bail!("Port {} is already used by another program", port);
-        }
+        ensure_port_is_free(*port)?;
     }
 
     let config_path = config_path(core);
@@ -169,6 +173,17 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         pid,
         warnings,
     })
+}
+
+fn ensure_port_is_free(port: u16) -> Result<()> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    // Binding alone can succeed next to a program that listens on all addresses
+    if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
+        || TcpListener::bind(address).is_err()
+    {
+        bail!("Port {} is already used by another program", port);
+    }
+    Ok(())
 }
 
 fn config_path(core: CoreType) -> PathBuf {

@@ -657,6 +657,8 @@ fn traffic_flows_through_real_servers() {
     env.ok(&["config", "set", "inbound.lan_port", &port]);
     let output = env.run(&["connect", "ws", "--allow-lan"]);
     assert!(text(&output).contains("already used"), "{}", text(&output));
+    // and the connection from before survives
+    assert!(get_through_http_proxy(http).ends_with("origin"));
     drop(taken);
     env.ok(&["config", "set", "inbound.lan_password", ""]);
     let output = env.run(&["connect", "ws", "--allow-lan"]);
