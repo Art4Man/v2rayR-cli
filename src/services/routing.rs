@@ -262,9 +262,22 @@ fn parse_ruleset(
         ));
     }
     let mut parsed = Vec::new();
+    let mut read = Vec::new();
     for (i, value) in rules.iter().enumerate() {
-        let (mut rule, mut problems) =
+        let (rule, problems) =
             parse_rule(value).with_context(|| format!("Rule {} is not a rule", i))?;
+        let is_ours = value.get("outbound_tag").is_some();
+        if is_ours || rule.domain.is_none() || rule.ip.is_none() {
+            read.push((rule, problems));
+            continue;
+        }
+        warnings.push(format!(
+            "Rule '{}' has sites and addresses. It became two rules, so that one of both is enough, as in v2rayN 7",
+            rule.remarks.as_deref().unwrap_or_default()
+        ));
+        read.extend(split(rule).map(|rule| (rule, problems.clone())));
+    }
+    for (i, (mut rule, mut problems)) in read.into_iter().enumerate() {
         if problems.is_empty() && rule.enabled {
             problems.extend(check(&rule).err().map(|e| format!("{:#}", e)));
         }
@@ -292,6 +305,25 @@ fn parse_ruleset(
     })
 }
 
+fn split(rule: RoutingRule) -> [RoutingRule; 2] {
+    let sites = RoutingRule {
+        ip: None,
+        ..rule.clone()
+    };
+    let addresses = RoutingRule {
+        domain: None,
+        ..rule
+    };
+    [sites, addresses]
+}
+
+fn without_star(domain: &str) -> String {
+    match domain.strip_prefix("*.") {
+        Some(rest) => format!("domain:{}", rest),
+        None => domain.to_string(),
+    }
+}
+
 /// Reads one rule and lists what is lost. Leaving out a condition would send more traffic
 /// this way than its author wanted, so the caller turns such a rule off.
 fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
@@ -299,6 +331,7 @@ fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
         let items = v.as_array()?.iter();
         items
             .map(|i| Some(i.as_str()?.trim().to_string()))
+            .filter(|i| i.as_deref() != Some(""))
             .collect()
     };
     let mut rule = RoutingRule::new("proxy");
@@ -330,7 +363,8 @@ fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
                 // v2rayN: `#` starts a comment, and <COMMA> stands for a comma in a regexp
                 rule.domain = list(&value).map(|domains| {
                     let used = domains.iter().filter(|d| !d.starts_with('#'));
-                    used.map(|d| d.replace("<COMMA>", ",")).collect()
+                    used.map(|d| without_star(&d.replace("<COMMA>", ",")))
+                        .collect()
                 });
                 rule.domain.is_some()
             }
@@ -434,6 +468,23 @@ mod tests {
         for text in ["{}", "[]", "[1]", "nope", r#"{"rules":"x"}"#] {
             assert!(parse(text, "x", RoutingRule::validate).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn v2rayn_rules_mean_the_same_here() {
+        let text = r#"[{"outboundTag":"direct","remarks":"Iran","domain":["domain:ir","*.bmn.ir",""],
+            "ip":["geoip:ir"]}]"#;
+        let import = parse_one(text);
+        let [sites, addresses] = import.ruleset.rules.as_slice() else {
+            panic!("{:?}", import.ruleset.rules)
+        };
+        let expected = ["domain:ir", "domain:bmn.ir"].map(str::to_string);
+        assert_eq!(sites.domain.as_deref(), Some(&expected[..]));
+        assert_eq!((&sites.ip, &addresses.domain), (&None, &None));
+        assert!(sites.enabled && addresses.enabled);
+        assert_eq!(import.warnings.len(), 1);
+        let ours = parse_one(&text.replace("outboundTag", "outbound_tag"));
+        assert_eq!(ours.ruleset.rules.len(), 1);
     }
 
     #[test]

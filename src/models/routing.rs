@@ -152,6 +152,9 @@ fn check_domain(domain: &str) -> Result<()> {
         "regexp" => {
             regex::Regex::new(value)?;
         }
+        "domain" | "full" | "keyword" if value.contains('*') => {
+            bail!("* does not work here. domain:example.com includes everything below it")
+        }
         "geosite" | "domain" | "full" | "keyword" | "ext" | "ext-domain" => ensure!(
             !value.is_empty() && !value.contains([' ', '/']),
             "not a domain"
