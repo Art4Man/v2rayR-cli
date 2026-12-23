@@ -21,3 +21,6 @@ install-path = "CARGO_HOME"
 install-updater = false
 # The built-in updater reads .tar.gz and .zip
 unix-archive = ".tar.gz"
+# Adds archives that include Xray, for networks where GitHub is blocked
+post-announce-jobs = ["./bundle"]
+github-custom-job-permissions = { "bundle" = { contents = "write" } }

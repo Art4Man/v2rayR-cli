@@ -222,6 +222,33 @@ fn extract(archive: &[u8], is_zip: bool, wanted: &[&str]) -> Result<Vec<(String,
     Ok(found)
 }
 
+/// Takes over cores and geo files from a `cores` directory next to the program, as found in
+/// the offline archives. Files that are already installed stay.
+pub fn install_bundled() -> Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let source = exe.with_file_name("cores");
+    if !source.is_dir() {
+        return Ok(());
+    }
+    let bin_dir = paths::bin_dir();
+    std::fs::create_dir_all(&bin_dir)?;
+    let binaries = ["xray", "sing-box"].map(|n| format!("{}{}", n, std::env::consts::EXE_SUFFIX));
+    for name in binaries.iter().map(String::as_str).chain(GEO_FILES) {
+        let file = source.join(name);
+        if !file.is_file() || bin_dir.join(name).exists() {
+            continue;
+        }
+        let data =
+            std::fs::read(&file).with_context(|| format!("Failed to read {}", file.display()))?;
+        if GEO_FILES.contains(&name) {
+            paths::write_atomic(&bin_dir.join(name), &data)?;
+        } else {
+            replace_binary(&bin_dir, name, &data)?;
+        }
+    }
+    Ok(())
+}
+
 /// Downloads the cores this connection needs and does not find. A configured path is the
 /// user's own choice, so a wrong one stays an error. Returns whether anything was installed.
 pub async fn install_missing(

@@ -1,0 +1,25 @@
+# Called by release.yml (see post-announce-jobs in dist-workspace.toml)
+name: Offline archives
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ fromJson(inputs.plan).announcement_tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: gh release download "$TAG" --dir archives --pattern 'v2rayr-cli-*.tar.gz' --pattern 'v2rayr-cli-*.zip'
+      - run: scripts/bundle.sh archives bundles
+      - run: gh release upload "$TAG" bundles/*
