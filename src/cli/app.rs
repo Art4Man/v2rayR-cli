@@ -47,6 +47,10 @@ pub enum Commands {
         /// Set system proxy
         #[arg(long)]
         system_proxy: bool,
+
+        /// Stay in the terminal with live logs; Ctrl+C disconnects
+        #[arg(long)]
+        follow: bool,
     },
 
     /// Disconnect from current server

@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
             http_port,
             allow_lan,
             system_proxy,
+            follow,
         } => {
             cli::handlers::connect::handle_connect(
                 server,
@@ -40,6 +41,9 @@ async fn main() -> anyhow::Result<()> {
                 system_proxy,
             )
             .await?;
+            if follow {
+                cli::handlers::connect::follow().await?;
+            }
         }
 
         Commands::Disconnect => {

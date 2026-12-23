@@ -6,12 +6,13 @@ use crate::models::app_config::{AppConfig, OutputFormat};
 use crate::models::profile::ProfileItem;
 use crate::services::monitor::Health;
 use crate::services::{autostart, monitor, storage, system_proxy, traffic, tun};
-use crate::utils::http;
 use crate::utils::text::{duration, format_bytes, truncate};
+use crate::utils::{http, paths};
 use anyhow::{bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
 use crossterm::terminal::{Clear, ClearType};
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub async fn handle_connect(
@@ -47,6 +48,98 @@ pub async fn handle_connect(
         })?;
     }
     Ok(())
+}
+
+/// Prints the core logs until the connection ends, and ends it when this program is stopped.
+pub async fn follow() -> Result<()> {
+    let Some(session) = SessionInfo::load() else {
+        return Ok(());
+    };
+    println!("Showing the core log. Press Ctrl+C to disconnect");
+    let mut logs = [(paths::xray_log_file(), 0), (paths::access_log_file(), 0)];
+    let mut working = None;
+    let mut core_pid = manager::get_running_core().map(|(_, pid)| pid);
+    let mut next_look = Instant::now();
+    let mut stop = std::pin::pin!(stop_requested());
+    loop {
+        for (path, position) in &mut logs {
+            print!("{}", printable(&read_new(path, position)));
+        }
+        std::io::stdout().flush()?;
+
+        if Instant::now() >= next_look {
+            next_look = Instant::now() + Duration::from_secs(2);
+            if SessionInfo::load().is_none_or(|s| s.started_at != session.started_at) {
+                println!("The connection was ended or replaced by another command");
+                return Ok(());
+            }
+            let pid = manager::get_running_core().map(|(_, pid)| pid);
+            if pid.is_some() && pid != core_pid {
+                println!("The core was restarted");
+                core_pid = pid;
+                logs.iter_mut().for_each(|(_, position)| *position = 0);
+            }
+            let now_working = Health::load().map(|h| h.delay_ms.is_some());
+            if now_working != working && now_working.is_some() {
+                println!(
+                    "{}",
+                    watch_line(Some(&session), Health::load().as_ref(), true)
+                );
+            }
+            working = now_working.or(working);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+            _ = &mut stop => {
+                println!();
+                return handle_disconnect();
+            }
+        }
+    }
+}
+
+/// Ctrl+C, or on Unix also a closed terminal or `kill`.
+async fn stop_requested() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let (Ok(mut hangup), Ok(mut terminate)) = (
+            signal(SignalKind::hangup()),
+            signal(SignalKind::terminate()),
+        ) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = hangup.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Complete lines added to a file since `position`. A restarted core begins the file anew.
+fn read_new(path: &Path, position: &mut u64) -> String {
+    let mut read = || -> std::io::Result<String> {
+        let mut file = std::fs::File::open(path)?;
+        if file.metadata()?.len() < *position {
+            *position = 0;
+        }
+        file.seek(SeekFrom::Start(*position))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        *position += complete as u64;
+        Ok(String::from_utf8_lossy(&bytes[..complete]).into_owned())
+    };
+    read().unwrap_or_default()
+}
+
+/// Logs contain names chosen by websites, which must not control the terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect()
 }
 
 pub async fn handle_reconnect() -> Result<()> {
@@ -325,5 +418,25 @@ fn on_off(value: bool) -> &'static str {
         "on"
     } else {
         "off"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_log_lines_are_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut position = 0;
+        assert_eq!(read_new(&path, &mut position), "");
+        std::fs::write(&path, "one\ntw").unwrap();
+        assert_eq!(read_new(&path, &mut position), "one\n");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        assert_eq!(read_new(&path, &mut position), "two\n");
+        std::fs::write(&path, "new\n").unwrap();
+        assert_eq!(read_new(&path, &mut position), "new\n");
+        assert_eq!(printable("a\x1b[31m\n"), "a[31m\n");
     }
 }
