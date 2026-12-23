@@ -334,6 +334,56 @@ fn cores_accept_every_protocol_and_transport() {
     }
 }
 
+/// Every preset with the direct DNS it brings along, and a list made for v2rayN.
+#[test]
+#[ignore = "needs the cores"]
+fn cores_accept_rulesets() {
+    let env = Env::new();
+    let list = env.file("v2rayn.json");
+    let rules = json!([
+        {"remarks": "udp443", "outboundTag": "block", "port": "443", "network": "udp"},
+        {"outboundTag": "direct", "protocol": ["bittorrent"]},
+        {"outboundTag": "proxy", "domain": ["api.ip.sb", "domain:dns.google", "geosite:google"]},
+        {"outboundTag": "direct", "ip": ["223.5.5.5", "2400:3200::1", "224.0.0.0/3", "geoip:private"]},
+        {"outboundTag": "direct", "domain": ["#note", "geosite:private", "regexp:^a{1<COMMA>2}\\.b$"]},
+        {"outboundTag": "direct", "domain": ["geosite:no-such-list"]},
+        {"outboundTag": "direct", "process": ["curl"]},
+        {"remarks": "rest", "port": "0-65535", "outboundTag": "direct"}
+    ]);
+    std::fs::write(&list, rules.to_string()).unwrap();
+    let import = env.run(&["routing", "import", path_str(&list), "--name", "v2rayN"]);
+    let warnings = text(&import);
+    assert!(warnings.contains("no-such-list"), "{warnings}");
+    assert!(warnings.contains("curl"), "{warnings}");
+    env.ok(&[
+        "import",
+        &format!("vless://{UUID}@example.com:443?security=tls"),
+    ]);
+
+    for strategy in ["AsIs", "IPOnDemand"] {
+        env.ok(&["config", "set", "routing.domain_strategy", strategy]);
+        for core in ["xray", "singbox"] {
+            env.ok(&["config", "set", "core.default_core", core]);
+            for ruleset in [
+                "default-bypass-cn",
+                "default-bypass-iran",
+                "default-bypass-russia",
+                "default-global",
+                "v2rayN",
+            ] {
+                env.ok(&["routing", "set", ruleset]);
+                for tun in [false, true] {
+                    let result = env.validate("1", tun);
+                    result.unwrap_or_else(|e| panic!("{ruleset}, {core}, tun {tun}: {e}"));
+                }
+            }
+        }
+    }
+    let add = ["routing", "rule-add", "--outbound", "direct", "--ip"];
+    let output = env.run(&[&add[..], &["geoip:nowhere"]].concat());
+    assert!(!output.status.success());
+}
+
 fn base64(data: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     data.chunks(3)

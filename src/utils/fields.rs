@@ -12,26 +12,30 @@ pub fn set<T: Serialize + DeserializeOwned>(item: &mut T, path: &str, value: &st
         bail!("Unknown key: {}", path);
     }
 
+    let list = || -> Value {
+        let parts = value.split(',').map(str::trim);
+        parts.filter(|s| !s.is_empty()).collect()
+    };
     let candidates: Vec<Value> = match base.pointer(&pointer) {
         Some(Value::Object(_)) => bail!("{} is a section, not a value", path),
         Some(Value::Bool(_)) => value.parse().map(Value::Bool).into_iter().collect(),
-        Some(Value::Array(_)) => vec![value
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect()],
+        Some(Value::Array(_)) if value.is_empty() => vec![Value::Null, Value::Array(Vec::new())],
+        Some(Value::Array(_)) => vec![list()],
         _ => {
             // Only an empty value clears a field, so text that fits nowhere must not become null
             let json = serde_json::from_str::<Value>(value).ok();
             let json = json.filter(|j| !j.is_null());
             let is_container = json.as_ref().is_some_and(|j| j.is_object() || j.is_array());
-            let text = Some(Value::from(value));
-            let empty = value.is_empty().then_some(Value::Null);
-            let all = match is_container {
-                true => [empty, json, text],
-                false => [empty, text, json],
-            };
-            all.into_iter().flatten().collect()
+            let text = Value::from(value);
+            let mut all: Vec<Value> = std::iter::once(text).chain(json).collect();
+            if is_container {
+                all.reverse();
+            }
+            if value.is_empty() {
+                all.insert(0, Value::Null);
+            }
+            all.push(list());
+            all
         }
     };
 
@@ -75,6 +79,7 @@ mod tests {
     use super::*;
     use crate::models::app_config::AppConfig;
     use crate::models::profile::{ConfigType, CoreType, ProfileItem};
+    use crate::models::routing::RoutingRule;
 
     #[test]
     fn sets_every_kind_of_field() {
@@ -117,5 +122,15 @@ mod tests {
         set(&mut server, "core_override", "singbox").unwrap();
         assert!(set(&mut server, "core_override", "singbx").is_err());
         assert_eq!(server.core_override, Some(CoreType::Singbox));
+        assert!(set(&mut server, "wg_mtu", "abc").is_err());
+
+        let mut rule = RoutingRule::new("direct");
+        set(&mut rule, "ip", "geoip:ir, 10.0.0.0/8").unwrap();
+        set(&mut rule, "port", "443").unwrap();
+        let ips = ["geoip:ir", "10.0.0.0/8"].map(String::from).to_vec();
+        assert_eq!(rule.ip, Some(ips));
+        assert_eq!(rule.port.as_deref(), Some("443"));
+        set(&mut rule, "ip", "").unwrap();
+        assert_eq!(rule.ip, None);
     }
 }

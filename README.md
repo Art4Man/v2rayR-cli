@@ -12,7 +12,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Import and export**: share links, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
 - **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy, quota and expiry date
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
-- **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), custom rules
+- **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), own rulesets, import from v2rayN
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
 - **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core, and can switch to another server when one dies
 - **System proxy**: macOS, Windows, GNOME and KDE
@@ -145,7 +145,8 @@ v2rayr import      Import share links, a file (--file) or the clipboard (--clipb
 v2rayr export      Export share links, or QR codes with --qr
 v2rayr core        install, install-singbox, update-geo, version, path
 v2rayr config      show, set, reset, path, backup, restore
-v2rayr routing     show, set, list, rule-add, rule-rm
+v2rayr routing     show, set, list, create, rename, delete, import, export,
+                   rule-add, rule-edit, rule-move, rule-enable, rule-disable, rule-rm
 v2rayr speed       ping (--real for a request through the server), test (connection, servers or --all)
 v2rayr ip          Check external IP address
 v2rayr update      Update v2rayr, --auto on|off|status for automatic updates
@@ -206,6 +207,24 @@ In the TUI, `f` connects to the fastest of the shown servers. To remove dead one
 The speed test measures one server after another, for at most 10 seconds each. **It uses up to 25 MB of data per server.** Use `--url` for a smaller file. `--all` leaves out servers that failed their last test. In the TUI, press `m` to measure the selected or marked servers.
 
 Sorting in the TUI with `s` only changes the view until you press `O`. Subscription updates keep a stored order.
+
+## Routing rulesets
+
+A ruleset is a list of rules, and the first one that matches decides whether traffic goes to `proxy`, `direct` or `block`. What matches no rule goes through the proxy. All conditions of a rule have to match.
+
+```sh
+v2rayr routing create Work --copy-from default-bypass-iran
+v2rayr routing rule-add --ruleset Work --outbound direct --domain domain:example.com --at 0
+v2rayr routing rule-edit 0 --ruleset Work --domain domain:example.org
+v2rayr routing set Work
+v2rayr reconnect
+```
+
+Without `--ruleset` a command changes the active ruleset.
+
+`v2rayr routing import` reads a file, a URL or the clipboard, `routing export` writes a ruleset. Rule lists from v2rayN work too. Rules that need something v2rayr does not have, such as a process name or a certain server as outbound, are imported but turned off, and listed.
+
+The built-in rulesets can be changed. Deleting one brings its original rules back.
 
 ## Subscription updates
 

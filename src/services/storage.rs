@@ -251,12 +251,7 @@ pub fn load_routing_rulesets() -> Result<Vec<RoutingRuleset>> {
 }
 
 fn add_missing_presets(rulesets: &mut Vec<RoutingRuleset>) {
-    for preset in [
-        RoutingRuleset::default_bypass_cn(),
-        RoutingRuleset::default_bypass_iran(),
-        RoutingRuleset::default_bypass_russia(),
-        RoutingRuleset::default_global(),
-    ] {
+    for preset in RoutingRuleset::presets() {
         if !rulesets.iter().any(|r| r.id == preset.id) {
             rulesets.push(preset);
         }

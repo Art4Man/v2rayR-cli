@@ -1,14 +1,33 @@
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub const OUTBOUNDS: &[&str] = &["proxy", "direct", "block"];
+/// What the cores can recognise. They accept any word here, but others never match.
+const PROTOCOLS: &[&str] = &[
+    "http",
+    "tls",
+    "quic",
+    "bittorrent",
+    "dns",
+    "stun",
+    "dtls",
+    "ssh",
+    "rdp",
+    "ntp",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoutingRuleset {
     pub id: String,
     pub remarks: String,
     pub rules: Vec<RoutingRule>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoutingRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remarks: Option<String>,
     pub outbound_tag: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<Vec<String>>,
@@ -28,110 +47,175 @@ fn default_true() -> bool {
     true
 }
 
+impl RoutingRule {
+    pub fn new(outbound: &str) -> Self {
+        Self {
+            remarks: None,
+            outbound_tag: outbound.to_string(),
+            domain: None,
+            ip: None,
+            port: None,
+            protocol: None,
+            network: None,
+            enabled: true,
+        }
+    }
+
+    pub fn has_condition(&self) -> bool {
+        self.domain.is_some()
+            || self.ip.is_some()
+            || self.port.is_some()
+            || self.protocol.is_some()
+            || self.network.is_some()
+    }
+
+    /// The conditions as one line of text.
+    pub fn summary(&self) -> String {
+        let list = |name: &str, values: &Option<Vec<String>>| {
+            let values = values.as_ref()?;
+            Some(format!("{}:{}", name, values.join(",")))
+        };
+        let text =
+            |name: &str, value: &Option<String>| Some(format!("{}:{}", name, value.as_ref()?));
+        [
+            list("domain", &self.domain),
+            list("ip", &self.ip),
+            text("port", &self.port),
+            list("proto", &self.protocol),
+            text("net", &self.network),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+    }
+
+    /// Finds mistakes that would only show up when the core refuses to start, or never.
+    pub fn validate(&self) -> Result<()> {
+        if !OUTBOUNDS.contains(&self.outbound_tag.as_str()) {
+            bail!(
+                "Invalid outbound tag '{}'. Must be one of: {}",
+                self.outbound_tag,
+                OUTBOUNDS.join(", ")
+            );
+        }
+        ensure!(
+            self.has_condition(),
+            "A rule needs at least one of domain, IP, port, protocol or network"
+        );
+        let lists = [
+            ("domain", &self.domain),
+            ("IP", &self.ip),
+            ("protocol", &self.protocol),
+        ];
+        for (name, list) in lists {
+            let is_empty = |l: &Vec<String>| l.is_empty() || l.iter().any(|v| v.trim().is_empty());
+            ensure!(!list.as_ref().is_some_and(is_empty), "Empty {}", name);
+        }
+        for domain in self.domain.iter().flatten() {
+            check_domain(domain).with_context(|| format!("Invalid domain '{}'", domain))?;
+        }
+        for ip in self.ip.iter().flatten() {
+            check_ip(ip).with_context(|| format!("Invalid IP '{}'", ip))?;
+        }
+        for part in self.port.iter().flat_map(|p| p.split(',')) {
+            let (from, to) = part.split_once('-').unwrap_or((part, part));
+            let range = from.trim().parse::<u16>().ok().zip(to.trim().parse().ok());
+            if range.is_none_or(|(from, to)| from > to) {
+                bail!(
+                    "Invalid port '{}'. Use a port or a range like 1000-2000",
+                    part
+                );
+            }
+        }
+        for protocol in self.protocol.iter().flatten() {
+            if !PROTOCOLS.contains(&protocol.as_str()) {
+                bail!(
+                    "Invalid protocol '{}'. Valid: {}",
+                    protocol,
+                    PROTOCOLS.join(", ")
+                );
+            }
+        }
+        for network in self.network.iter().flat_map(|n| n.split(',')) {
+            if !matches!(network.trim(), "tcp" | "udp") {
+                bail!("Invalid network '{}'. Valid: tcp, udp", network);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_domain(domain: &str) -> Result<()> {
+    let (kind, value) = domain.split_once(':').unwrap_or(("keyword", domain));
+    match kind {
+        "regexp" => {
+            regex::Regex::new(value)?;
+        }
+        "geosite" | "domain" | "full" | "keyword" | "ext" | "ext-domain" => ensure!(
+            !value.is_empty() && !value.contains([' ', '/']),
+            "not a domain"
+        ),
+        "dotless" => {}
+        _ => bail!("the prefix must be geosite, domain, full, keyword or regexp"),
+    }
+    Ok(())
+}
+
+fn check_ip(ip: &str) -> Result<()> {
+    let ip = ip.strip_prefix('!').unwrap_or(ip);
+    if let Some((_, name)) = ip
+        .split_once(':')
+        .filter(|(kind, _)| matches!(*kind, "geoip" | "ext" | "ext-ip"))
+    {
+        ensure!(!name.is_empty(), "the name is missing");
+        return Ok(());
+    }
+    let (address, prefix) = ip.split_once('/').unwrap_or((ip, "0"));
+    let address: IpAddr = address
+        .parse()
+        .context("use an address, a range like 10.0.0.0/8, or geoip:<name>")?;
+    let longest = if address.is_ipv4() { 32 } else { 128 };
+    ensure!(
+        prefix.parse::<u8>().is_ok_and(|p| p <= longest),
+        "the prefix length must be 0 to {}",
+        longest
+    );
+    Ok(())
+}
+
 impl RoutingRuleset {
-    pub fn default_bypass_cn() -> Self {
-        Self {
-            id: "default-bypass-cn".to_string(),
-            remarks: "Bypass China".to_string(),
-            rules: vec![
-                RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: Some(vec!["geosite:cn".to_string()]),
-                    ip: None,
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-                RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: None,
-                    ip: Some(vec!["geoip:cn".to_string(), "geoip:private".to_string()]),
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-                RoutingRule {
-                    outbound_tag: "block".to_string(),
-                    domain: Some(vec!["geosite:category-ads-all".to_string()]),
-                    ip: None,
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-            ],
-        }
+    pub fn presets() -> [Self; 4] {
+        [
+            Self::bypass("default-bypass-cn", "Bypass China", "cn", "cn"),
+            Self::bypass("default-bypass-iran", "Bypass Iran", "category-ir", "ir"),
+            Self::bypass(
+                "default-bypass-russia",
+                "Bypass Russia",
+                "category-ru",
+                "ru",
+            ),
+            Self::default_global(),
+        ]
     }
 
-    pub fn default_bypass_iran() -> Self {
+    fn bypass(id: &str, remarks: &str, geosite: &str, geoip: &str) -> Self {
+        let private = "geoip:private".to_string();
         Self {
-            id: "default-bypass-iran".to_string(),
-            remarks: "Bypass Iran".to_string(),
+            id: id.to_string(),
+            remarks: remarks.to_string(),
             rules: vec![
                 RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: Some(vec!["geosite:category-ir".to_string()]),
-                    ip: None,
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
+                    domain: Some(vec![format!("geosite:{}", geosite)]),
+                    ..RoutingRule::new("direct")
                 },
                 RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: None,
-                    ip: Some(vec!["geoip:ir".to_string(), "geoip:private".to_string()]),
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
+                    ip: Some(vec![format!("geoip:{}", geoip), private]),
+                    ..RoutingRule::new("direct")
                 },
                 RoutingRule {
-                    outbound_tag: "block".to_string(),
                     domain: Some(vec!["geosite:category-ads-all".to_string()]),
-                    ip: None,
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-            ],
-        }
-    }
-
-    pub fn default_bypass_russia() -> Self {
-        Self {
-            id: "default-bypass-russia".to_string(),
-            remarks: "Bypass Russia".to_string(),
-            rules: vec![
-                RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: Some(vec!["geosite:category-ru".to_string()]),
-                    ip: None,
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-                RoutingRule {
-                    outbound_tag: "direct".to_string(),
-                    domain: None,
-                    ip: Some(vec!["geoip:ru".to_string(), "geoip:private".to_string()]),
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
-                },
-                RoutingRule {
-                    outbound_tag: "block".to_string(),
-                    domain: Some(vec!["geosite:category-ads-all".to_string()]),
-                    ip: None,
-                    port: None,
-                    protocol: None,
-                    network: None,
-                    enabled: true,
+                    ..RoutingRule::new("block")
                 },
             ],
         }
@@ -142,14 +226,55 @@ impl RoutingRuleset {
             id: "default-global".to_string(),
             remarks: "Global Proxy".to_string(),
             rules: vec![RoutingRule {
-                outbound_tag: "direct".to_string(),
-                domain: None,
                 ip: Some(vec!["geoip:private".to_string()]),
-                port: None,
-                protocol: None,
-                network: None,
-                enabled: true,
+                ..RoutingRule::new("direct")
             }],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(field: &str, value: &str) -> Result<()> {
+        let mut rule = RoutingRule::new("direct");
+        crate::utils::fields::set(&mut rule, field, value)?;
+        rule.validate()
+    }
+
+    #[test]
+    fn finds_mistakes_in_rules() {
+        for (field, value) in [
+            ("domain", "geosite:cn"),
+            (
+                "domain",
+                "example,domain:ir,full:a.b,keyword:x,regexp:^a.*b$",
+            ),
+            ("ip", "geoip:cn,!geoip:ir,10.0.0.0/8,::1,2001:db8::/32"),
+            ("port", "80,1000-2000,0-65535"),
+            ("protocol", "http,bittorrent"),
+            ("network", "tcp,udp"),
+        ] {
+            check(field, value).unwrap_or_else(|e| panic!("{field}={value}: {e:#}"));
+        }
+        for (field, value) in [
+            ("domain", "geosit:cn"),
+            ("domain", "https://example.com"),
+            ("domain", "geosite:"),
+            ("domain", "regexp:("),
+            ("ip", "geosite:cn"),
+            ("ip", "10.0.0.0/33"),
+            ("ip", "example.com"),
+            ("port", "80;443"),
+            ("port", "2000-1000"),
+            ("port", "70000"),
+            ("protocol", "bitorrent"),
+            ("network", "icmp"),
+            ("outbound_tag", "drop"),
+            ("remarks", "a rule without conditions"),
+        ] {
+            assert!(check(field, value).is_err(), "{field}={value}");
         }
     }
 }

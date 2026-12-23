@@ -1,56 +1,24 @@
-use crate::cli::app::RoutingCommands;
+use crate::cli::app::{RoutingCommands, RuleFields};
 use crate::models::app_config::OutputFormat;
 use crate::models::routing::{RoutingRule, RoutingRuleset};
-use crate::services::storage;
-use anyhow::{bail, Result};
+use crate::services::{routing, storage};
+use crate::utils::{fields, paths};
+use anyhow::{ensure, Context, Result};
+use std::path::Path;
 
-pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
+pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
-        RoutingCommands::Show => {
-            let config = storage::load_config()?;
-            let rulesets = storage::load_routing_rulesets()?;
-            let active_id = &config.routing.active_ruleset;
-
-            let active = rulesets.iter().find(|r| r.id == *active_id);
-
-            match active {
-                Some(ruleset) => {
-                    crate::cli::output::print_routing_ruleset(ruleset, format);
-                }
-                None => {
-                    println!("Active ruleset '{}' not found", active_id);
-                    println!("Run 'v2rayr routing list' to see available rulesets");
-                }
-            }
-
-            Ok(())
+        RoutingCommands::Show { ruleset } => {
+            let ruleset = routing::load(ruleset.as_deref())?;
+            crate::cli::output::print_routing_ruleset(&ruleset, format);
         }
 
         RoutingCommands::Set { ruleset } => {
-            let rulesets = storage::load_routing_rulesets()?;
-            let found = rulesets
-                .iter()
-                .find(|r| r.id == ruleset || r.remarks == ruleset);
-
-            match found {
-                Some(r) => {
-                    storage::modify_config(|config| {
-                        config.routing.active_ruleset = r.id.clone();
-                        Ok(())
-                    })?;
-                    println!("Active ruleset set to: {} ({})", r.remarks, r.id);
-                }
-                None => {
-                    let ids: Vec<&str> = rulesets.iter().map(|r| r.id.as_str()).collect();
-                    bail!(
-                        "Ruleset not found: {}. Available: {}",
-                        ruleset,
-                        ids.join(", ")
-                    );
-                }
-            }
-
-            Ok(())
+            let ruleset = routing::activate(&ruleset)?;
+            println!(
+                "Active ruleset set to: {} ({})",
+                ruleset.remarks, ruleset.id
+            );
         }
 
         RoutingCommands::List => {
@@ -61,77 +29,210 @@ pub fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                 &config.routing.active_ruleset,
                 format,
             );
-            Ok(())
+        }
+
+        RoutingCommands::Create { name, copy_from } => {
+            let ruleset = routing::create(&name, copy_from.as_deref())?;
+            println!(
+                "Created ruleset '{}' ({}) with {} rules",
+                ruleset.remarks,
+                ruleset.id,
+                ruleset.rules.len()
+            );
+        }
+
+        RoutingCommands::Rename { ruleset, name } => {
+            let old = routing::rename(&ruleset, &name)?;
+            println!("Renamed ruleset '{}' to '{}'", old, name.trim());
+        }
+
+        RoutingCommands::Delete { ruleset } => {
+            let deleted = routing::delete(&ruleset)?;
+            if routing::is_preset(&deleted.id) {
+                println!(
+                    "'{}' is built in and cannot be removed. Its original name and rules are back",
+                    deleted.remarks
+                );
+            } else {
+                println!("Deleted ruleset '{}'", deleted.remarks);
+            }
+        }
+
+        RoutingCommands::Import { source, name, .. } => {
+            let (text, default_name) = match &source {
+                None => (
+                    arboard::Clipboard::new()
+                        .and_then(|mut cb| cb.get_text())
+                        .context("Failed to read clipboard")?,
+                    "Imported",
+                ),
+                Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                    let path = url.split(['?', '#']).next().unwrap_or(url);
+                    let file = path.rsplit('/').next().unwrap_or(url);
+                    let name = file.split('.').next().filter(|n| !n.is_empty());
+                    let text = routing::download(url).await;
+                    (
+                        text.with_context(|| format!("Failed to download {}", url))?,
+                        name.unwrap_or("Imported"),
+                    )
+                }
+                Some(path) => {
+                    let text = std::fs::read_to_string(path)
+                        .with_context(|| format!("Failed to read file: {}", path))?;
+                    let name = Path::new(path).file_stem().and_then(|n| n.to_str());
+                    (text, name.unwrap_or("Imported"))
+                }
+            };
+            for import in routing::import(&text, name.as_deref().unwrap_or(default_name))? {
+                let ruleset = import.ruleset;
+                for warning in import.warnings {
+                    eprintln!("  ! {}", warning);
+                }
+                println!(
+                    "Imported ruleset '{}' ({}) with {} rules",
+                    ruleset.remarks,
+                    ruleset.id,
+                    ruleset.rules.len()
+                );
+            }
+        }
+
+        RoutingCommands::Export {
+            ruleset,
+            file,
+            clipboard,
+        } => {
+            let ruleset = routing::load(ruleset.as_deref())?;
+            let json = serde_json::to_string_pretty(&ruleset)?;
+            if let Some(file) = file {
+                paths::write_atomic(Path::new(&file), json.as_bytes())?;
+                println!("Exported ruleset '{}' to {}", ruleset.remarks, file);
+            } else if clipboard {
+                arboard::Clipboard::new()
+                    .and_then(|mut cb| cb.set_text(json))
+                    .context("Failed to write to the clipboard")?;
+                println!("Copied ruleset '{}'", ruleset.remarks);
+            } else {
+                println!("{}", json);
+            }
         }
 
         RoutingCommands::RuleAdd {
             outbound,
-            domain,
-            ip,
-            port,
-            protocol,
-            network,
+            fields,
+            at,
+            ruleset,
         } => {
-            if domain.is_none() && ip.is_none() && port.is_none() && protocol.is_none() {
-                bail!("At least one of --domain, --ip, --port, or --protocol is required");
-            }
-
-            let valid_outbounds = ["proxy", "direct", "block"];
-            if !valid_outbounds.contains(&outbound.as_str()) {
-                bail!(
-                    "Invalid outbound tag '{}'. Must be one of: proxy, direct, block",
-                    outbound
-                );
-            }
-
-            let rule = RoutingRule {
-                outbound_tag: outbound,
-                domain: domain.map(|d| d.split(',').map(|s| s.trim().to_string()).collect()),
-                ip: ip.map(|i| i.split(',').map(|s| s.trim().to_string()).collect()),
-                port,
-                protocol: protocol.map(|p| p.split(',').map(|s| s.trim().to_string()).collect()),
-                network,
-                enabled: true,
-            };
-
-            let config = storage::load_config()?;
-            let (remarks, rule_index) =
-                modify_ruleset(&config.routing.active_ruleset, |ruleset| {
-                    ruleset.rules.push(rule);
-                    Ok((ruleset.remarks.clone(), ruleset.rules.len() - 1))
-                })?;
+            let mut rule = RoutingRule::new(&outbound);
+            set_fields(&mut rule, &fields)?;
+            routing::check_rule(&rule)?;
+            let (remarks, rule_index) = modify(ruleset, |ruleset| {
+                let index = at.unwrap_or(ruleset.rules.len());
+                if index != ruleset.rules.len() {
+                    check_index(ruleset, index)?;
+                }
+                ruleset.rules.insert(index, rule);
+                Ok((ruleset.remarks.clone(), index))
+            })?;
             println!("Rule added to ruleset '{}' (index {})", remarks, rule_index);
-
-            Ok(())
         }
 
-        RoutingCommands::RuleRm { index } => {
-            let config = storage::load_config()?;
-            let (remarks, removed) = modify_ruleset(&config.routing.active_ruleset, |ruleset| {
-                if index >= ruleset.rules.len() {
-                    bail!(
-                        "Rule index {} out of range (ruleset has {} rules)",
-                        index,
-                        ruleset.rules.len()
-                    );
+        RoutingCommands::RuleEdit {
+            index,
+            outbound,
+            fields,
+            ruleset,
+        } => {
+            let remarks = modify(ruleset, |ruleset| {
+                check_index(ruleset, index)?;
+                let rule = &mut ruleset.rules[index];
+                if let Some(outbound) = outbound {
+                    rule.outbound_tag = outbound;
                 }
+                set_fields(rule, &fields)?;
+                routing::check_rule(rule)?;
+                Ok(ruleset.remarks.clone())
+            })?;
+            println!("Changed rule #{} of '{}'", index, remarks);
+        }
+
+        RoutingCommands::RuleMove { from, to, ruleset } => {
+            let remarks = modify(ruleset, |ruleset| {
+                check_index(ruleset, from)?;
+                check_index(ruleset, to)?;
+                let rule = ruleset.rules.remove(from);
+                ruleset.rules.insert(to, rule);
+                Ok(ruleset.remarks.clone())
+            })?;
+            println!("Moved rule #{} of '{}' to #{}", from, remarks, to);
+        }
+
+        RoutingCommands::RuleEnable { index, ruleset } => set_enabled(ruleset, index, true)?,
+        RoutingCommands::RuleDisable { index, ruleset } => set_enabled(ruleset, index, false)?,
+
+        RoutingCommands::RuleRm { index, ruleset } => {
+            let (remarks, removed) = modify(ruleset, |ruleset| {
+                check_index(ruleset, index)?;
                 Ok((ruleset.remarks.clone(), ruleset.rules.remove(index)))
             })?;
             println!(
                 "Removed rule #{} (outbound: {}) from '{}'",
                 index, removed.outbound_tag, remarks
             );
-
-            Ok(())
         }
     }
+    Ok(())
 }
 
-fn modify_ruleset<R>(id: &str, change: impl FnOnce(&mut RoutingRuleset) -> Result<R>) -> Result<R> {
-    storage::modify_routing_rulesets(|rulesets| {
-        let Some(ruleset) = rulesets.iter_mut().find(|r| r.id == id) else {
-            bail!("Active ruleset '{}' not found", id);
-        };
-        change(ruleset)
-    })
+/// Changes the given ruleset, or the active one.
+fn modify<R>(
+    ruleset: Option<String>,
+    change: impl FnOnce(&mut RoutingRuleset) -> Result<R>,
+) -> Result<R> {
+    let query = match ruleset {
+        Some(query) => query,
+        None => storage::load_config()?.routing.active_ruleset,
+    };
+    routing::modify(&query, change)
+}
+
+fn set_fields(rule: &mut RoutingRule, new: &RuleFields) -> Result<()> {
+    for (path, value) in [
+        ("remarks", &new.name),
+        ("domain", &new.domain),
+        ("ip", &new.ip),
+        ("port", &new.port),
+        ("protocol", &new.protocol),
+        ("network", &new.network),
+    ] {
+        if let Some(value) = value {
+            fields::set(rule, path, value.trim())?;
+        }
+    }
+    Ok(())
+}
+
+fn set_enabled(ruleset: Option<String>, index: usize, enabled: bool) -> Result<()> {
+    let remarks = modify(ruleset, |ruleset| {
+        check_index(ruleset, index)?;
+        let rule = &mut ruleset.rules[index];
+        rule.enabled = enabled;
+        if enabled {
+            routing::check_rule(rule)?;
+        }
+        Ok(ruleset.remarks.clone())
+    })?;
+    let state = if enabled { "on" } else { "off" };
+    println!("Turned {} rule #{} of '{}'", state, index, remarks);
+    Ok(())
+}
+
+fn check_index(ruleset: &RoutingRuleset, index: usize) -> Result<()> {
+    ensure!(
+        index < ruleset.rules.len(),
+        "Rule index {} out of range (ruleset has {} rules)",
+        index,
+        ruleset.rules.len()
+    );
+    Ok(())
 }

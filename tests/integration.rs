@@ -433,6 +433,164 @@ fn test_routing_rule_add_and_remove() {
     cleanup(&home);
 }
 
+/// Runs a command that has to succeed and returns what it printed.
+fn ok(home: &str, args: &[&str]) -> String {
+    let output = run_with_home(home, args);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{args:?}: {error}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn fails(home: &str, args: &[&str]) -> String {
+    let output = run_with_home(home, args);
+    assert!(!output.status.success(), "{args:?} succeeded");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+fn rules(home: &str, ruleset: &str) -> Vec<serde_json::Value> {
+    let json = ok(home, &["routing", "show", ruleset, "--output", "json"]);
+    let ruleset: serde_json::Value = serde_json::from_str(&json).unwrap();
+    ruleset["rules"].as_array().unwrap().clone()
+}
+
+#[test]
+fn test_routing_manage_rulesets() {
+    let home = &create_test_home();
+    let copy = ["routing", "create", "Mine", "--copy-from"];
+    ok(home, &[&copy[..], &["Bypass Iran"]].concat());
+    assert_eq!(rules(home, "Mine"), rules(home, "default-bypass-iran"));
+    ok(home, &["routing", "create", "Empty"]);
+    assert!(rules(home, "Empty").is_empty());
+    fails(home, &["routing", "create", "Mine"]);
+    fails(home, &["routing", "create", " "]);
+    fails(home, &["routing", "rename", "Empty", "Mine"]);
+    ok(home, &["routing", "rename", "Empty", "Work"]);
+
+    ok(home, &["routing", "set", "Work"]);
+    let error = fails(home, &["routing", "delete", "Work"]);
+    assert!(error.contains("active"), "{error}");
+    ok(home, &["routing", "delete", "Mine"]);
+    fails(home, &["routing", "show", "Mine"]);
+
+    // A preset cannot disappear, it is restored
+    let preset = "default-bypass-russia";
+    let original = rules(home, preset);
+    ok(home, &["routing", "rule-rm", "0", "--ruleset", preset]);
+    ok(home, &["routing", "rename", preset, "Changed"]);
+    let deleted = ok(home, &["routing", "delete", preset]);
+    assert!(deleted.contains("built in"), "{deleted}");
+    assert_eq!(rules(home, "Bypass Russia"), original);
+    cleanup(home);
+}
+
+#[test]
+fn test_routing_edit_rules() {
+    let home = &create_test_home();
+    ok(home, &["routing", "create", "Mine"]);
+    let run = |command: &str, args: &[&str]| {
+        let args = [&["routing", command, "--ruleset", "Mine"], args].concat();
+        run_with_home(home, &args).status.success()
+    };
+    let tags = || -> Vec<String> {
+        let rules = rules(home, "Mine");
+        let tag = |r: &serde_json::Value| r["outbound_tag"].as_str().unwrap().to_string();
+        rules.iter().map(tag).collect()
+    };
+
+    assert!(run(
+        "rule-add",
+        &["--outbound", "direct", "--ip", "geoip:ir"]
+    ));
+    assert!(run("rule-add", &["--outbound", "block", "--port", "25"]));
+    let first = ["--outbound", "proxy", "--domain", "a.com", "--at", "0"];
+    assert!(run("rule-add", &first));
+    assert_eq!(tags(), ["proxy", "direct", "block"]);
+    assert!(run("rule-move", &["0", "2"]));
+    assert_eq!(tags(), ["direct", "block", "proxy"]);
+    assert!(run(
+        "rule-edit",
+        &["1", "--port", "", "--network", "udp", "--name", "No UDP"]
+    ));
+    assert!(run("rule-disable", &["1"]));
+    let rule = &rules(home, "Mine")[1];
+    let expected = serde_json::json!({
+        "remarks": "No UDP", "outbound_tag": "block", "network": "udp", "enabled": false
+    });
+    assert_eq!(*rule, expected);
+    assert!(run("rule-enable", &["1"]));
+
+    let before = rules(home, "Mine");
+    for (command, args) in [
+        ("rule-add", &["--outbound", "direct"][..]),
+        ("rule-add", &["--outbound", "nope", "--port", "1"]),
+        (
+            "rule-add",
+            &["--outbound", "direct", "--domain", "geosit:cn"],
+        ),
+        (
+            "rule-add",
+            &["--outbound", "direct", "--port", "1", "--at", "9"],
+        ),
+        ("rule-edit", &["0", "--ip", "10.0.0.0/99"]),
+        ("rule-edit", &["1", "--network", ""]),
+        ("rule-edit", &["9", "--port", "1"]),
+        ("rule-move", &["0", "3"]),
+        ("rule-enable", &["3"]),
+        ("rule-rm", &["3"]),
+    ] {
+        assert!(!run(command, args), "{command} {args:?}");
+    }
+    assert_eq!(rules(home, "Mine"), before);
+    cleanup(home);
+}
+
+#[test]
+fn test_routing_import_and_export() {
+    let home = &create_test_home();
+    let file = format!("{home}/ruleset.json");
+    ok(home, &["routing", "export", "Bypass Iran", "--file", &file]);
+    let imported = ok(home, &["routing", "import", &file]);
+    assert!(imported.contains("'Bypass Iran (2)'"), "{imported}");
+    assert_eq!(rules(home, "Bypass Iran (2)"), rules(home, "Bypass Iran"));
+
+    let v2rayn = r#"[
+        {"remarks": "udp443", "outboundTag": "block", "port": "443", "network": "udp"},
+        {"outboundTag": "direct", "process": ["curl"], "domain": ["domain:a.com"]},
+        {"port": "0-65535", "outboundTag": "proxy"}
+    ]"#;
+    let file = format!("{home}/v2rayn.json");
+    std::fs::write(&file, v2rayn).unwrap();
+    let output = run_with_home(home, &["routing", "import", &file]);
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("curl"), "{warnings}");
+    let imported = rules(home, "v2rayn");
+    let enabled: Vec<bool> = imported.iter().map(|r| r["enabled"] == true).collect();
+    assert_eq!(enabled, [true, false, true]);
+
+    // The same over HTTP
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/lists/work.json?x=1",
+        listener.local_addr().unwrap()
+    );
+    let body = v2rayn.to_string();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        stream.write_all((head + &body).as_bytes()).unwrap();
+    });
+    ok(home, &["routing", "import", &url]);
+    server.join().unwrap();
+    assert_eq!(rules(home, "work").len(), 3);
+    fails(
+        home,
+        &["routing", "import", &format!("{home}/missing.json")],
+    );
+    cleanup(home);
+}
+
 #[test]
 fn test_sub_add_fetches_servers() {
     use std::io::{Read, Write};

@@ -48,6 +48,23 @@ pub fn rule_set_file(reference: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// Checks that `geosite:xx` or `geoip:xx` exists. Without geo files anything passes: they are
+/// installed with the core.
+pub fn check(reference: &str) -> Result<()> {
+    let (kind, name) = match reference.trim_start_matches('!').split_once(':') {
+        Some((kind @ ("geosite" | "geoip"), name)) => (kind, name.trim_start_matches('!')),
+        _ => return Ok(()),
+    };
+    let Ok(data) = std::fs::read(paths::bin_dir().join(format!("{}.dat", kind))) else {
+        return Ok(());
+    };
+    match kind {
+        "geosite" => geosite_rule(&data, name),
+        _ => geoip_rule(&data, name),
+    }
+    .map(|_| ())
+}
+
 fn is_newer(file: &Path, than: &Path) -> bool {
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     matches!((modified(file), modified(than)), (Some(a), Some(b)) if a > b)

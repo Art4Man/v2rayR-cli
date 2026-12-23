@@ -477,8 +477,11 @@ pub enum ConfigCommands {
 
 #[derive(Subcommand)]
 pub enum RoutingCommands {
-    /// Show active routing ruleset and its rules
-    Show,
+    /// Show a routing ruleset and its rules
+    Show {
+        /// Ruleset ID or name (default: the active one)
+        ruleset: Option<String>,
+    },
 
     /// Set active routing ruleset
     Set {
@@ -489,40 +492,166 @@ pub enum RoutingCommands {
     /// List all routing rulesets
     List,
 
-    /// Add a routing rule to the active ruleset
+    /// Create a ruleset
+    Create {
+        name: String,
+
+        /// Start with the rules of this ruleset (ID or name)
+        #[arg(long)]
+        copy_from: Option<String>,
+    },
+
+    /// Rename a ruleset
+    Rename {
+        /// Ruleset ID or name
+        ruleset: String,
+        name: String,
+    },
+
+    /// Delete a ruleset. A built-in one gets its original rules back instead
+    Delete {
+        /// Ruleset ID or name
+        ruleset: String,
+    },
+
+    /// Import rulesets from JSON, also in v2rayN's format
+    Import {
+        /// File or URL
+        #[arg(required_unless_present = "clipboard")]
+        source: Option<String>,
+
+        /// Import from clipboard
+        #[arg(long, conflicts_with = "source")]
+        clipboard: bool,
+
+        /// Name for a list of rules that has none
+        #[arg(long)]
+        name: Option<String>,
+    },
+
+    /// Export a ruleset as JSON
+    Export {
+        /// Ruleset ID or name (default: the active one)
+        ruleset: Option<String>,
+
+        /// Write to this file
+        #[arg(long)]
+        file: Option<String>,
+
+        /// Copy to clipboard
+        #[arg(long, conflicts_with = "file")]
+        clipboard: bool,
+    },
+
+    /// Add a routing rule
     #[command(name = "rule-add")]
     RuleAdd {
         /// Outbound tag: proxy, direct, or block
         #[arg(long)]
         outbound: String,
 
-        /// Domain patterns (comma-separated, e.g. "geosite:google,domain:example.com")
-        #[arg(long)]
-        domain: Option<String>,
+        #[command(flatten)]
+        fields: RuleFields,
 
-        /// IP patterns (comma-separated, e.g. "geoip:us,0.0.0.0/8")
+        /// Index of the new rule (default: at the end). The first matching rule wins
         #[arg(long)]
-        ip: Option<String>,
+        at: Option<usize>,
 
-        /// Port or port range (e.g. "80,443" or "1000-2000")
+        /// Ruleset ID or name (default: the active one)
         #[arg(long)]
-        port: Option<String>,
-
-        /// Protocol filter (comma-separated, e.g. "http,bittorrent")
-        #[arg(long)]
-        protocol: Option<String>,
-
-        /// Network filter (tcp, udp, tcp,udp)
-        #[arg(long)]
-        network: Option<String>,
+        ruleset: Option<String>,
     },
 
-    /// Remove a routing rule by index from the active ruleset
+    /// Change parts of a routing rule, an empty value removes a condition
+    #[command(name = "rule-edit")]
+    RuleEdit {
+        /// Rule index (0-based, as shown in 'routing show')
+        index: usize,
+
+        /// Outbound tag: proxy, direct, or block
+        #[arg(long)]
+        outbound: Option<String>,
+
+        #[command(flatten)]
+        fields: RuleFields,
+
+        /// Ruleset ID or name (default: the active one)
+        #[arg(long)]
+        ruleset: Option<String>,
+    },
+
+    /// Move a routing rule to another position
+    #[command(name = "rule-move")]
+    RuleMove {
+        /// Rule index (0-based, as shown in 'routing show')
+        from: usize,
+        /// Its new index
+        to: usize,
+
+        /// Ruleset ID or name (default: the active one)
+        #[arg(long)]
+        ruleset: Option<String>,
+    },
+
+    /// Turn a routing rule on
+    #[command(name = "rule-enable")]
+    RuleEnable {
+        /// Rule index (0-based, as shown in 'routing show')
+        index: usize,
+
+        /// Ruleset ID or name (default: the active one)
+        #[arg(long)]
+        ruleset: Option<String>,
+    },
+
+    /// Turn a routing rule off without removing it
+    #[command(name = "rule-disable")]
+    RuleDisable {
+        /// Rule index (0-based, as shown in 'routing show')
+        index: usize,
+
+        /// Ruleset ID or name (default: the active one)
+        #[arg(long)]
+        ruleset: Option<String>,
+    },
+
+    /// Remove a routing rule by index
     #[command(name = "rule-rm")]
     RuleRm {
         /// Rule index (0-based, as shown in 'routing show')
         index: usize,
+
+        /// Ruleset ID or name (default: the active one)
+        #[arg(long)]
+        ruleset: Option<String>,
     },
+}
+
+#[derive(clap::Args)]
+pub struct RuleFields {
+    /// Name of the rule
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Domain patterns (comma-separated, e.g. "geosite:google,domain:example.com")
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// IP patterns (comma-separated, e.g. "geoip:us,0.0.0.0/8")
+    #[arg(long)]
+    pub ip: Option<String>,
+
+    /// Port or port range (e.g. "80,443" or "1000-2000")
+    #[arg(long)]
+    pub port: Option<String>,
+
+    /// Protocol filter (comma-separated, e.g. "http,bittorrent")
+    #[arg(long)]
+    pub protocol: Option<String>,
+
+    /// Network filter (tcp, udp, tcp,udp)
+    #[arg(long)]
+    pub network: Option<String>,
 }
 
 #[derive(Subcommand)]

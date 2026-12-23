@@ -762,6 +762,7 @@ mod tests {
     #[test]
     fn rules_follow_xray_semantics() {
         let rule = RoutingRule {
+            remarks: None,
             outbound_tag: "block".into(),
             domain: Some(vec!["domain:a.com".into(), "plain".into()]),
             ip: Some(vec!["10.0.0.0/8".into(), "geoip:private".into()]),

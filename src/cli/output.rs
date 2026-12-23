@@ -135,29 +135,15 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
                 ruleset.rules.len()
             );
             for (i, rule) in ruleset.rules.iter().enumerate() {
-                let mut matchers = Vec::new();
-                if let Some(ref d) = rule.domain {
-                    matchers.push(format!("domain:{}", d.join(",")));
-                }
-                if let Some(ref ip) = rule.ip {
-                    matchers.push(format!("ip:{}", ip.join(",")));
-                }
-                if let Some(ref p) = rule.port {
-                    matchers.push(format!("port:{}", p));
-                }
-                if let Some(ref proto) = rule.protocol {
-                    matchers.push(format!("proto:{}", proto.join(",")));
-                }
-                if let Some(ref net) = rule.network {
-                    matchers.push(format!("net:{}", net));
-                }
                 let status = if rule.enabled { "" } else { " [disabled]" };
+                let name = rule.remarks.as_ref();
                 println!(
-                    "  [{}] {} -> {}{}",
+                    "  [{}] {} -> {}{}{}",
                     i,
-                    matchers.join(" "),
+                    rule.summary(),
                     rule.outbound_tag,
-                    status
+                    status,
+                    name.map_or(String::new(), |n| format!(" # {}", n))
                 );
             }
         }
@@ -168,12 +154,12 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
             table.set_header(vec![
-                "#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Enabled",
+                "#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Enabled", "Name",
             ]);
 
             for (i, rule) in ruleset.rules.iter().enumerate() {
                 table.add_row(vec![
-                    &i.to_string(),
+                    i.to_string().as_str(),
                     &rule.outbound_tag,
                     &rule
                         .domain
@@ -192,11 +178,8 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
                         .map(|p| p.join(", "))
                         .unwrap_or_else(|| "-".to_string()),
                     rule.network.as_deref().unwrap_or("-"),
-                    &if rule.enabled {
-                        "yes".to_string()
-                    } else {
-                        "no".to_string()
-                    },
+                    if rule.enabled { "yes" } else { "no" },
+                    rule.remarks.as_deref().unwrap_or("-"),
                 ]);
             }
 
