@@ -46,7 +46,11 @@ async fn main() -> anyhow::Result<()> {
             cli::handlers::connect::handle_disconnect()?;
         }
 
-        Commands::Status => {
+        Commands::Status { watch: true } => {
+            cli::handlers::connect::handle_watch().await?;
+        }
+
+        Commands::Status { watch: false } => {
             cli::handlers::connect::handle_status(&cli.output).await?;
         }
 

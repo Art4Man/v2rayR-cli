@@ -5,7 +5,7 @@ use crate::tui::app::{App, Mode, SortMode, Status, Tab, COMPONENTS};
 use crate::tui::form::{Field, Form};
 use crate::tui::input::HELP;
 use crate::utils::paths;
-use crate::utils::text::{local_time, truncate};
+use crate::utils::text::{format_bytes, local_time, truncate};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Clear, Paragraph, Row, Table, Tabs, Wrap};
 
@@ -605,20 +605,6 @@ fn draw_qr(f: &mut Frame, title: &str, qr: &str) {
         let above = Rect::new(area.x, area.y - 1, area.width, 1);
         f.render_widget(Clear, above);
         f.render_widget(Paragraph::new(truncate(title, width as usize)), above);
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    match unit {
-        0 => format!("{} B", bytes),
-        _ => format!("{:.1} {}", value, UNITS[unit]),
     }
 }
 

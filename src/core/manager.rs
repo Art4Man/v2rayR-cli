@@ -57,6 +57,13 @@ pub fn find_binary(core: CoreType, config: &AppConfig) -> Result<PathBuf> {
 /// Starts the core for `profile`, then applies TUN and the system proxy as configured.
 /// The previous connection is only dropped once the new configuration is known to be buildable.
 pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
+    let mut config = config.clone();
+    // Traffic is always counted, unless another program has the port
+    let stats_port = config.core.stats_api_port;
+    config.core.enable_stats_api =
+        get_running_core().is_some() || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
+    let config = &config;
+
     let plan = plan::build(profile, config)?;
     let core = plan.core;
     let binary = find_binary(core, config)?;
@@ -103,6 +110,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         config_path,
         socks_port: ports.first().copied(),
         http_port: ports.get(1).copied(),
+        stats_port: (raw.is_none() && config.core.enable_stats_api).then_some(stats_port),
         tun: config.general.tun_mode,
         can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
         started_at: chrono::Utc::now().timestamp(),

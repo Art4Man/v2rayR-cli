@@ -4,9 +4,15 @@ use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::{AppConfig, OutputFormat};
 use crate::models::profile::ProfileItem;
-use crate::services::{autostart, monitor, storage, system_proxy, tun};
-use crate::utils::text::duration;
+use crate::services::monitor::Health;
+use crate::services::{autostart, monitor, storage, system_proxy, traffic, tun};
+use crate::utils::http;
+use crate::utils::text::{duration, format_bytes, truncate};
 use anyhow::{bail, Context, Result};
+use crossterm::cursor::MoveToColumn;
+use crossterm::terminal::{Clear, ClearType};
+use std::io::{IsTerminal, Write};
+use std::time::{Duration, Instant};
 
 pub async fn handle_connect(
     server: Option<String>,
@@ -151,6 +157,78 @@ pub async fn handle_status(format: &OutputFormat) -> Result<()> {
     Ok(())
 }
 
+/// Redraws one line until Ctrl+C. The connection is not affected.
+pub async fn handle_watch() -> Result<()> {
+    const STEP: Duration = Duration::from_secs(1);
+    let client = http::client(None)?.no_proxy().timeout(STEP).build()?;
+    let terminal = std::io::stdout().is_terminal();
+    let mut last: Option<(Instant, (u64, u64))> = None;
+    let mut stop = std::pin::pin!(tokio::signal::ctrl_c());
+    loop {
+        manager::cleanup_after_crash();
+        let running = manager::get_running_core();
+        let info = running.and_then(|_| SessionInfo::load());
+        let totals = match info.as_ref().and_then(|i| Some((i.core, i.stats_port?))) {
+            Some((core, port)) => traffic::totals(&client, core, port).await.ok(),
+            None => None,
+        };
+        let now = Instant::now();
+        let mut line = watch_line(info.as_ref(), Health::load().as_ref(), running.is_some());
+        if let Some((up, down)) = totals {
+            let speed = |total: u64, previous: u64, since: Instant| {
+                let seconds = now.duration_since(since).as_secs_f64().max(0.1);
+                format_bytes((total.saturating_sub(previous) as f64 / seconds) as u64)
+            };
+            let (since, (last_up, last_down)) = last.unwrap_or((now, (up, down)));
+            line += &format!(
+                "  ↑ {} ({}/s)  ↓ {} ({}/s)",
+                format_bytes(up),
+                speed(up, last_up, since),
+                format_bytes(down),
+                speed(down, last_down, since)
+            );
+        }
+        last = totals.map(|t| (now, t));
+
+        if terminal {
+            // A wrapped line could not be erased again
+            let width = crossterm::terminal::size().map_or(80, |(width, _)| width);
+            let mut out = std::io::stdout();
+            crossterm::execute!(out, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+            write!(out, "{}", truncate(&line, width.saturating_sub(1) as usize))?;
+            out.flush()?;
+        } else {
+            println!("{}", line);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(STEP) => {}
+            _ = &mut stop => {
+                println!();
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn watch_line(info: Option<&SessionInfo>, health: Option<&Health>, running: bool) -> String {
+    if !running {
+        return match monitor::is_running() {
+            true => "◌ Restarting, the core stopped".to_string(),
+            false => "○ Disconnected".to_string(),
+        };
+    }
+    let state = match health.map(|h| h.delay_ms) {
+        Some(Some(ms)) => format!("● Connected  {} ms", ms),
+        Some(None) => "✗ No traffic gets through".to_string(),
+        None => "● Connected".to_string(),
+    };
+    let Some(info) = info else {
+        return state;
+    };
+    let seconds = chrono::Utc::now().timestamp() - info.started_at;
+    format!("{}  {}  {}", state, info.server, duration(seconds))
+}
+
 /// The setting is remembered and applied again on every connect.
 pub fn handle_proxy(action: Toggle) -> Result<()> {
     let wanted = match action {
@@ -218,11 +296,11 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
         eprintln!("Warning: {}", warning);
     }
     if let Some(info) = SessionInfo::load() {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let mut result = monitor::check(&info, &config.ping).await;
         // A group needs a moment to find a working member
         while result.is_err() && started.elapsed().as_secs() < 4 {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
             result = monitor::check(&info, &config.ping).await;
         }
         println!("{}", describe_check(&result));

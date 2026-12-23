@@ -5,7 +5,7 @@ use crate::models::subscription::SubItem;
 use crate::services::monitor::{self, Health};
 use crate::services::{
     app_logger, config_parser, core_updater, ip_check, share_link, speed_test, storage,
-    subscription, system_proxy, tun,
+    subscription, system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
 use crate::tui::{input, ui};
@@ -753,11 +753,7 @@ impl App {
         self.busy = true;
         match action {
             Action::Connect(server) => {
-                let mut config = self.config.clone();
-                // Traffic is always shown here, unless another program has the port
-                let stats_port = config.core.stats_api_port;
-                config.core.enable_stats_api = self.connection.is_some()
-                    || std::net::TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
+                let config = self.config.clone();
                 self.spawn(move |tx| {
                     let result = manager::connect(&server, &config);
                     let _ = tx.send(Msg::Connected(server, result));
@@ -786,7 +782,7 @@ impl App {
                     .timeout(TRAFFIC_INTERVAL)
                     .build()?;
                 while current.load(Ordering::Relaxed) == generation {
-                    if let Ok(totals) = fetch_traffic(&client, core, port).await {
+                    if let Ok(totals) = traffic::totals(&client, core, port).await {
                         tx.send(Msg::Traffic(generation, totals))
                             .context("The app is gone")?;
                     }
@@ -1615,51 +1611,9 @@ fn raw_config(text: &str) -> Option<(CoreType, serde_json::Value)> {
     (is_xray && config_parser::parse(text).is_err()).then_some((CoreType::Xray, json))
 }
 
-/// Upload and download totals of the running core in bytes.
-async fn fetch_traffic(client: &reqwest::Client, core: CoreType, port: u16) -> Result<(u64, u64)> {
-    let path = match core {
-        CoreType::Singbox => "connections",
-        _ => "debug/vars",
-    };
-    let url = format!("http://127.0.0.1:{}/{}", port, path);
-    let json: serde_json::Value = client.get(url).send().await?.json().await?;
-    Ok(parse_traffic(core, &json))
-}
-
-fn parse_traffic(core: CoreType, json: &serde_json::Value) -> (u64, u64) {
-    let number = |v: &serde_json::Value| v.as_u64().unwrap_or(0);
-    if core == CoreType::Singbox {
-        return (number(&json["uploadTotal"]), number(&json["downloadTotal"]));
-    }
-    let outbounds = json["stats"]["outbound"].as_object();
-    outbounds
-        .into_iter()
-        .flatten()
-        .filter(|(tag, _)| tag.starts_with("proxy"))
-        .fold((0, 0), |(up, down), (_, v)| {
-            (up + number(&v["uplink"]), down + number(&v["downlink"]))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn traffic_is_read_from_both_cores() {
-        let xray = serde_json::json!({"stats": {"outbound": {
-            "proxy-0": {"uplink": 1, "downlink": 10},
-            "proxy-1": {"uplink": 2, "downlink": 20},
-            "direct": {"uplink": 100, "downlink": 100},
-        }}});
-        assert_eq!(parse_traffic(CoreType::Xray, &xray), (3, 30));
-        let singbox = serde_json::json!({"uploadTotal": 5, "downloadTotal": 6});
-        assert_eq!(parse_traffic(CoreType::Singbox, &singbox), (5, 6));
-        assert_eq!(
-            parse_traffic(CoreType::Xray, &serde_json::json!({})),
-            (0, 0)
-        );
-    }
 
     #[test]
     fn window_follows_the_cursor() {

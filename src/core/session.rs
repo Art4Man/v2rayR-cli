@@ -15,6 +15,8 @@ pub struct SessionInfo {
     /// `None` for a raw core config, whose ports are unknown
     pub socks_port: Option<u16>,
     pub http_port: Option<u16>,
+    /// `None` when the core does not count traffic
+    pub stats_port: Option<u16>,
     pub tun: bool,
     /// Whether a test request says anything about the server
     pub can_check: bool,

@@ -53,7 +53,11 @@ pub enum Commands {
     Disconnect,
 
     /// Show connection status
-    Status,
+    Status {
+        /// Keep showing state, delay and traffic until Ctrl+C
+        #[arg(long)]
+        watch: bool,
+    },
 
     /// Reconnect to current server
     Reconnect,
