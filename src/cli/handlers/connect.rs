@@ -514,17 +514,10 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
         bail!("There are no servers to test");
     }
     let config = storage::load_config()?;
-    for core in [CoreType::Xray, CoreType::Singbox] {
-        let on_core = |s: &&ProfileItem| {
-            s.via.is_none() && s.effective_core(config.core.default_core) == core
-        };
-        if let Some(server) = servers.iter().find(on_core) {
-            match core_updater::install_missing(server, &config, print_progress).await {
-                Ok(true) => say!(),
-                Ok(false) => {}
-                Err(e) => eprintln!("Warning: {:#}", e),
-            }
-        }
+    match core_updater::install_missing_for_all(&servers, &config, print_progress).await {
+        Ok(true) => say!(),
+        Ok(false) => {}
+        Err(e) => eprintln!("Warning: {:#}", e),
     }
 
     let connection = || SessionInfo::load().map(|s| (s.server_id, s.started_at));

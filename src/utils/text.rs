@@ -44,6 +44,12 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+pub fn progress_bar(done: u64, total: u64) -> String {
+    const WIDTH: u64 = 20;
+    let filled = (done * WIDTH / total.max(1)).min(WIDTH);
+    "█".repeat(filled as usize) + &"░".repeat((WIDTH - filled) as usize)
+}
+
 /// Shortens text to `max` characters, marking the cut with an ellipsis.
 pub fn truncate(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -63,6 +69,13 @@ mod tests {
         assert_eq!(truncate("سرور آلمان", 5), "سرور…");
         assert_eq!(truncate("abc", 3), "abc");
         assert_eq!(short_id("آب"), "آب");
+    }
+
+    #[test]
+    fn progress_bars_never_overflow() {
+        assert_eq!(progress_bar(0, 0), "░".repeat(20));
+        assert_eq!(progress_bar(1, 2), "█".repeat(10) + &"░".repeat(10));
+        assert_eq!(progress_bar(9, 3), "█".repeat(20));
     }
 
     #[test]

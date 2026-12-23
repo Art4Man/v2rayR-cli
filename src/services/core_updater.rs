@@ -2,7 +2,7 @@ use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::{app_logger, storage};
-use crate::utils::{http, paths, process};
+use crate::utils::{http, paths, process, text::progress_bar};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use ring::digest::{digest, SHA256};
@@ -167,16 +167,7 @@ impl Release {
             let step = total.map_or(size >> 20, |t| size * 100 / t);
             if step != reported {
                 reported = step;
-                on_progress(match total {
-                    Some(t) => format!(
-                        "Downloading {} — {:.1}/{:.1} MB ({}%)",
-                        name,
-                        size as f64 / 1048576.0,
-                        t as f64 / 1048576.0,
-                        step
-                    ),
-                    None => format!("Downloading {} — {} MB", name, step),
-                });
+                on_progress(download_text(name, size, total));
             }
         }
 
@@ -189,6 +180,28 @@ impl Release {
             bail!("Checksum mismatch for {}, the download was discarded", name);
         }
         Ok(data)
+    }
+}
+
+fn download_text(asset: &str, size: u64, total: Option<u64>) -> String {
+    let products = [
+        ("Xray-", "Xray"),
+        ("sing-box-", "sing-box"),
+        ("v2rayr-", "v2rayr"),
+    ];
+    let product = products.iter().find(|(start, _)| asset.starts_with(start));
+    let name = product.map_or(asset, |(_, name)| name);
+    let mb = |bytes: u64| bytes as f64 / 1048576.0;
+    match total {
+        Some(total) => format!(
+            "Downloading {}  {}  {:.1} of {:.1} MB, {}%",
+            name,
+            progress_bar(size, total),
+            mb(size),
+            mb(total),
+            size * 100 / total
+        ),
+        None => format!("Downloading {}  {:.0} MB", name, mb(size)),
     }
 }
 
@@ -281,6 +294,27 @@ pub async fn install_missing(
         }
     }
     Ok(installed)
+}
+
+pub async fn install_missing_for_all(
+    servers: &[ProfileItem],
+    config: &AppConfig,
+    on_progress: impl Fn(String),
+) -> Result<bool> {
+    let mut installed = Ok(false);
+    for core in [CoreType::Xray, CoreType::Singbox] {
+        let on_core = |s: &&ProfileItem| {
+            s.via.is_none() && s.effective_core(config.core.default_core) == core
+        };
+        let Some(server) = servers.iter().find(on_core) else {
+            continue;
+        };
+        match install_missing(server, config, &on_progress).await {
+            Ok(new) => installed = installed.map(|old| old || new),
+            Err(e) => installed = Err(e),
+        }
+    }
+    installed
 }
 
 /// Installs a core. `tag` is a release tag, `latest`, or `None` for the tested version.
