@@ -511,8 +511,9 @@ fn traffic_flows_through_real_servers() {
     env.ok(&["import", &broken]);
 
     // Every server on its preferred core, then everything that can run on sing-box
-    for core in ["xray", "singbox"] {
+    for (core, fragment) in [("xray", "false"), ("singbox", "false"), ("xray", "true")] {
         env.ok(&["config", "set", "core.default_core", core]);
+        env.ok(&["config", "set", "fragment.enabled", fragment]);
         env.ok(&["speed", "ping", "--real"]);
         let list: Value =
             serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap();
@@ -523,12 +524,12 @@ fn traffic_flows_through_real_servers() {
             assert_eq!(
                 answered,
                 server["remarks"] != "broken",
-                "{core}: {}",
+                "{core}, fragment {fragment}: {}",
                 server["remarks"]
             );
         }
     }
-    env.ok(&["config", "set", "core.default_core", "xray"]);
+    env.ok(&["config", "set", "fragment.enabled", "false"]);
 
     // Full connections, including a fastest-server group and a chain
     let (socks, http) = (free_port().to_string(), free_port());
