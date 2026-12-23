@@ -4,7 +4,7 @@ use crate::core::manager;
 use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
-use crate::services::{app_logger, notify, self_update, speed_test, storage, tun};
+use crate::services::{app_logger, notify, self_update, speed_test, storage, subscription, tun};
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -137,6 +137,7 @@ pub async fn run() -> Result<()> {
 async fn watch() -> Result<()> {
     let mut session = SessionInfo::load().context("Not connected")?;
     tokio::spawn(self_update::run_automatically());
+    tokio::spawn(subscription::run_automatically());
     let mut tracker = Tracker::default();
     let mut tun_up = session.tun;
     let mut next_check = Instant::now();

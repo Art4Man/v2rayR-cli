@@ -26,8 +26,6 @@ const TICK: Duration = Duration::from_millis(100);
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(2);
 const TRAFFIC_ANIMATION: Duration = Duration::from_millis(500);
-/// Pause before a failed automatic subscription update is tried again.
-const SUB_RETRY: Duration = Duration::from_secs(15 * 60);
 /// Only the end of a log is read, however large it has grown.
 const LOG_TAIL_BYTES: u64 = 256 * 1024;
 
@@ -237,7 +235,8 @@ enum Action {
 enum Msg {
     Connected(ProfileItem, Result<manager::Session>),
     Disconnected(Result<bool>),
-    Alive(Option<(CoreType, u32)>, Option<Health>),
+    /// Running core, its health, and whether the monitor runs
+    Alive(Option<(CoreType, u32)>, Option<Health>, bool),
     Traffic(u64, (u64, u64)),
     Latency(String, Result<u32, String>),
     LatencyDone,
@@ -256,6 +255,8 @@ pub struct App {
     pub should_quit: bool,
     pub config: AppConfig,
     pub autostart: bool,
+    /// State of the list files when they were read
+    loaded: [Option<SystemTime>; 2],
     pub servers: Vec<ProfileItem>,
     server_index: HashMap<String, usize>,
     pub subscriptions: Vec<SubItem>,
@@ -380,6 +381,7 @@ impl App {
             should_quit: false,
             show_core_log: config.logging.network_log_enabled,
             config,
+            loaded: Default::default(),
             servers: Vec::new(),
             server_index: HashMap::new(),
             subscriptions: Vec::new(),
@@ -431,7 +433,8 @@ impl App {
         }
         self.spawn(|tx| loop {
             std::thread::sleep(LIVENESS_INTERVAL);
-            let alive = Msg::Alive(manager::get_running_core(), Health::load());
+            let running = manager::get_running_core();
+            let alive = Msg::Alive(running, Health::load(), monitor::is_running());
             if tx.send(alive).is_err() {
                 break;
             }
@@ -485,6 +488,17 @@ impl App {
     // --- Data ---
 
     pub fn reload(&mut self) -> Result<()> {
+        let server_id = |app: &Self, i: usize| app.servers.get(i).map(|s| s.id.clone());
+        let row_id = |app: &Self, row: &TreeRow| {
+            let sub = app.subscriptions.get(row.sub).map(|s| s.id.clone());
+            (sub, row.server.and_then(|i| server_id(app, i)))
+        };
+        let selected = self.visible.get(self.server_cursor.selected);
+        let selected = selected.map(|i| server_id(self, *i));
+        let selected_row = self.sub_tree.get(self.sub_cursor.selected);
+        let selected_row = selected_row.map(|row| row_id(self, row));
+
+        self.loaded = list_versions();
         self.servers = storage::load_servers()?;
         self.subscriptions = storage::load_subscriptions()?;
         self.config = storage::load_config()?;
@@ -499,7 +513,26 @@ impl App {
         self.marked.retain(|id| self.server_index.contains_key(id));
         self.update_visible();
         self.update_tree();
+        // The rows may have moved
+        let is_selected = |i: &usize| Some(server_id(self, *i)) == selected;
+        if let Some(row) = self.visible.iter().position(is_selected) {
+            self.server_cursor.selected = row;
+        }
+        let is_selected = |row: &TreeRow| Some(row_id(self, row)) == selected_row;
+        if let Some(row) = self.sub_tree.iter().position(is_selected) {
+            self.sub_cursor.selected = row;
+        }
         Ok(())
+    }
+
+    /// Shows what the monitor or another program changed, unless the user is in the middle
+    /// of something.
+    fn reload_changes(&mut self) {
+        let idle = self.mode == Mode::Normal && !self.confirm_delete && self.testing.is_none();
+        if idle && self.loaded != list_versions() {
+            self.dirty = true;
+            self.reload_or_report();
+        }
     }
 
     fn reload_or_report(&mut self) {
@@ -1481,23 +1514,12 @@ impl App {
         });
     }
 
-    /// Starts automatic updates that are due.
+    /// Starts automatic updates that are due. While connected the monitor does it.
     fn update_due_subs(&mut self) {
         if self.updating_subs {
             return;
         }
-        let now = chrono::Utc::now().timestamp();
-        let attempts = &self.sub_attempts;
-        let due: Vec<SubItem> = self
-            .subscriptions
-            .iter()
-            .filter(|s| s.is_due(now))
-            .filter(|s| attempts.get(&s.id).is_none_or(|t| t.elapsed() > SUB_RETRY))
-            .cloned()
-            .collect();
-        for sub in &due {
-            self.sub_attempts.insert(sub.id.clone(), Instant::now());
-        }
+        let due = subscription::take_due(&self.subscriptions, &mut self.sub_attempts);
         self.update_subs(due, Route::Automatic);
     }
 
@@ -1564,11 +1586,14 @@ impl App {
                     self.notify("Disconnected");
                 }
             }
-            Msg::Alive(running, health) => {
+            Msg::Alive(running, health, monitored) => {
                 self.handle_alive(running);
                 self.dirty |= self.health != health;
                 self.health = health;
-                self.update_due_subs();
+                self.reload_changes();
+                if !monitored {
+                    self.update_due_subs();
+                }
             }
             Msg::Traffic(generation, totals) => {
                 if generation == self.traffic_generation.load(Ordering::Relaxed) {
@@ -1613,6 +1638,11 @@ impl App {
             }
         }
     }
+}
+
+fn list_versions() -> [Option<SystemTime>; 2] {
+    [paths::servers_file(), paths::subscriptions_file()]
+        .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
 
 pub fn on_off(value: bool) -> &'static str {

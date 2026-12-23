@@ -189,7 +189,9 @@ Other devices then use port 10810 of this computer (`inbound.lan_port`) as SOCKS
 
 ## Subscription updates
 
-An update goes directly to the subscription server. If that fails while you are connected, it is tried again through the proxy. With `v2rayr sub update --proxy`, or `Ctrl+U` in the TUI, it only goes through the proxy and is never tried directly.
+Set an interval in minutes with `v2rayr sub add <url> --interval 720`, `v2rayr sub set <sub> auto_update_interval 720`, or in the TUI. Subscriptions are then updated in the background while you are connected, through the proxy first, and otherwise while the TUI is open. A running connection is not touched. A failed update is tried again after 15 minutes.
+
+An update you start yourself goes directly to the subscription server. If that fails while you are connected, it is tried again through the proxy. With `v2rayr sub update --proxy`, or `Ctrl+U` in the TUI, it only goes through the proxy and is never tried directly.
 
 ## Updates
 

@@ -1,11 +1,14 @@
 use crate::core::manager;
 use crate::models::profile::ProfileItem;
 use crate::models::subscription::SubItem;
-use crate::services::{config_parser, storage};
+use crate::services::{app_logger, config_parser, storage};
 use crate::utils::http;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Pause before a failed automatic update is tried again.
+const RETRY: Duration = Duration::from_secs(15 * 60);
 
 /// How a subscription server is reached.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,6 +109,46 @@ pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
         Ok(())
     })?;
     Ok(count)
+}
+
+/// Subscriptions whose update interval has passed, except those tried a moment ago.
+/// The returned ones are noted in `attempts`.
+pub fn take_due(subs: &[SubItem], attempts: &mut HashMap<String, Instant>) -> Vec<SubItem> {
+    let now = chrono::Utc::now().timestamp();
+    let due: Vec<SubItem> = subs
+        .iter()
+        .filter(|s| s.is_due(now))
+        .filter(|s| attempts.get(&s.id).is_none_or(|t| t.elapsed() > RETRY))
+        .cloned()
+        .collect();
+    attempts.extend(due.iter().map(|s| (s.id.clone(), Instant::now())));
+    due
+}
+
+/// Keeps subscriptions up to date while connected. Runs in the monitor; the TUI leaves the
+/// updates to it. Only the stored servers change, the core keeps running with its own config.
+pub async fn run_automatically() {
+    let mut attempts = HashMap::new();
+    loop {
+        // The connection should be up before the first request
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let subs = match storage::load_subscriptions() {
+            Ok(subs) => take_due(&subs, &mut attempts),
+            Err(e) => {
+                app_logger::warn("sub_update", &format!("{:#}", e));
+                continue;
+            }
+        };
+        for sub in subs {
+            match update_subscription(&sub, Route::Automatic).await {
+                Ok(count) => app_logger::info(
+                    "sub_update",
+                    &format!("'{}': {} servers", sub.remarks, count),
+                ),
+                Err(e) => app_logger::warn("sub_update", &format!("'{}': {:#}", sub.remarks, e)),
+            }
+        }
+    }
 }
 
 /// Servers that are still offered keep their id, position, and local settings.
@@ -210,7 +253,18 @@ mod tests {
             server("a", "new name", Some("s")),
             server("new", "new", Some("s")),
         ];
-        merge(&mut servers, fetched, "s");
+        merge(&mut servers, fetched.clone(), "s");
+        // Another program may have fetched the same list at the same time
+        let ids = |servers: &[ProfileItem]| -> Vec<String> {
+            servers.iter().map(|s| s.id.clone()).collect()
+        };
+        let before = ids(&servers);
+        let fetched = fetched.into_iter().map(|s| ProfileItem {
+            id: format!("again-{}", s.id),
+            ..s
+        });
+        merge(&mut servers, fetched.collect(), "s");
+        assert_eq!(ids(&servers), before);
 
         let names: Vec<&str> = servers.iter().map(|s| s.remarks.as_str()).collect();
         assert_eq!(names, ["mine", "DE 1", "new name", "new", "last"]);
@@ -219,6 +273,22 @@ mod tests {
         assert_eq!(servers[2].id, same.id);
         assert_eq!(servers[2].latency, Some(50));
         assert_eq!(servers[2].core_override, Some(CoreType::Singbox));
+    }
+
+    #[test]
+    fn due_subscriptions_are_not_retried_at_once() {
+        let mut due = SubItem::new("http://h".into(), "due".into());
+        due.auto_update_interval = Some(60);
+        let mut fresh = due.clone();
+        fresh.id = "fresh".into();
+        fresh.last_updated = Some(chrono::Utc::now().timestamp());
+        let subs = [due.clone(), fresh];
+
+        let mut attempts = HashMap::new();
+        let first = take_due(&subs, &mut attempts);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, due.id);
+        assert!(take_due(&subs, &mut attempts).is_empty());
     }
 
     #[test]
