@@ -140,7 +140,8 @@ pub fn handle_normal(app: &mut App, key: KeyEvent) {
 
     match key.code {
         KeyCode::Char('q') => app.should_quit = true,
-        KeyCode::Char('?') | KeyCode::F(1) => app.open_actions(),
+        KeyCode::Char('?') => app.open_actions(),
+        KeyCode::F(1) => app.tab = Tab::Help,
         KeyCode::Tab => app.switch_tab(true),
         KeyCode::BackTab => app.switch_tab(false),
         KeyCode::Down | KeyCode::Char('j') => app.move_cursor(1),
@@ -168,6 +169,12 @@ pub fn handle_normal(app: &mut App, key: KeyEvent) {
                 KeyCode::Enter | KeyCode::Char(' ' | 'e') => app.change_setting(),
                 KeyCode::Char('r') => app.reset_setting(),
                 KeyCode::Char('/') => app.mode = Mode::Search,
+                _ => {}
+            },
+            Tab::Help => match code {
+                KeyCode::Enter | KeyCode::Char(' ') => app.help.toggle(),
+                KeyCode::Char('/') => app.mode = Mode::Search,
+                KeyCode::Char('y') => app.copy_help_command(),
                 _ => {}
             },
             Tab::Update => match code {

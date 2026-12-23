@@ -253,6 +253,17 @@ pub fn all(app: &App) -> Vec<Action> {
             add(&section, key('r'), "Default value", "");
             add(&section, key('/'), "Search", "");
         }
+        Tab::Help => {
+            section = "Help".to_string();
+            add(
+                &section,
+                KeyCode::Enter,
+                "Open or close a part",
+                "v2rayr --help",
+            );
+            add(&section, key('/'), "Search", "");
+            add(&section, key('y'), "Copy the selected command", "");
+        }
         Tab::Update => {
             section = "Updates".to_string();
             add(
@@ -338,6 +349,12 @@ pub fn all(app: &App) -> Vec<Action> {
         "v2rayr status --check",
     );
     with_ctrl.push("Test this connection");
+    add(
+        &section,
+        KeyCode::F(1),
+        "Help: explanations and all commands",
+        "v2rayr --help",
+    );
     add(&section, KeyCode::Tab, "Next tab", "");
     add(&section, key('q'), "Close, you stay connected", "");
     if app.tab == Tab::Update {

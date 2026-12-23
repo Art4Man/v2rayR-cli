@@ -4,7 +4,7 @@ use crate::services::monitor::Health;
 use crate::tui::app::{App, Mode, Phase, Status, Tab, COMPONENTS};
 use crate::tui::form::{Field, Form};
 use crate::tui::settings::Row;
-use crate::tui::{actions, log, routing, start};
+use crate::tui::{actions, help, log, routing, start};
 use crate::utils::paths;
 use crate::utils::text::{format_bytes, local_time, printable, truncate};
 use ratatui::prelude::*;
@@ -196,6 +196,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Tab::Subscriptions => draw_subscriptions(f, app, content),
         Tab::Settings => draw_settings(f, app, content),
         Tab::Update => draw_updates(f, app, content),
+        Tab::Help => help::draw(f, app, content),
     }
     if panel.height > 0 {
         log::draw_panel(f, app, panel);
@@ -326,6 +327,7 @@ fn tabs_line(app: &App, width: usize) -> Line<'static> {
         (Tab::Subscriptions, subscriptions),
         (Tab::Settings, "Settings"),
         (Tab::Update, "Updates"),
+        (Tab::Help, "Help"),
     ];
     let mut spans = vec![Span::from(" ")];
     spans.extend(tabs.into_iter().map(|(tab, name)| match tab == app.tab {
@@ -354,10 +356,11 @@ fn tabs_note(app: &App) -> (String, bool) {
     }
     let search = match app.tab {
         Tab::Settings => &app.settings_search,
+        Tab::Help => &app.help.search,
         _ => &app.search,
     };
     let is_searching = app.mode == Mode::Search;
-    let on_list = matches!(app.tab, Tab::Servers | Tab::Settings);
+    let on_list = matches!(app.tab, Tab::Servers | Tab::Settings | Tab::Help);
     if on_list && (is_searching || !search.is_empty()) {
         let cursor = if is_searching { "▏" } else { "" };
         return (format!("/ {}{}", printable(search), cursor), true);
@@ -366,7 +369,7 @@ fn tabs_note(app: &App) -> (String, bool) {
         return (format!("{} marked", app.marked.len()), true);
     }
     match app.tab {
-        Tab::Settings => ("/ search".to_string(), false),
+        Tab::Settings | Tab::Help => ("/ search".to_string(), false),
         Tab::Update => (String::new(), false),
         Tab::Servers | Tab::Subscriptions => {
             let work = app.servers.iter().filter(|s| s.latency.is_some()).count();
@@ -459,6 +462,7 @@ fn detail(app: &App, width: usize) -> Line<'static> {
             Some(Row::Group(_)) => "Enter opens or closes this group.".to_string(),
             None => String::new(),
         }),
+        Tab::Help => Line::from(app.help.detail()),
         Tab::Update => Line::from(format!("Installed in {}", paths::bin_dir().display())),
         Tab::Servers => Line::default(),
     }
@@ -570,6 +574,13 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("Enter", "change"),
             ("/", "search"),
             ("r", "default value"),
+            ("?", "all actions"),
+            ("q", "close"),
+        ],
+        (Mode::Normal, Tab::Help) => &[
+            ("Enter", "open"),
+            ("/", "search"),
+            ("y", "copy command"),
             ("?", "all actions"),
             ("q", "close"),
         ],

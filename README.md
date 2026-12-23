@@ -108,6 +108,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 | Key | Action |
 |---|---|
 | `?` | Everything you can do here, with search, and the same as a shell command |
+| `F1` | Help tab: first steps, explanations, all commands and setting names |
 | `Tab` / `Shift+Tab` | Switch tabs |
 | `j`/`k`, arrows, `PgUp`/`PgDn`, `g`/`G` | Move |
 | `Enter` / `d` | Connect / disconnect |

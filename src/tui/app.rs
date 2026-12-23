@@ -12,6 +12,7 @@ use crate::services::{
     system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
+use crate::tui::help::Help;
 use crate::tui::log::Log;
 use crate::tui::start::Start;
 use crate::tui::{input, routing as routing_view, ui};
@@ -37,6 +38,7 @@ pub enum Tab {
     Subscriptions,
     Settings,
     Update,
+    Help,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -303,6 +305,7 @@ pub struct App {
     pub show_log: bool,
     pub log_fits: bool,
     pub start: Start,
+    pub help: Help,
     last_log_read: Option<Instant>,
     dirty: bool,
     tx: mpsc::Sender<Msg>,
@@ -460,6 +463,7 @@ impl App {
             show_log: false,
             log_fits: true,
             start: Start::default(),
+            help: Help::default(),
             last_log_read: None,
             dirty: true,
             tx,
@@ -559,6 +563,7 @@ impl App {
 
     pub fn dismiss(&mut self) {
         self.settings_search.clear();
+        self.help.search.clear();
         if !self.search.is_empty() && self.status.is_none() && self.marked.is_empty() {
             self.search.clear();
             self.update_visible();
@@ -706,7 +711,13 @@ impl App {
     // --- Navigation ---
 
     pub fn switch_tab(&mut self, forward: bool) {
-        let tabs = [Tab::Servers, Tab::Subscriptions, Tab::Settings, Tab::Update];
+        let tabs = [
+            Tab::Servers,
+            Tab::Subscriptions,
+            Tab::Settings,
+            Tab::Update,
+            Tab::Help,
+        ];
         let current = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
         let step = if forward { 1 } else { tabs.len() - 1 };
         self.tab = tabs[(current + step) % tabs.len()];
@@ -721,6 +732,10 @@ impl App {
                 (&mut self.settings_cursor, count)
             }
             Tab::Update => (&mut self.component_cursor, COMPONENTS.len()),
+            Tab::Help => {
+                let count = self.help.row_count();
+                (&mut self.help.cursor, count)
+            }
         }
     }
 
@@ -750,6 +765,7 @@ impl App {
     pub fn search_text(&mut self) -> &mut String {
         match self.tab {
             Tab::Settings => &mut self.settings_search,
+            Tab::Help => &mut self.help.search,
             _ => &mut self.search,
         }
     }
@@ -757,6 +773,7 @@ impl App {
     pub fn search_changed(&mut self) {
         match self.tab {
             Tab::Settings => self.settings_cursor = Cursor::default(),
+            Tab::Help => self.help.cursor = Cursor::default(),
             _ => self.update_visible(),
         }
     }
