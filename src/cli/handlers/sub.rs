@@ -4,7 +4,8 @@ use crate::models::app_config::OutputFormat;
 use crate::models::subscription::SubItem;
 use crate::services::storage;
 use crate::services::subscription::{self, Route};
-use crate::utils::{fields, text::short_id};
+use crate::utils::fields;
+use crate::utils::text::{format_bytes, short_id};
 use anyhow::{bail, Context, Result};
 
 pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
@@ -131,6 +132,14 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                         "Last Updated: {}",
                         crate::utils::text::local_time(s.last_updated, "%Y-%m-%d %H:%M")
                     );
+                    if let Some(usage) = &s.usage {
+                        println!("Quota:        {}", usage);
+                        println!(
+                            "Traffic:      ↑ {}  ↓ {}",
+                            format_bytes(usage.upload),
+                            format_bytes(usage.download)
+                        );
+                    }
                     if let Some(minutes) = s.auto_update_interval {
                         println!("Auto-update:  every {} minutes", minutes);
                     }

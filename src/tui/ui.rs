@@ -288,7 +288,9 @@ fn draw_subscriptions(f: &mut Frame, app: &mut App, area: Rect) {
             marker.to_string(),
             if sub.enabled { "on" } else { "off" }.to_string(),
             format!("{} {} ({})", arrow, sub.remarks, sub.profile_count),
-            sub.url.clone(),
+            sub.usage
+                .as_ref()
+                .map_or_else(|| sub.url.clone(), ToString::to_string),
             match sub.auto_update_interval {
                 Some(minutes) => format!("{} min", minutes),
                 None => String::new(),
@@ -306,7 +308,14 @@ fn draw_subscriptions(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(9),
         Constraint::Length(12),
     ];
-    let header = ["", "", "Name", "Address", "Type/Every", "Latency/Date"];
+    let header = [
+        "",
+        "",
+        "Name",
+        "Address/Quota",
+        "Type/Every",
+        "Latency/Date",
+    ];
     let title = format!(" Subscriptions {} ", app.subscriptions.len());
     let table = Table::new(rows, widths)
         .header(Row::new(header).bold())

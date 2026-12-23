@@ -1,7 +1,7 @@
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
-use crate::models::subscription::SubItem;
+use crate::models::subscription::{SubItem, Usage};
 use crate::utils::text::{local_time, short_id, truncate};
 use comfy_table::{ContentArrangement, Table};
 
@@ -240,6 +240,7 @@ pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, form
 }
 
 pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
+    let usage = |s: &SubItem| s.usage.as_ref().map_or("-".to_string(), Usage::to_string);
     match format {
         OutputFormat::Json => {
             print_json(subs);
@@ -247,18 +248,26 @@ pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
         OutputFormat::Plain => {
             for s in subs {
                 println!(
-                    "{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}",
                     short_id(&s.id),
                     s.remarks,
                     s.profile_count,
-                    local_time(s.last_updated, "%Y-%m-%d %H:%M")
+                    local_time(s.last_updated, "%Y-%m-%d %H:%M"),
+                    usage(s)
                 );
             }
         }
         OutputFormat::Table => {
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec!["ID", "Remarks", "URL", "Servers", "Last Updated"]);
+            table.set_header(vec![
+                "ID",
+                "Remarks",
+                "URL",
+                "Servers",
+                "Last Updated",
+                "Quota",
+            ]);
 
             for s in subs {
                 let url_display = truncate(&s.url, 50);
@@ -268,6 +277,7 @@ pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
                     &url_display,
                     &s.profile_count.to_string(),
                     &local_time(s.last_updated, "%Y-%m-%d %H:%M"),
+                    &usage(s),
                 ]);
             }
 

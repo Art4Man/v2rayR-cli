@@ -314,7 +314,7 @@ async fn restart(session: &SessionInfo, crashes: &mut usize) -> bool {
     false
 }
 
-fn notify(title: &str, body: &str) {
+pub fn notify(title: &str, body: &str) {
     if storage::load_config().is_ok_and(|c| !c.general.notifications) {
         app_logger::info("monitor", &format!("{}: {}", title, body));
         return;

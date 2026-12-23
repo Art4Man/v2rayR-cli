@@ -1,7 +1,7 @@
 use crate::core::manager;
 use crate::models::profile::ProfileItem;
-use crate::models::subscription::SubItem;
-use crate::services::{app_logger, config_parser, storage};
+use crate::models::subscription::{Limit, SubItem, Usage};
+use crate::services::{app_logger, config_parser, monitor, storage};
 use crate::utils::http;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
@@ -35,17 +35,22 @@ impl Route {
 }
 
 /// Fetches and parses the servers of a subscription.
-async fn fetch_subscription(sub: &SubItem, route: Route) -> Result<Vec<ProfileItem>> {
+async fn fetch_subscription(
+    sub: &SubItem,
+    route: Route,
+) -> Result<(Vec<ProfileItem>, Option<Usage>)> {
     let configured = storage::load_config()?.inbound.socks_port;
-    let content = download(sub, &route.attempts(manager::socks_port(), configured)).await?;
-    parse_subscription_content(&content, &sub.id, sub.filter.as_deref())
+    let attempts = route.attempts(manager::socks_port(), configured);
+    let (content, usage) = download(sub, &attempts).await?;
+    let servers = parse_subscription_content(&content, &sub.id, sub.filter.as_deref())?;
+    Ok((servers, usage))
 }
 
-async fn download(sub: &SubItem, attempts: &[Option<u16>]) -> Result<String> {
+async fn download(sub: &SubItem, attempts: &[Option<u16>]) -> Result<(String, Option<Usage>)> {
     let mut reasons = Vec::new();
     for proxy_port in attempts {
         match request(sub, *proxy_port).await {
-            Ok(content) => return Ok(content),
+            Ok(answer) => return Ok(answer),
             Err(e) => {
                 let way = match proxy_port {
                     Some(_) => "through the proxy",
@@ -58,7 +63,7 @@ async fn download(sub: &SubItem, attempts: &[Option<u16>]) -> Result<String> {
     bail!("Failed to fetch the subscription {}", reasons.join("; "))
 }
 
-async fn request(sub: &SubItem, proxy_port: Option<u16>) -> Result<String> {
+async fn request(sub: &SubItem, proxy_port: Option<u16>) -> Result<(String, Option<Usage>)> {
     let mut request = http::client(proxy_port)?
         .timeout(Duration::from_secs(60))
         .build()?
@@ -66,9 +71,16 @@ async fn request(sub: &SubItem, proxy_port: Option<u16>) -> Result<String> {
     if let Some(agent) = sub.user_agent.as_deref().filter(|a| !a.is_empty()) {
         request = request.header(reqwest::header::USER_AGENT, agent);
     }
-    let content = async { request.send().await?.error_for_status()?.text().await };
+    let answer = async {
+        let response = request.send().await?.error_for_status()?;
+        let usage = response.headers().get("subscription-userinfo");
+        let usage = usage.and_then(|v| Usage::parse(v.to_str().ok()?));
+        Ok((response.text().await?, usage))
+    };
     // The URL is a secret and errors end up in the log
-    content.await.map_err(|e| e.without_url().into())
+    answer
+        .await
+        .map_err(|e: reqwest::Error| e.without_url().into())
 }
 
 /// Parse subscription content: share links (plain or base64) or a JSON config.
@@ -97,12 +109,13 @@ pub fn parse_subscription_content(
 /// Replaces the servers of a subscription with freshly fetched ones and returns their number.
 /// Existing servers are only touched once new ones have been parsed.
 pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
-    let fetched = fetch_subscription(sub, route).await?;
+    let (fetched, usage) = fetch_subscription(sub, route).await?;
     let count = fetched.len();
     // Also fails when the subscription was deleted in the meantime
     storage::modify_subscription(&sub.id, |s| {
         s.last_updated = Some(chrono::Utc::now().timestamp());
         s.profile_count = count;
+        s.usage = usage;
     })?;
     storage::modify_servers(|servers| {
         merge(servers, fetched, &sub.id);
@@ -132,6 +145,9 @@ pub async fn run_automatically() {
     loop {
         // The connection should be up before the first request
         tokio::time::sleep(Duration::from_secs(60)).await;
+        if let Err(e) = warn_about_limits() {
+            app_logger::warn("sub_usage", &format!("{:#}", e));
+        }
         let subs = match storage::load_subscriptions() {
             Ok(subs) => take_due(&subs, &mut attempts),
             Err(e) => {
@@ -149,6 +165,30 @@ pub async fn run_automatically() {
             }
         }
     }
+}
+
+/// Tells the user once when a quota or a subscription is about to end.
+fn warn_about_limits() -> Result<()> {
+    for sub in storage::load_subscriptions()? {
+        let Some(usage) = sub.usage.as_ref().filter(|_| sub.enabled) else {
+            continue;
+        };
+        let near = usage.near_limits(chrono::Utc::now().timestamp());
+        if near == sub.warned {
+            continue;
+        }
+        let is_new = |limit: &Limit| near.contains(limit) && !sub.warned.contains(limit);
+        let title = match (is_new(&Limit::Quota), is_new(&Limit::Expiry)) {
+            (true, _) => Some("Subscription nearly used up"),
+            (false, true) => Some("Subscription ends soon"),
+            (false, false) => None,
+        };
+        storage::modify_subscription(&sub.id, |s| s.warned = near)?;
+        if let Some(title) = title {
+            monitor::notify(title, &format!("{}: {}", sub.remarks, usage));
+        }
+    }
+    Ok(())
 }
 
 /// Servers that are still offered keep their id, position, and local settings. New ones go
@@ -351,7 +391,7 @@ mod tests {
 
         let sub = SubItem::new(format!("http://{address}/secret"), "s".into());
         let routes = [Some(closed), None];
-        assert_eq!(download(&sub, &routes).await.unwrap(), "body");
+        assert_eq!(download(&sub, &routes).await.unwrap().0, "body");
         let error = format!("{:#}", download(&sub, &routes).await.unwrap_err());
         assert!(error.contains("through the proxy: "), "{error}");
         assert!(error.contains("directly: "), "{error}");

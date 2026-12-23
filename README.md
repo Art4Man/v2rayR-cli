@@ -10,7 +10,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Protocols**: VMess, VLESS (Reality, xtls-rprx-vision), Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS
 - **Transports**: TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP, QUIC
 - **Import and export**: share links, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
-- **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy
+- **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy, quota and expiry date
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
 - **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), custom rules
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
@@ -212,6 +212,8 @@ Sorting in the TUI with `s` only changes the view until you press `O`. Subscript
 Set an interval in minutes with `v2rayr sub add <url> --interval 720`, `v2rayr sub set <sub> auto_update_interval 720`, or in the TUI. Subscriptions are then updated in the background while you are connected, through the proxy first, and otherwise while the TUI is open. A running connection is not touched. A failed update is tried again after 15 minutes.
 
 An update you start yourself goes directly to the subscription server. If that fails while you are connected, it is tried again through the proxy. With `v2rayr sub update --proxy`, or `Ctrl+U` in the TUI, it only goes through the proxy and is never tried directly.
+
+If the provider sends them, the used quota and the expiry date are shown in `v2rayr sub list`, `v2rayr sub show` and the Subscriptions tab. While connected, a notification tells you once when 90% of the quota is used and once when the subscription ends within three days. The numbers are those of the last update.
 
 ## Updates
 
