@@ -1,28 +1,79 @@
 /* No web fonts: font servers are slow or blocked where many readers live */
 :root {
-  --vp-font-family-base: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --vp-font-family-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
-  --vp-c-brand-1: #0a5563;
-  --vp-c-brand-2: #0d6a7b;
-  --vp-c-brand-3: #0a5563;
-  --vp-c-brand-soft: rgba(10, 85, 99, 0.12);
+  --vp-font-family-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+  --vp-font-family-base: var(--vp-font-family-mono);
+  --vp-c-bg: #fbfbf9;
+  --vp-c-bg-alt: #fbfbf9;
+  --vp-c-bg-elv: #fbfbf9;
+  --vp-c-bg-soft: #f1f1ed;
+  --vp-c-text-1: #1c1f1e;
+  --vp-c-text-2: #5c6361;
+  --vp-c-divider: #d5d7d2;
+  --vp-c-gutter: #d5d7d2;
+  --vp-c-brand-1: #0b6472;
+  --vp-c-brand-2: #084f5b;
+  --vp-c-brand-3: #0b6472;
+  --vp-c-brand-soft: #dcebed;
+  --vp-code-block-bg: #f1f1ed;
+  --ok: #1a7a3c;
+  --bad: #b3372a;
 }
 .dark {
-  --vp-c-bg: #111819;
-  --vp-c-bg-alt: #0c1213;
-  --vp-c-bg-elv: #182224;
-  --vp-c-bg-soft: #182224;
+  --vp-c-bg: #0e1010;
+  --vp-c-bg-alt: #0e1010;
+  --vp-c-bg-elv: #161919;
+  --vp-c-bg-soft: #161919;
+  --vp-c-text-1: #d9dedb;
+  --vp-c-text-2: #929b97;
+  --vp-c-divider: #2c3231;
+  --vp-c-gutter: #2c3231;
   --vp-c-brand-1: #6fd0dd;
   --vp-c-brand-2: #94dfe9;
-  --vp-c-brand-3: #0d6a7b;
-  --vp-c-brand-soft: rgba(111, 208, 221, 0.16);
+  --vp-c-brand-3: #2b7f8b;
+  --vp-c-brand-soft: #1a3034;
+  --vp-code-block-bg: #161919;
+  --ok: #5fd38d;
+  --bad: #ff8f7d;
 }
-.diagram { min-height: 120px; margin: 24px 0; overflow-x: auto; }
-.diagram svg { display: block; min-width: 680px; margin: 0 auto; }
-.vp-doc table { display: table; width: 100%; overflow-wrap: anywhere; }
+
+#app *, .VPLocalSearchBox * { border-radius: 0; }
+.VPSidebar { border-right: 1px solid var(--vp-c-divider); }
+.VPSidebarItem .text { font-size: 13.5px; }
+.VPSidebarItem.level-0 > .item > .text { font-weight: 400; color: var(--vp-c-text-2); }
+.VPSidebarItem.level-1 .text { color: var(--vp-c-text-1); padding-left: 2ch; }
+.VPSidebarItem.level-1.is-active > .item .text { color: var(--vp-c-brand-1); font-weight: 700; padding-left: 0; }
+.VPSidebarItem.level-1.is-active > .item .text::before { content: '> '; }
+.VPSidebar .group + .group { border-top: 0; padding-top: 0; }
+
+.vp-doc { font-size: 15px; }
+.vp-doc :is(p, li) { line-height: 1.75; }
+.vp-doc h1 { font-size: 26px; letter-spacing: 0; }
+.vp-doc h2 { font-size: 19px; letter-spacing: 0; border-top: 0; padding-top: 0; margin-top: 44px; }
+.vp-doc h3 { font-size: 16px; letter-spacing: 0; }
+.vp-doc h2::before { content: '## '; color: var(--vp-c-text-2); font-weight: 400; }
+.vp-doc h3::before { content: '### '; color: var(--vp-c-text-2); font-weight: 400; }
+.vp-doc :not(pre, :is(h1, h2, h3)) > code { padding: 1px 4px; }
+
+.vp-doc table { display: table; width: 100%; overflow-wrap: anywhere; font-size: 13.5px; }
+.vp-doc :is(tr, tr:nth-child(2n)) { background: none; border-top: 0; border-bottom: 1px solid var(--vp-c-divider); }
+.vp-doc :is(th, td) { border: 0; padding: 8px 20px 8px 0; vertical-align: top; }
+.vp-doc th { background: none; font-weight: 400; }
 .vp-doc td:first-child code { overflow-wrap: normal; }
 .vp-doc :is(th, td):nth-child(2) { min-width: 9em; }
+
+.vp-doc .custom-block { background: none; border: 0; border-left: 2px solid var(--vp-c-text-2); padding: 0 0 0 2ch; color: var(--vp-c-text-1); }
+.vp-doc .custom-block:is(.warning, .danger, .caution) { border-color: var(--bad); }
+.vp-doc .custom-block:is(.tip, .important) { border-color: var(--vp-c-brand-1); }
+
+.diagram { min-height: 120px; margin: 24px 0; overflow-x: auto; }
+.diagram svg { display: block; min-width: 680px; margin: 0 auto; }
+
 @media (max-width: 640px) {
-  .vp-doc table { display: block; overflow-x: auto; }
-  .vp-doc td:last-child { min-width: 14em; }
+  .vp-doc { font-size: 14px; }
+  .vp-doc :is(table, tbody) { display: block; }
+  .vp-doc thead { display: none; }
+  .vp-doc tr { display: block; padding: 10px 0; }
+  .vp-doc td { display: flow-root; padding: 2px 0 2px 12ch; }
+  .vp-doc td::before { content: attr(data-label); float: left; width: 12ch; margin-left: -12ch; color: var(--vp-c-text-2); }
+  .vp-doc td:empty { display: none; }
 }
