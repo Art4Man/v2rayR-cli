@@ -14,11 +14,14 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
         }
 
         RoutingCommands::Set { ruleset } => {
-            let ruleset = routing::activate(&ruleset)?;
+            let (ruleset, dns) = routing::activate(&ruleset)?;
             println!(
                 "Active ruleset set to: {} ({})",
                 ruleset.remarks, ruleset.id
             );
+            if let Some(dns) = dns {
+                println!("Direct DNS set to: {}", dns);
+            }
         }
 
         RoutingCommands::List => {

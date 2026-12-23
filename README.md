@@ -226,6 +226,18 @@ Without `--ruleset` a command changes the active ruleset.
 
 The built-in rulesets can be changed. Deleting one brings its original rules back.
 
+### Direct DNS
+
+Sites that a rule sends directly are resolved by `dns.direct_dns`. Choosing a regional ruleset sets it, unless you entered another server before:
+
+| Ruleset for | Direct DNS |
+|-------------|------------|
+| China | `223.5.5.5` (AliDNS) |
+| Iran | `localhost`, the DNS server of this computer, usually from your provider. Requests to foreign servers are tampered with, and a server inside the country also works while Iran is cut off from the internet |
+| Russia | `77.88.8.8` (Yandex). Requests to `8.8.8.8` and `1.1.1.1` are redirected in some networks |
+
+If you picked your ruleset with an older version, run `v2rayr routing set <ruleset>` once.
+
 ## Subscription updates
 
 Set an interval in minutes with `v2rayr sub add <url> --interval 720`, `v2rayr sub set <sub> auto_update_interval 720`, or in the TUI. Subscriptions are then updated in the background while you are connected, through the proxy first, and otherwise while the TUI is open. A running connection is not touched. A failed update is tried again after 15 minutes.

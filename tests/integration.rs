@@ -592,6 +592,30 @@ fn test_routing_import_and_export() {
 }
 
 #[test]
+fn test_regional_ruleset_sets_direct_dns() {
+    let home = &create_test_home();
+    let dns = || -> String {
+        let config = ok(home, &["config", "show"]);
+        let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        config["dns"]["direct_dns"].as_str().unwrap().to_string()
+    };
+    for (ruleset, expected) in [
+        ("default-bypass-iran", "localhost"),
+        ("default-bypass-russia", "77.88.8.8"),
+        ("default-global", "77.88.8.8"),
+        ("default-bypass-russia", "77.88.8.8"),
+        ("default-bypass-cn", "223.5.5.5"),
+    ] {
+        ok(home, &["routing", "set", ruleset]);
+        assert_eq!(dns(), expected, "{ruleset}");
+    }
+    ok(home, &["config", "set", "dns.direct_dns", "192.168.1.1"]);
+    ok(home, &["routing", "set", "default-bypass-iran"]);
+    assert_eq!(dns(), "192.168.1.1");
+    cleanup(home);
+}
+
+#[test]
 fn test_sub_add_fetches_servers() {
     use std::io::{Read, Write};
     let home = create_test_home();

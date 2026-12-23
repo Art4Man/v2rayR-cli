@@ -1,6 +1,7 @@
 //! Changes to routing rulesets, shared by the CLI and the TUI.
 
 use crate::core::{geodat, manager};
+use crate::models::app_config::DnsConfig;
 use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS};
 use crate::services::storage;
 use crate::utils::{http, text::truncate};
@@ -33,14 +34,47 @@ pub fn load(query: Option<&str>) -> Result<RoutingRuleset> {
     Ok(rulesets.swap_remove(index))
 }
 
-/// Makes a ruleset the active one.
-pub fn activate(query: &str) -> Result<RoutingRuleset> {
-    let ruleset = load(Some(query))?;
-    storage::modify_config(|config| {
-        config.routing.active_ruleset = ruleset.id.clone();
-        Ok(())
+/// Resolver for the sites a regional ruleset sends directly, found by the countries in it.
+fn regional_dns(ruleset: &RoutingRuleset) -> Option<&'static str> {
+    let direct = |r: &&RoutingRule| r.enabled && r.outbound_tag == "direct";
+    let conditions = ruleset
+        .rules
+        .iter()
+        .filter(direct)
+        .flat_map(|r| r.domain.iter().chain(&r.ip).flatten());
+    conditions
+        .filter_map(|c| c.split_once(':'))
+        .find_map(|(_, name)| match name.rsplit('-').next() {
+            Some("cn") => Some("223.5.5.5"),
+            // Plain DNS to foreign resolvers is intercepted, the public ones inside the country
+            // restrict access. The provider's resolver also works while Iran is cut off.
+            Some("ir") => Some("localhost"),
+            // Yandex: inside the country, so not redirected like 8.8.8.8 and 1.1.1.1 are
+            Some("ru") => Some("77.88.8.8"),
+            _ => None,
+        })
+}
+
+/// Makes a ruleset the active one. Direct DNS follows it unless the user chose another
+/// server. Returns the ruleset and the new direct DNS server if it changed.
+pub fn activate(query: &str) -> Result<(RoutingRuleset, Option<&'static str>)> {
+    let mut rulesets = storage::load_routing_rulesets()?;
+    let index = position(&rulesets, query)?;
+    let dns = storage::modify_config(|config| {
+        let old = rulesets
+            .iter()
+            .find(|r| r.id == config.routing.active_ruleset);
+        let unchanged = config.dns.direct_dns == DnsConfig::default().direct_dns
+            || old.and_then(regional_dns) == Some(config.dns.direct_dns.as_str());
+        let new =
+            regional_dns(&rulesets[index]).filter(|dns| unchanged && *dns != config.dns.direct_dns);
+        if let Some(dns) = new {
+            config.dns.direct_dns = dns.to_string();
+        }
+        config.routing.active_ruleset = rulesets[index].id.clone();
+        Ok(new)
     })?;
-    Ok(ruleset)
+    Ok((rulesets.swap_remove(index), dns))
 }
 
 fn check_name(rulesets: &[RoutingRuleset], name: &str) -> Result<()> {
@@ -400,5 +434,14 @@ mod tests {
         for text in ["{}", "[]", "[1]", "nope", r#"{"rules":"x"}"#] {
             assert!(parse(text, "x", RoutingRule::validate).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn regional_dns_follows_the_direct_rules() {
+        let [china, iran, russia, global] = RoutingRuleset::presets();
+        assert_eq!(regional_dns(&china), Some("223.5.5.5"));
+        assert_eq!(regional_dns(&iran), Some("localhost"));
+        assert_eq!(regional_dns(&russia), Some("77.88.8.8"));
+        assert_eq!(regional_dns(&global), None);
     }
 }
