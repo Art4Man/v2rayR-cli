@@ -117,10 +117,6 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         warnings.push(format!("The old system proxy was not cleared: {:#}", e));
     }
 
-    for port in &ports {
-        ensure_port_is_free(*port)?;
-    }
-
     let config_path = config_path(core);
     write_config(&config_path, &core_config)?;
 
@@ -195,6 +191,19 @@ fn config_path(core: CoreType) -> PathBuf {
 
 /// Starts the core with the config file that `connect` wrote.
 fn start_core(info: &SessionInfo) -> Result<u32> {
+    // Windows frees the ports of a core a moment after it ended
+    let started = Instant::now();
+    for port in [info.socks_port, info.http_port, info.lan_port]
+        .into_iter()
+        .flatten()
+    {
+        while let Err(e) = ensure_port_is_free(port) {
+            if started.elapsed() > Duration::from_secs(5) {
+                return Err(e);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let (core, log) = (info.core, paths::xray_log_file());
     std::fs::create_dir_all(paths::log_dir())?;
     std::fs::File::create(paths::access_log_file()).context("Failed to reset access log")?;
