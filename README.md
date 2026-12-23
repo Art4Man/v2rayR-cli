@@ -14,6 +14,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
 - **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), custom rules
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
+- **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core
 - **System proxy**: macOS, Windows, GNOME and KDE
 - **Tests**: TCP ping, real delay through the server, download speed
 - **Autostart**: connect at login with launchd, systemd or the Windows registry
@@ -82,6 +83,23 @@ Or just launch the TUI and do everything interactively:
 v2rayr tui
 ```
 
+## Knowing whether you are connected
+
+`v2rayr connect` keeps running in the background, also after you close the terminal. It tests the server with a real request and prints whether traffic gets through. From then on a small background monitor:
+
+- shows a desktop notification when you are connected, when the server stops answering, and when it is back
+- restarts the core if it crashes, and clears the system proxy if that fails
+
+It ends with `v2rayr disconnect`. On Linux, notifications need `notify-send` (package `libnotify`). Turn them off with `v2rayr config set general.notifications false`.
+
+```sh
+v2rayr status            # state, delay, time connected
+v2rayr status --watch    # one live line with delay and traffic
+v2rayr connect 1 --follow  # stay in the terminal with live logs, Ctrl+C disconnects
+```
+
+The monitor requests the test URL (`ping.http_ping_url`) through the proxy every 30 seconds.
+
 ## TUI keybindings
 
 | Key | Action |
@@ -111,11 +129,11 @@ v2rayr tui
 ```
 v2rayr server      list, add, rm, set, group, dedupe, show, config, select
 v2rayr sub         list, add, set, rm, update, show
-v2rayr connect     Connect to a server (number, name or ID)
+v2rayr connect     Connect to a server (number, name or ID), --follow for live logs
 v2rayr disconnect  Disconnect
 v2rayr reconnect   Reconnect with the current settings
 v2rayr switch      Switch to a different server
-v2rayr status      Show connection status
+v2rayr status      Show connection status, --watch to keep it on screen
 v2rayr proxy       System proxy: on, off, status
 v2rayr autostart   Connect at login: on, off, status
 v2rayr import      Import share links, a file (--file) or the clipboard (--clipboard)
