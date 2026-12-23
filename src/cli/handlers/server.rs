@@ -1,13 +1,17 @@
 use crate::cli::app::{ProtocolArg, ServerCommands};
 use crate::cli::output;
+use crate::core::session::SessionInfo;
 use crate::core::{manager, plan, singbox_config_gen};
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
-use crate::services::{config_parser, storage};
-use crate::utils::{fields, text};
+use crate::services::{config_parser, speed_test, storage};
+use crate::utils::fields;
+use crate::utils::text::{self, printable};
 use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
+use std::io::{IsTerminal, Write};
 
-pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
+pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
         ServerCommands::List { sub } => {
             let servers: Vec<(usize, ProfileItem)> = (1..).zip(storage::load_servers()?).collect();
@@ -187,6 +191,8 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             println!("Removed {} duplicate(s)", removed.len());
         }
 
+        ServerCommands::Prune { yes, dry_run } => prune(yes, dry_run).await?,
+
         ServerCommands::Show { server } => {
             let server = find(&server)?;
             match format {
@@ -218,6 +224,111 @@ pub fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn prune(yes: bool, dry_run: bool) -> Result<()> {
+    let mut servers = storage::load_servers()?;
+    servers.retain(|s| s.config_type != ConfigType::Group);
+    if servers.is_empty() {
+        println!("No servers to test");
+        return Ok(());
+    }
+    let config = storage::load_config()?;
+    println!("Testing {} servers...", servers.len());
+    let results = speed_test::real_delays(&servers, &config).await?;
+    let fastest = speed_test::fastest(&results);
+    let (mut failed, mut untested) = (HashMap::new(), Vec::new());
+    for (index, result) in &results {
+        let server = &servers[*index];
+        match result {
+            Ok(_) => {}
+            Err(e) if e.is_no_answer() => {
+                failed.insert(server.id.clone(), e.to_string());
+            }
+            Err(e) => untested.push((server, e)),
+        }
+    }
+    let with_ids = results
+        .iter()
+        .map(|(i, r)| (servers[*i].id.clone(), r.clone()));
+    storage::save_latencies(&with_ids.collect::<Vec<_>>())?;
+
+    if !untested.is_empty() {
+        println!("Not tested, so they are kept:");
+        for (server, reason) in untested {
+            println!("  {}: {}", printable(&server.label()), reason);
+        }
+    }
+    let Some((_, index)) = fastest else {
+        bail!("No server answered, so none is removed. This computer may be offline");
+    };
+
+    // The user may have connected or edited a server during the test
+    let stored = storage::load_servers()?;
+    let in_use = servers_in_use()?;
+    let mut dead = speed_test::dead_servers(&stored, &in_use);
+    dead.retain(|s| failed.contains_key(&s.id));
+    if dead.is_empty() {
+        println!(
+            "Nothing to remove, {} of {} servers failed",
+            failed.len(),
+            results.len()
+        );
+        return Ok(());
+    }
+    let again = speed_test::real_delays(&servers[index..=index], &config).await?;
+    if speed_test::fastest(&again).is_none() {
+        bail!("The network went down during the test, so no server is removed");
+    }
+
+    println!("These servers do not answer:");
+    for server in &dead {
+        println!(
+            "  {} ({}:{}): {}",
+            printable(&server.label()),
+            printable(&server.address),
+            server.port,
+            failed[&server.id]
+        );
+    }
+    if dead.iter().any(|s| s.subscription_id.is_some()) {
+        println!("Those of a subscription come back with its next update if it still offers them.");
+    }
+    if dry_run {
+        println!("{} of {} would be removed", dead.len(), stored.len());
+        return Ok(());
+    }
+    if !yes
+        && !confirm(&format!(
+            "Remove {} of {} servers?",
+            dead.len(),
+            stored.len()
+        ))?
+    {
+        println!("Nothing was removed");
+        return Ok(());
+    }
+    let ids: Vec<String> = dead.iter().map(|s| s.id.clone()).collect();
+    println!("Removed {} servers", storage::remove_servers(&ids)?);
+    Ok(())
+}
+
+/// The active server and the connected one, which differ after `server select`.
+fn servers_in_use() -> Result<Vec<String>> {
+    let connected = SessionInfo::load().map(|s| s.server_id);
+    let active = storage::load_config()?.general.active_server_id;
+    Ok(connected.into_iter().chain(active).collect())
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("Nobody can answer here. Add --yes to do it without asking");
+    }
+    print!("{} [y/N] ", question);
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 fn find(query: &str) -> Result<ProfileItem> {

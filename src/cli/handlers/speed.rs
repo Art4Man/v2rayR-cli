@@ -1,6 +1,7 @@
 use crate::cli::app::SpeedCommands;
 use crate::models::profile::ConfigType;
-use crate::services::{speed_test, storage};
+use crate::services::speed_test::{self, TestResult};
+use crate::services::storage;
 use crate::utils::text::truncate;
 use anyhow::{Context, Result};
 use std::sync::Mutex;
@@ -30,8 +31,12 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
             println!("{:<30} {:<30} {:>10}", "Remarks", "Address", "Latency");
             println!("{}", "-".repeat(72));
             let results = Mutex::new(Vec::with_capacity(servers.len()));
-            let report = |index: usize, latency: Option<u32>, text: String| {
+            let report = |index: usize, result: TestResult| {
                 let server = &servers[index];
+                let text = match &result {
+                    Ok(ms) => format!("{}ms", ms),
+                    Err(e) => e.to_string(),
+                };
                 println!(
                     "{:<30} {:<30} {:>10}",
                     truncate(&server.label(), 30),
@@ -39,27 +44,17 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                     text
                 );
                 let mut results = results.lock().unwrap_or_else(|e| e.into_inner());
-                results.push((server.id.clone(), latency));
+                results.push((server.id.clone(), result));
             };
 
             if real {
                 let config = storage::load_config()?;
-                speed_test::real_delay_all(&servers, &config, |index, result| match result {
-                    Ok(ms) => report(index, Some(ms), format!("{}ms", ms)),
-                    Err(e) => report(index, None, format!("{:#}", e)),
-                })
-                .await?;
+                speed_test::real_delay_all(&servers, &config, report).await?;
             } else {
-                speed_test::tcp_ping_all(&servers, count, timeout, |index, latency| {
-                    let text = match latency {
-                        Some(ms) => format!("{}ms", ms),
-                        None if !speed_test::supports_tcp_ping(&servers[index]) => {
-                            "UDP, use --real".to_string()
-                        }
-                        None => "timeout".to_string(),
-                    };
-                    report(index, latency, text);
-                });
+                speed_test::tcp_ping_all(&servers, count, timeout, report);
+                if !servers.iter().all(speed_test::supports_tcp_ping) {
+                    println!("UDP servers do not answer TCP pings, test them with --real");
+                }
             }
             let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
             storage::save_latencies(&results)

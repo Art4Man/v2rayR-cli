@@ -258,6 +258,9 @@ pub struct ProfileItem {
     pub subscription_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<u32>,
+    /// The server did not answer in its last test, while others did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
     #[serde(default)]
@@ -320,6 +323,7 @@ impl ProfileItem {
             member_sub: None,
             subscription_id: None,
             latency: None,
+            test_failed: false,
             speed: None,
             sort_order: 0,
             created_at: now,
@@ -412,6 +416,7 @@ impl ProfileItem {
             mux_concurrency: None,
             subscription_id: None,
             latency: None,
+            test_failed: false,
             speed: None,
             sort_order: 0,
             created_at: 0,

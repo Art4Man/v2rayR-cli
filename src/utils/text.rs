@@ -3,6 +3,13 @@ pub fn short_id(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
+/// Text chosen by websites and providers, which must not control the terminal.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect()
+}
+
 /// A stored timestamp in local time.
 pub fn local_time(timestamp: Option<i64>, format: &str) -> String {
     timestamp

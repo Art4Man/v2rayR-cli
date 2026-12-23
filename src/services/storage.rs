@@ -2,9 +2,11 @@ use crate::models::app_config::AppConfig;
 use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
+use crate::services::speed_test::{Failure, TestResult};
 use crate::utils::paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 fn read_json_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
@@ -93,13 +95,24 @@ pub fn dedupe_servers(keep_id: Option<&str>) -> Result<Vec<String>> {
     })
 }
 
-pub fn save_latencies(results: &[(String, Option<u32>)]) -> Result<()> {
-    let results: std::collections::HashMap<&str, Option<u32>> =
-        results.iter().map(|(id, ms)| (id.as_str(), *ms)).collect();
+/// Stores the results of one test. When nobody answered, this computer is probably offline
+/// and the servers are not called dead.
+pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
+    let online = results.iter().any(|(_, result)| result.is_ok());
+    let results: HashMap<&str, &TestResult> =
+        results.iter().map(|(id, r)| (id.as_str(), r)).collect();
     modify_servers(|servers| {
         for server in servers.iter_mut() {
-            if let Some(latency) = results.get(server.id.as_str()) {
-                server.latency = *latency;
+            match results.get(server.id.as_str()) {
+                Some(Ok(ms)) => {
+                    server.latency = Some(*ms);
+                    server.test_failed = false;
+                }
+                Some(Err(Failure::NoAnswer(_))) => {
+                    server.latency = None;
+                    server.test_failed |= online;
+                }
+                Some(Err(Failure::NotTested(_))) | None => {}
             }
         }
         Ok(())
@@ -134,6 +147,8 @@ pub fn update_server(updated: &ProfileItem) -> Result<()> {
             .find(|s| s.id == updated.id)
             .context("The server no longer exists")?;
         *existing = updated.clone();
+        // The change may have repaired it
+        existing.test_failed = false;
         Ok(())
     })
 }

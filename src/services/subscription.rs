@@ -201,6 +201,7 @@ fn merge(servers: &mut Vec<ProfileItem>, mut fetched: Vec<ProfileItem>, sub_id: 
         };
         if previous.same_endpoint(new) {
             new.latency = previous.latency;
+            new.test_failed = previous.test_failed;
             new.speed = previous.speed;
             new.raw_xray = previous.raw_xray.take();
             new.raw_singbox = previous.raw_singbox.take();

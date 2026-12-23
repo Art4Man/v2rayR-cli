@@ -27,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
     };
     match command {
         Commands::Server { command } => {
-            cli::handlers::server::handle(command, &cli.output)?;
+            cli::handlers::server::handle(command, &cli.output).await?;
         }
 
         Commands::Sub { command } => {

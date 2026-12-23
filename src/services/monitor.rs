@@ -11,7 +11,6 @@ use crate::utils::{paths, process};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Sends a request through the connection. Returns the delay in ms, or `None` when a
@@ -232,18 +231,11 @@ impl Search {
         servers.truncate(CANDIDATES);
         self.tested = start + servers.len();
 
-        let working = Mutex::new(Vec::new());
-        speed_test::real_delay_all(&servers, &session.config, |index, result| {
-            if let (Ok(delay), Ok(mut working)) = (result, working.lock()) {
-                working.push((delay, index));
-            }
-        })
-        .await?;
+        let results = speed_test::real_delays(&servers, &session.config).await?;
         self.pause = (self.pause * 2).clamp(SEARCH_PAUSE, MAX_SEARCH_PAUSE);
         self.next = Some(Instant::now() + self.pause);
 
-        let fastest = working.into_inner().unwrap_or_default().into_iter().min();
-        let Some((delay, index)) = fastest else {
+        let Some((delay, index)) = speed_test::fastest(&results) else {
             return Ok(None);
         };
         // The whole network may have been down and is back now

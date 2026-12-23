@@ -290,6 +290,20 @@ clears a field.")]
     /// Remove duplicate servers
     Dedupe,
 
+    /// Test all servers and remove those that do not answer
+    ///
+    /// The active server, groups, and servers that could not be tested are kept, and
+    /// nothing is removed when no server answers at all.
+    Prune {
+        /// Remove them without asking
+        #[arg(long, short)]
+        yes: bool,
+
+        /// Only show what would be removed
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Show server details
     Show {
         /// Server ID or name

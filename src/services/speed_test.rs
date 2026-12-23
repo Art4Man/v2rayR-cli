@@ -15,6 +15,33 @@ const PARALLEL_TESTS: usize = 32;
 /// Servers tested by one core process.
 const PROBE_BATCH: usize = 100;
 
+/// Why a test gave no delay. Only `NoAnswer` says something about the server.
+#[derive(Debug, Clone)]
+pub enum Failure {
+    NoAnswer(String),
+    /// For example because the core is missing
+    NotTested(String),
+}
+
+impl Failure {
+    pub fn is_no_answer(&self) -> bool {
+        matches!(self, Self::NoAnswer(_))
+    }
+
+    fn not_tested(error: anyhow::Error) -> Self {
+        Self::NotTested(format!("{:#}", error))
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NoAnswer(reason) | Self::NotTested(reason)) = self;
+        f.write_str(reason)
+    }
+}
+
+pub type TestResult = std::result::Result<u32, Failure>;
+
 /// TCP connect time in milliseconds, name resolution excluded.
 pub fn tcp_ping(address: &str, port: u16, timeout_ms: u64) -> Option<u32> {
     let host = address.trim_matches(['[', ']']);
@@ -56,7 +83,7 @@ pub fn tcp_ping_all(
     servers: &[ProfileItem],
     count: u32,
     timeout_ms: u64,
-    on_result: impl Fn(usize, Option<u32>) + Sync,
+    on_result: impl Fn(usize, TestResult) + Sync,
 ) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -66,10 +93,19 @@ pub fn tcp_ping_all(
                 let Some(server) = servers.get(index) else {
                     break;
                 };
-                let latency = supports_tcp_ping(server)
-                    .then(|| tcp_ping_avg(&server.address, server.port, count, timeout_ms))
-                    .flatten();
-                on_result(index, latency);
+                let result = if !supports_tcp_ping(server) {
+                    Err(Failure::NotTested("UDP".to_string()))
+                } else {
+                    let timeout = || "timeout".to_string();
+                    tcp_ping_avg(&server.address, server.port, count, timeout_ms).ok_or_else(|| {
+                        match server.via {
+                            // Perhaps only its front server can reach it
+                            Some(_) => Failure::NotTested(timeout()),
+                            None => Failure::NoAnswer(timeout()),
+                        }
+                    })
+                };
+                on_result(index, result);
             });
         }
     });
@@ -81,7 +117,7 @@ pub fn tcp_ping_all(
 pub async fn real_delay_all(
     servers: &[ProfileItem],
     config: &AppConfig,
-    on_result: impl Fn(usize, Result<u32>),
+    on_result: impl Fn(usize, TestResult),
 ) -> Result<()> {
     let stored = storage::load_servers()?;
     let mut xray = Vec::new();
@@ -90,7 +126,7 @@ pub async fn real_delay_all(
         match probe_plan(server, &stored, config) {
             Ok(plan) if plan.core == CoreType::Singbox => singbox.push((index, plan)),
             Ok(plan) => xray.push((index, plan)),
-            Err(e) => on_result(index, Err(e)),
+            Err(e) => on_result(index, Err(Failure::not_tested(e))),
         }
     }
 
@@ -106,7 +142,7 @@ pub async fn real_delay_all(
                     batches.push(rest);
                     batches.push(batch);
                 }
-                Err(e) => on_result(batch[0].0, Err(e)),
+                Err(e) => on_result(batch[0].0, Err(Failure::not_tested(e))),
             }
         }
     }
@@ -147,7 +183,7 @@ async fn probe_batch(
     core: CoreType,
     batch: &[(usize, Plan)],
     config: &AppConfig,
-    on_result: &impl Fn(usize, Result<u32>),
+    on_result: &impl Fn(usize, TestResult),
 ) -> Result<()> {
     let ports = free_ports(batch.len())?;
     let plans: Vec<(Plan, u16)> = batch
@@ -155,19 +191,59 @@ async fn probe_batch(
         .zip(&ports)
         .map(|((_, plan), port)| (plan.clone(), *port))
         .collect();
-    let probe = Probe::start(core, &plans, config)?;
+    let mut probe = Probe::start(core, &plans, config)?;
 
     let (url, timeout) = (
         config.ping.effective_url(),
         config.ping.http_ping_timeout_secs,
     );
-    futures_util::stream::iter(batch.iter().zip(ports))
+    let mut results = futures_util::stream::iter(batch.iter().zip(ports))
         .map(|((index, _), port)| async move { (*index, delay_through(port, url, timeout).await) })
-        .buffer_unordered(PARALLEL_TESTS)
-        .for_each(|(index, result)| async move { on_result(index, result) })
-        .await;
-    drop(probe);
+        .buffer_unordered(PARALLEL_TESTS);
+    while let Some((index, result)) = results.next().await {
+        let result = result.map_err(|e| match probe.child.try_wait() {
+            Ok(None) => Failure::NoAnswer(format!("{:#}", e)),
+            _ => Failure::NotTested(format!("{} stopped during the test", core)),
+        });
+        on_result(index, result);
+    }
     Ok(())
+}
+
+/// All results of `real_delay_all`, in no particular order.
+pub async fn real_delays(
+    servers: &[ProfileItem],
+    config: &AppConfig,
+) -> Result<Vec<(usize, TestResult)>> {
+    let results = std::cell::RefCell::new(Vec::with_capacity(servers.len()));
+    real_delay_all(servers, config, |index, result| {
+        results.borrow_mut().push((index, result));
+    })
+    .await?;
+    Ok(results.into_inner())
+}
+
+/// Lowest delay and the index that came with it.
+pub fn fastest(results: &[(usize, TestResult)]) -> Option<(u32, usize)> {
+    let answered = results
+        .iter()
+        .filter_map(|(i, r)| Some((*r.as_ref().ok()?, *i)));
+    answered.min()
+}
+
+/// Servers that failed their last test and that nothing else needs. Groups and complete
+/// custom configs stay, because no test can tell whether those are dead.
+pub fn dead_servers<'a>(servers: &'a [ProfileItem], in_use: &[String]) -> Vec<&'a ProfileItem> {
+    let custom = |s: &ProfileItem| {
+        let raw = [&s.raw_xray, &s.raw_singbox];
+        raw.into_iter().flatten().any(manager::is_full_config)
+    };
+    let is_front = |id: &String| servers.iter().any(|s| s.via.as_ref() == Some(id));
+    servers
+        .iter()
+        .filter(|s| s.test_failed && s.config_type != ConfigType::Group && !custom(s))
+        .filter(|s| !in_use.contains(&s.id) && !is_front(&s.id))
+        .collect()
 }
 
 /// A core process that is stopped and cleaned up when dropped.
@@ -301,8 +377,38 @@ mod tests {
         }
         let results = Mutex::new(vec![None; servers.len()]);
         tcp_ping_all(&servers, 2, 1000, |i, ms| {
-            results.lock().unwrap()[i] = ms;
+            results.lock().unwrap()[i] = ms.ok();
         });
         assert!(results.into_inner().unwrap().iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn only_dead_servers_nobody_needs_are_removed() {
+        let dead = |name: &str| {
+            let mut s = ProfileItem::new(ConfigType::VLESS, name.into(), 1);
+            s.id = name.into();
+            s.test_failed = true;
+            s
+        };
+        let mut untested = dead("untested");
+        untested.test_failed = false;
+        let mut group = dead("group");
+        group.config_type = ConfigType::Group;
+        let mut custom = dead("custom");
+        custom.raw_xray = Some(serde_json::json!({"outbounds": []}));
+        let mut chained = dead("chained");
+        chained.via = Some("front".into());
+        let servers = [
+            dead("dead"),
+            untested,
+            group,
+            custom,
+            chained,
+            dead("front"),
+            dead("active"),
+        ];
+        let found = dead_servers(&servers, &["active".to_string()]);
+        let names: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(names, ["dead", "chained"]);
     }
 }

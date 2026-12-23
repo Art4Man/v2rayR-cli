@@ -116,7 +116,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 | `n` | Group the marked servers |
 | `Ctrl+V` / `y` / `Q` | Paste / copy share link / show QR code |
 | `/` / `s` | Search / sort |
-| `D` | Remove duplicate servers |
+| `D` / `X` | Remove duplicate servers / servers that failed their last test |
 | `Ctrl+R` / `Ctrl+T` | TCP ping: selected / all |
 | `p` / `P` | Real delay: selected / all |
 | `Ctrl+P` / `i` | HTTP ping / external IP |
@@ -130,7 +130,7 @@ The monitor requests the test URL (`ping.http_ping_url`) through the proxy every
 ## CLI commands
 
 ```
-v2rayr server      list, add, rm, set, group, dedupe, show, config, select
+v2rayr server      list, add, rm, set, group, dedupe, prune, show, config, select
 v2rayr sub         list, add, set, rm, update, show
 v2rayr connect     Connect to a server (number, name or ID), --follow for live logs
 v2rayr disconnect  Disconnect
@@ -186,6 +186,16 @@ v2rayr reconnect
 ```
 
 Other devices then use port 10810 of this computer (`inbound.lan_port`) as SOCKS or HTTP proxy, with the username `v2rayr` (`inbound.lan_username`) and your password. The normal ports stay reachable from this computer only. Without a password, everyone in the network can use the SOCKS and HTTP ports, and v2rayr warns about it on every connect. SOCKS and HTTP proxies do not encrypt the password on its way through the local network.
+
+## Long server lists
+
+```sh
+v2rayr server prune      # test all servers and remove the ones that do not answer
+```
+
+It shows the dead servers and asks before it removes them (`--yes` for scripts, `--dry-run` to only look). The active server, groups, and servers that could not be tested are kept. Nothing is removed when no server answers, because then this computer is probably offline. Servers of a subscription come back with its next update if it still offers them; `v2rayr sub set <sub> filter <regex>` keeps them out for good.
+
+In the TUI, test with `P`, then press `X` to mark the servers that failed and `x` to delete them.
 
 ## Subscription updates
 

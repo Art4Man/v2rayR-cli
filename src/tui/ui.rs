@@ -132,6 +132,7 @@ fn latency_text(app: &App, server: &ProfileItem) -> String {
     match (app.test_notes.get(&server.id), server.latency) {
         (Some(note), _) => note.clone(),
         (None, Some(ms)) => format!("{}ms", ms),
+        (None, None) if server.test_failed => "failed".to_string(),
         (None, None) => "-".to_string(),
     }
 }

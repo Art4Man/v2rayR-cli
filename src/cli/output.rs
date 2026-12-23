@@ -13,6 +13,7 @@ pub fn print_servers(
 ) {
     let latency = |s: &ProfileItem| match s.latency {
         Some(ms) => format!("{}ms", ms),
+        None if s.test_failed => "failed".to_string(),
         None => "-".to_string(),
     };
     match format {
@@ -104,6 +105,8 @@ pub fn print_server_detail(server: &ProfileItem) {
     }
     if let Some(latency) = server.latency {
         println!("Latency:     {}ms", latency);
+    } else if server.test_failed {
+        println!("Latency:     the last test failed");
     }
     if let Some(speed) = server.speed {
         println!("Speed:       {:.2} MB/s", speed);

@@ -4,9 +4,10 @@ use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
 use crate::services::monitor::{self, Health};
+use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
 use crate::services::{
-    app_logger, autostart, config_parser, core_updater, ip_check, share_link, speed_test, storage,
+    app_logger, autostart, config_parser, core_updater, ip_check, share_link, storage,
     system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
@@ -239,7 +240,7 @@ enum Msg {
     /// Running core, its health, and whether the monitor runs
     Alive(Option<(CoreType, u32)>, Option<Health>, bool),
     Traffic(u64, (u64, u64)),
-    Latency(String, Result<u32, String>),
+    Latency(String, TestResult),
     LatencyDone,
     Installed(Component, Option<String>),
     Available(Component, Result<String>),
@@ -291,7 +292,7 @@ pub struct App {
     traffic_generation: Arc<AtomicU64>,
     /// Test results that are not a number: running, timeout, or an error
     pub test_notes: HashMap<String, String>,
-    testing: Option<Vec<(String, Option<u32>)>>,
+    testing: Option<Vec<(String, TestResult)>>,
     pub components: [ComponentState; 3],
     updating_subs: bool,
     sub_attempts: HashMap<String, Instant>,
@@ -1184,6 +1185,30 @@ impl App {
         }
     }
 
+    /// Marks the shown servers that failed their last test, for `delete_selected`.
+    pub fn mark_dead(&mut self) {
+        let connected = self.connection.as_ref().and_then(|c| c.server_id.clone());
+        let active = self.config.general.active_server_id.clone();
+        let in_use: Vec<String> = connected.into_iter().chain(active).collect();
+        let shown: HashSet<&str> = self
+            .visible
+            .iter()
+            .map(|&i| self.servers[i].id.as_str())
+            .collect();
+        let mut dead = speed_test::dead_servers(&self.servers, &in_use);
+        dead.retain(|s| shown.contains(s.id.as_str()));
+        self.marked = dead.into_iter().map(|s| s.id.clone()).collect();
+        self.confirm_delete = !self.marked.is_empty();
+        if self.marked.is_empty() {
+            self.notify("No shown server failed its last test. Test them with P first");
+        } else {
+            self.info(format!(
+                "x: delete {} dead servers (updates may restore them), Esc: keep",
+                self.marked.len()
+            ));
+        }
+    }
+
     pub fn remove_duplicates(&mut self) {
         let active = self.config.general.active_server_id.clone();
         let result = storage::dedupe_servers(active.as_deref());
@@ -1372,62 +1397,57 @@ impl App {
         self.info(format!("Testing {} server(s)...", servers.len()));
         let config = self.config.clone();
         self.spawn(move |tx| {
-            let report = |index: usize, result: Result<u32, String>| {
+            let report = |index: usize, result| {
                 let id = servers[index].id.clone();
                 let _ = tx.send(Msg::Latency(id, result));
             };
             if real {
-                let result = block_on(speed_test::real_delay_all(&servers, &config, |i, r| {
-                    report(i, r.map_err(|e| format!("{:#}", e)))
-                }));
+                let result = block_on(speed_test::real_delay_all(&servers, &config, report));
                 if let Err(e) = result {
                     let _ = tx.send(Msg::Notice(Err(e)));
                 }
             } else {
-                speed_test::tcp_ping_all(&servers, 3, 3000, |i, latency| {
-                    let note = match speed_test::supports_tcp_ping(&servers[i]) {
-                        true => "timeout",
-                        false => "UDP",
-                    };
-                    report(i, latency.ok_or(note.to_string()))
-                });
+                speed_test::tcp_ping_all(&servers, 3, 3000, report);
             }
             let _ = tx.send(Msg::LatencyDone);
         });
     }
 
-    fn handle_latency(&mut self, id: String, result: Result<u32, String>) {
+    fn handle_latency(&mut self, id: String, result: TestResult) {
+        match &result {
+            Ok(ms) => {
+                self.test_notes.remove(&id);
+                if let Some(&index) = self.server_index.get(&id) {
+                    self.servers[index].latency = Some(*ms);
+                }
+            }
+            Err(e) => {
+                self.test_notes.insert(id.clone(), e.to_string());
+            }
+        }
         if let Some(results) = &mut self.testing {
-            results.push((id.clone(), result.as_ref().ok().copied()));
+            results.push((id, result));
         }
-        if let Some(&index) = self.server_index.get(&id) {
-            self.servers[index].latency = result.as_ref().ok().copied();
-        }
-        match result {
-            Ok(_) => self.test_notes.remove(&id),
-            Err(note) => self.test_notes.insert(id, note),
-        };
     }
 
     fn handle_latency_done(&mut self) {
         let results = self.testing.take().unwrap_or_default();
         self.test_notes.retain(|_, note| note != "...");
         let saved = storage::save_latencies(&results);
-        self.check(saved);
-        if self.sort == SortMode::Latency {
-            self.update_visible();
+        if self.check(saved).is_some() {
+            self.reload_or_report();
         }
         match results.as_slice() {
-            [(id, latency)] => {
+            [(id, result)] => {
                 let name = self.server(id).map(ProfileItem::label).unwrap_or_default();
-                let text = match latency {
-                    Some(ms) => format!("{}ms", ms),
-                    None => self.test_notes.get(id).cloned().unwrap_or_default(),
+                let text = match result {
+                    Ok(ms) => format!("{}ms", ms),
+                    Err(e) => e.to_string(),
                 };
                 self.notify(format!("{}: {}", name, text));
             }
             _ => {
-                let ok = results.iter().filter(|r| r.1.is_some()).count();
+                let ok = results.iter().filter(|r| r.1.is_ok()).count();
                 self.notify(format!("{} of {} servers answered", ok, results.len()));
             }
         }

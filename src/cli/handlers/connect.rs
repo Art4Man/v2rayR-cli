@@ -8,7 +8,7 @@ use crate::models::profile::ProfileItem;
 use crate::services::autostart::Autostart;
 use crate::services::monitor::Health;
 use crate::services::{autostart, core_updater, monitor, storage, system_proxy, traffic, tun};
-use crate::utils::text::{duration, format_bytes, truncate};
+use crate::utils::text::{duration, format_bytes, printable, truncate};
 use crate::utils::{http, paths, process};
 use anyhow::{bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
@@ -115,13 +115,6 @@ fn read_new(path: &Path, position: &mut u64) -> String {
         Ok(String::from_utf8_lossy(&bytes[..complete]).into_owned())
     };
     read().unwrap_or_default()
-}
-
-/// Logs contain names chosen by websites, which must not control the terminal.
-fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|c| *c == '\n' || !c.is_control())
-        .collect()
 }
 
 pub async fn handle_reconnect() -> Result<()> {
