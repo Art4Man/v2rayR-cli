@@ -2,7 +2,7 @@
 
 Start it with `v2rayr`. The state of the connection is always at the top, the tabs are below it: **Servers**, **Subscriptions**, **Settings**, **Updates** and **Help**.
 
-![The server list with groups, connected to a demo server](/screenshots/tui-servers.png)
+![The server list with groups, connected to a demo server](../public/screenshots/tui-servers.png)
 
 You do not have to learn the keys. `?` lists everything you can do on the current tab together with the shell command that does the same. Type to search the list, `Enter` runs the selected action.
 
@@ -78,6 +78,8 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 ## Groups
 
 The row above the list shows `All`, your own groups and your subscriptions, each with its number of servers. `g` goes to the next one, and the list then shows only its servers. The row appears with the first group or subscription.
+
+![Choosing the groups of a server](../public/screenshots/tui-groups.png)
 
 `n` opens the groups of the selected server. To add several servers at once, mark them with `Space` first.
 
