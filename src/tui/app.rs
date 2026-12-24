@@ -1622,7 +1622,8 @@ impl App {
             .iter()
             .map(|&i| self.servers[i].id.as_str())
             .collect();
-        let mut dead = speed_test::dead_servers(&self.servers, &self.subscriptions, &in_use);
+        let mut dead =
+            speed_test::dead_servers(&self.servers, &self.subscriptions, &self.rulesets, &in_use);
         dead.retain(|s| shown.contains(s.id.as_str()));
         if dead.is_empty() {
             self.notify("No shown server failed its last test. P tests them");

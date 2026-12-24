@@ -5,6 +5,7 @@ use crate::core::{manager, plan, singbox_config_gen};
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
+use crate::services::speed_test::{Failure, TestResult};
 use crate::services::{config_parser, speed_test, storage, traffic};
 use crate::utils::fail::Fail;
 use crate::utils::text::{self, printable};
@@ -298,8 +299,28 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     // The user may have connected or edited a server during the test
     let stored = storage::load_servers()?;
     let in_use = servers_in_use()?;
-    let mut dead = speed_test::dead_servers(&stored, &storage::load_subscriptions()?, &in_use);
+    let mut dead = speed_test::dead_servers(
+        &stored,
+        &storage::load_subscriptions()?,
+        &storage::load_routing_rulesets()?,
+        &in_use,
+    );
     dead.retain(|s| failed.contains_key(&s.id));
+    if !dead.is_empty() {
+        // One lost packet or a busy computer must not cost a server
+        say!("Testing {} that failed once more...", dead.len());
+        let mut again = vec![servers[index].clone()];
+        again.extend(dead.iter().map(|s| (*s).clone()));
+        let results = speed_test::real_delays(&again, &config, false).await?;
+        if !results.iter().any(|(i, r)| *i == 0 && r.is_ok()) {
+            bail!("The network went down during the test, so no server is removed");
+        }
+        let results = speed_test::by_id(&again, results);
+        let gone = |r: &TestResult| r.as_ref().is_err_and(Failure::is_no_answer);
+        dead.retain(|s| results.iter().any(|(id, r)| *id == s.id && gone(r)));
+        let answered = results.into_iter().filter(|(_, r)| r.is_ok());
+        storage::save_latencies(&answered.collect::<Vec<_>>(), true)?;
+    }
     let report = |removed: usize| {
         let as_json = |s: &&ProfileItem| {
             let reason = &failed[&s.id];
@@ -317,11 +338,6 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         );
         return Ok(());
     }
-    let again = speed_test::real_delays(&servers[index..=index], &config, false).await?;
-    if speed_test::fastest(&again).is_none() {
-        bail!("The network went down during the test, so no server is removed");
-    }
-
     say!("These servers do not answer:");
     for server in &dead {
         say!(

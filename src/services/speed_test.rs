@@ -2,6 +2,7 @@ use crate::core::plan::{self, Plan, Route};
 use crate::core::{manager, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, PingConfig};
 use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem};
+use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::storage;
 use crate::utils::{http, paths};
@@ -390,6 +391,7 @@ pub fn fastest(results: &[(usize, TestResult)]) -> Option<(u32, usize)> {
 pub fn dead_servers<'a>(
     servers: &'a [ProfileItem],
     subs: &[SubItem],
+    rulesets: &[RoutingRuleset],
     in_use: &[String],
 ) -> Vec<&'a ProfileItem> {
     let custom = |s: &ProfileItem| {
@@ -403,10 +405,11 @@ pub fn dead_servers<'a>(
         .flat_map(|(via, exit)| [via, exit])
         .flatten()
         .collect();
+    let in_route = |s: &ProfileItem| rulesets.iter().any(|r| r.uses_server(&s.id));
     servers
         .iter()
         .filter(|s| s.test_failed && s.config_type != ConfigType::Group && !custom(s))
-        .filter(|s| !in_use.contains(&s.id) && !chained.contains(&s.id))
+        .filter(|s| !in_use.contains(&s.id) && !chained.contains(&s.id) && !in_route(s))
         .collect()
 }
 
@@ -606,13 +609,18 @@ mod tests {
             dead("front"),
             dead("active"),
         ];
-        let found = dead_servers(&servers, &[], &["active".to_string()]);
+        let found = dead_servers(&servers, &[], &[], &["active".to_string()]);
         let names: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(names, ["dead", "chained"]);
 
         let mut sub = SubItem::new("https://s".into(), "s".into());
         sub.exit = Some("dead".into());
-        let found = dead_servers(&servers, &[sub], &["active".to_string()]);
+        let found = dead_servers(&servers, &[sub], &[], &["active".to_string()]);
+        assert_eq!(found.len(), 1);
+
+        let mut route = RoutingRuleset::new("r");
+        route.final_outbound = "server-chained".into();
+        let found = dead_servers(&servers, &[], &[route], &["active".to_string()]);
         assert_eq!(found.len(), 1);
     }
 

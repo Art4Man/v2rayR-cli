@@ -1445,3 +1445,31 @@ fn names_are_looked_up_where_the_rules_say() {
         }
     }
 }
+
+/// A server that fails once and answers the second time is not removed.
+#[test]
+#[ignore = "needs the cores"]
+fn prune_gives_a_second_chance() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let silent = Arc::new(AtomicBool::new(true));
+    let flaky = start_relay(slow, silent.clone());
+    let names = [(fast, "good"), (flaky, "flaky"), (1, "dead")];
+    import(&env, names.into_iter().map(|(p, n)| (p, n.to_string())));
+    let mut prune = env
+        .command(&["server", "prune", "--yes"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = std::io::BufReader::new(prune.stdout.take().unwrap());
+    for line in std::io::BufRead::lines(output) {
+        if line.unwrap().starts_with("Testing 2 that failed") {
+            silent.store(false, Ordering::Relaxed);
+        }
+    }
+    assert!(prune.wait().unwrap().success());
+    let left = servers(&env);
+    let names: Vec<&str> = left.iter().filter_map(|s| s["remarks"].as_str()).collect();
+    assert_eq!(names, ["good", "flaky"]);
+    assert_ne!(left[1]["test_failed"], true);
+}

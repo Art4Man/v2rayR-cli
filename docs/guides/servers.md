@@ -63,7 +63,7 @@ v2rayr server prune --dry-run   # show the servers that do not answer
 v2rayr server prune             # ask, then remove them
 ```
 
-`prune` keeps the active server, groups, and servers that could not be tested. It removes nothing when no server answers at all, because then your computer is probably offline.
+`prune` tests the servers that failed a second time and only removes those that fail again. It keeps the active server, groups, servers that a chain or a route uses, and servers that could not be tested. It removes nothing when no server answers at all, because then your computer is probably offline.
 
 Servers of a subscription return with its next update if the provider still offers them. Keep them out with a [filter](subscriptions.md#filter-servers).
 

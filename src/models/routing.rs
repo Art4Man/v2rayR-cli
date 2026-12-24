@@ -293,6 +293,12 @@ fn check_ip(ip: &str) -> Result<()> {
 }
 
 impl RoutingRuleset {
+    pub fn uses_server(&self, id: &str) -> bool {
+        let tags = self.rules.iter().map(|r| &r.outbound_tag);
+        let mut tags = tags.chain(std::iter::once(&self.final_outbound));
+        tags.any(|tag| tag.strip_prefix(SERVER) == Some(id))
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             id: String::new(),
