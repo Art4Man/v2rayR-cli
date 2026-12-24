@@ -830,6 +830,10 @@ fn traffic_flows_through_real_servers() {
     };
     assert!(get_through_http_proxy(http).ends_with("origin"));
     assert_eq!(status["http_port"], http);
+    let listed = servers(&env);
+    let broken = listed.iter().find(|s| s["remarks"] == "broken").unwrap();
+    assert_eq!(broken["test_failed"], true, "{broken}");
+    assert!(broken["latency"].is_null(), "{broken}");
 
     assert!(env.ok(&["disconnect"]).contains("Disconnected"));
     assert!(env.ok(&["status"]).contains("Disconnected"));

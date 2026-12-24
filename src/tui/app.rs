@@ -1094,6 +1094,12 @@ impl App {
         self.health = now.health;
         self.problem = now.problem;
         self.monitored = now.monitored;
+        let works = self.health.as_ref().is_some_and(|h| h.delay_ms.is_some());
+        let id = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
+        if let Some(id) = id.filter(|_| works) {
+            // A test that failed earlier is out of date
+            self.dirty |= self.test_notes.remove(id).is_some();
+        }
         let age = self.health.as_ref().map(ui::checked);
         self.dirty |= age != self.header_age;
         self.header_age = age;

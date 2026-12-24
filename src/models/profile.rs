@@ -259,7 +259,7 @@ pub struct ProfileItem {
     pub subscription_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency: Option<u32>,
-    /// The server did not answer in its last test, while others did.
+    /// The server did not answer in its last test while others did, or while it was in use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_failed: bool,
     /// Unix time of the last delay test

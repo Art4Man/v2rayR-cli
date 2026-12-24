@@ -303,7 +303,7 @@ async fn watch() -> Result<()> {
                 if tracker.failures == 0 || tracker.up == Some(false) || first {
                     Health::save(result.as_ref().ok().copied());
                 }
-                announce(&session.server, change, result);
+                announce(&session, change, result);
             }
             if tracker.up == Some(false) && !is_offline() {
                 match search.replace(&session).await {
@@ -402,8 +402,15 @@ fn candidates(mut servers: Vec<ProfileItem>, current: &str) -> Vec<ProfileItem> 
     servers
 }
 
-fn announce(server: &str, change: Option<Change>, result: Result<u32>) {
-    let delay = result.unwrap_or_default();
+fn announce(session: &SessionInfo, change: Option<Change>, result: Result<u32>) {
+    let server = &session.server;
+    let answer = result.ok();
+    let delay = answer.unwrap_or_default();
+    if change.is_some() && (answer.is_some() || !is_offline()) {
+        if let Err(e) = storage::save_health(&session.server_id, answer) {
+            app_logger::warn("monitor", &format!("{:#}", e));
+        }
+    }
     match change {
         Some(Change::Works | Change::Back) => Problem::clear(),
         Some(Change::Down) if is_offline() => {

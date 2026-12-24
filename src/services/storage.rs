@@ -140,6 +140,19 @@ pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
     })
 }
 
+/// Stores what the monitor found out about the server in use. `None`: it does not answer.
+pub fn save_health(id: &str, delay: Option<u32>) -> Result<()> {
+    modify_servers(|servers| {
+        let mut servers = servers.iter_mut();
+        if let Some(server) = servers.find(|s| s.id == id && s.config_type != ConfigType::Group) {
+            server.latency = delay;
+            server.tested_at = Some(chrono::Utc::now().timestamp());
+            server.test_failed = delay.is_none();
+        }
+        Ok(())
+    })
+}
+
 /// Stores a measured download speed, or that there is none.
 pub fn save_speed(id: &str, speed: Option<f64>) -> Result<()> {
     modify_servers(|servers| {
