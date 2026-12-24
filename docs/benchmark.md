@@ -11,7 +11,7 @@ Each number is the median. The range is in brackets.
 | | v2rayN | v2rayr |
 |---|---|---|
 | Start until usable | 1.9 s (1.4 to 12.5) | 0.01 s (0.003 to 0.07) |
-| Memory, connected, app open | 324 MB (319 to 336) | 7.5 MB (7.5 to 7.5) |
+| Memory, connected, app open | 324 MB soon after the start, later 252 MB (242 to 268) | 7.5 MB (7.5 to 7.5) |
 | Memory, connected, in the background | 243 MB (240 to 268) | 5.6 MB (5.6 to 5.9) |
 | Memory, app open, 1,000 servers | 325 MB (316 to 346) | 9.0 MB (9.0 to 9.0) |
 | Paste 1,000 servers until saved | 0.13 s (0.12 to 0.15) | 0.04 s (0.03 to 0.07) |
@@ -24,21 +24,23 @@ The download speed counts as equal: both use the same core, and the ranges overl
 
 ## Processor
 
-Share of one processor core, without Xray:
+Share of one processor core, Xray included, because the apps also give Xray work to do:
 
 | | v2rayN | v2rayr |
 |---|---|---|
-| Background, no traffic | 0.4 % (0.2 to 0.7) | 0.1 % (0.1 to 0.3) |
-| Background, download at 10 MB/s | 0.6 % (0.5 to 0.7) | 0.2 % (0.1 to 0.4) |
-| App open, no traffic | 0.3 % (0.2 to 0.7) | 0.6 % (0.3 to 1.2) |
-| App open, download at 10 MB/s | 0.4 % (0.3 to 1.1) | 0.6 % (0.3 to 1.1) |
+| Background, no traffic | 0.4 % (0.2 to 0.7) | 0.5 % (0.4 to 1.1) |
+| Background, download at 10 MB/s | 1.7 % (1.5 to 2.2) | 2.0 % (1.2 to 2.1) |
+| App open, no traffic | 0.8 % (0.3 to 1.2) | 0.9 % (0.5 to 1.9) |
+| App open, download at 10 MB/s | 1.4 % (1.1 to 2.2) | 2.4 % (1.3 to 4.3) |
 
-Both are so low that you will not notice them.
+The ranges overlap, so three runs do not show a clear winner. Both are so low that you will not notice them.
+
+An earlier version of this page left out Xray and showed an advantage for v2rayr in the background. There is none: v2rayr tested the connection every 30 seconds, and that is work for Xray. Since 0.3.0 it does so only while the connection is used or its state is shown, and every 2 minutes otherwise.
 
 ## Where v2rayN is better
 
-- With the app open, v2rayN used a little less processor time than v2rayr.
-- Xray itself worked more with v2rayr: 0.44 s of processor time per GB, against 0.34 s with v2rayN. The reason is that v2rayr counts the traffic from the start. With the speed display of v2rayN turned on, it was 0.48 s.
+- With the app open, v2rayN tended to use a little less processor time than v2rayr.
+- Xray itself worked more with v2rayr: 0.44 s of processor time per GB, against 0.34 s with v2rayN. The reason is that v2rayr counts the traffic from the start. With the speed display of v2rayN turned on, it was 0.48 s. This only concerns servers without encryption, like the one in this test. With TLS, a test on macOS showed no difference between counting and not counting.
 - The download of v2rayN already contains the cores. v2rayr has an [offline archive](installation.md#offline-archive) for that.
 
 ## How it was measured

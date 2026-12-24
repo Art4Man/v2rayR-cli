@@ -80,12 +80,12 @@ The same from the command line:
 
 ## Benchmark
 
-Compared with v2rayN 7.25.6 on Linux, with the same Xray core:
+v2rayr 0.2.0 and v2rayN 7.25.6 on Linux, with the same Xray core:
 
 | | v2rayN | v2rayr |
 |---|---|---|
 | Start | 1.9 s | 0.01 s |
-| Memory, connected, app open | 324 MB | 7.5 MB |
+| Memory, connected, app open | 242 to 336 MB | 7.5 MB |
 | Memory, connected, in the background | 243 MB | 5.6 MB |
 | Download speed | the same | the same |
 
