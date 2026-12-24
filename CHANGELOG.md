@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- A rule can send its traffic through a certain server or group instead of the connected one, and so can the last word of a route: "Through this server" in the form, or `--outbound "My server"`. The log names the server. Imports from v2rayN keep such rules.
+
 ### Fixed
 
 - sing-box: rules with `!` in front of an address work, and the domain strategy `IPIfNonMatch` only looks up a site when no other rule matches it, as with Xray.

@@ -597,7 +597,7 @@ pub enum RoutingCommands {
     /// Add a routing rule
     #[command(name = "rule-add")]
     RuleAdd {
-        /// Outbound tag: proxy, direct, or block
+        /// Where it goes: proxy, direct, block, or a server or group (name, number or ID)
         #[arg(long)]
         outbound: String,
 
@@ -619,7 +619,7 @@ pub enum RoutingCommands {
         /// Rule index (0-based, as shown in 'routing show')
         index: usize,
 
-        /// Outbound tag: proxy, direct, or block
+        /// Where it goes: proxy, direct, block, or a server or group (name, number or ID)
         #[arg(long)]
         outbound: Option<String>,
 
@@ -680,7 +680,7 @@ pub enum RoutingCommands {
 
 #[derive(clap::Args)]
 pub struct RulesetFields {
-    /// Where traffic goes that no rule matches: proxy, direct, or block
+    /// Where traffic goes that no rule matches: proxy, direct, block, or a server or group
     #[arg(long = "final")]
     pub final_outbound: Option<String>,
 

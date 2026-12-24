@@ -568,7 +568,7 @@ v2rayr routing create [OPTIONS] <NAME>
 |---|---|
 | `<NAME>` | Name of the new ruleset |
 | `--copy-from <COPY_FROM>` | Start with the rules of this ruleset (ID or name) |
-| `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, or block |
+| `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, block, or a server or group |
 | `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
 
 ### v2rayr routing edit
@@ -582,7 +582,7 @@ v2rayr routing edit [OPTIONS] <RULESET>
 | Argument | Description |
 |---|---|
 | `<RULESET>` | Ruleset ID or name |
-| `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, or block |
+| `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, block, or a server or group |
 | `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
 
 ### v2rayr routing rename
@@ -648,7 +648,7 @@ v2rayr routing rule-add [OPTIONS] --outbound <OUTBOUND>
 
 | Argument | Description |
 |---|---|
-| `--outbound <OUTBOUND>` | Outbound tag: proxy, direct, or block |
+| `--outbound <OUTBOUND>` | Where it goes: proxy, direct, block, or a server or group (name, number or ID) |
 | `--name <NAME>` | Name of the rule |
 | `--domain <DOMAIN>` | Domain patterns (comma-separated, e.g. "geosite:google,domain:example.com") |
 | `--ip <IP>` | IP patterns (comma-separated, e.g. "geoip:us,0.0.0.0/8") |
@@ -671,7 +671,7 @@ v2rayr routing rule-edit [OPTIONS] <INDEX>
 | Argument | Description |
 |---|---|
 | `<INDEX>` | Rule index (0-based, as shown in 'routing show') |
-| `--outbound <OUTBOUND>` | Outbound tag: proxy, direct, or block |
+| `--outbound <OUTBOUND>` | Where it goes: proxy, direct, block, or a server or group (name, number or ID) |
 | `--name <NAME>` | Name of the rule |
 | `--domain <DOMAIN>` | Domain patterns (comma-separated, e.g. "geosite:google,domain:example.com") |
 | `--ip <IP>` | IP patterns (comma-separated, e.g. "geoip:us,0.0.0.0/8") |

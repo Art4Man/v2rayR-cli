@@ -22,7 +22,7 @@ const TEXTS: &[(&str, Lines)] = &[
         ("Use it in your browser", "S", "S turns on the system proxy: browsers and most apps then use the connection. Without it, only programs that you point to the SOCKS or HTTP port use it."),
         ("Use it in every program", "t", "t turns on TUN: all programs use the connection, also those that ignore the system proxy. It asks for administrator rights."),
         ("Choose which sites go direct", "R", "R lists the routes. Pick your country, and its sites open without the server. e opens the rules of a route, to change them."),
-        ("Make your own route", "+, or R and New route", "Give it a name and choose where everything without a rule goes. Then a adds a rule: sites, addresses, ports, programs, and whether they use the server, go direct or are blocked. Esc goes back to the routes, Enter uses the new one."),
+        ("Make your own route", "+, or R and New route", "Give it a name and choose where everything without a rule goes. Then a adds a rule: sites, addresses, ports, programs, and whether they use the server, go direct or are blocked. Through this server sends them through another server than the connected one. Esc goes back to the routes, Enter uses the new one."),
         ("Bring rules from v2rayN", "R, then Ctrl+V", "In v2rayN, export the rules of a routing setting to the clipboard. Press R here, then Ctrl+V. What does not work here is turned off and named."),
         ("Close the window", "q", "The connection stays up after q. d disconnects. You can open v2rayr again at any time, or look with: v2rayr status"),
         ("Find anything else", "?", "? lists everything you can do on the current tab. Type to search it, Enter runs it."),

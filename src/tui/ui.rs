@@ -1014,11 +1014,15 @@ fn draw_updates(f: &mut Frame, app: &App, area: Rect) {
 }
 
 /// What a route does, because the top bar only says its name.
-fn route_note(ruleset: &RoutingRuleset) -> String {
+fn route_note(ruleset: &RoutingRuleset, servers: &[ProfileItem]) -> String {
     let note = match header::ruleset_name(ruleset).as_str() {
         _ if !RoutingRuleset::presets().contains(ruleset) => {
             let rules = count_of(ruleset.rules.len(), "rule");
-            return format!("{}, the rest {}", rules, routing::rest_text(ruleset));
+            return format!(
+                "{}, the rest {}",
+                rules,
+                routing::rest_text(ruleset, servers)
+            );
         }
         "China" => "Chinese sites open without the server",
         "Iran" => "Iranian sites open without the server",
@@ -1038,7 +1042,7 @@ fn draw_rulesets(f: &mut Frame, app: &App) {
         .map(|(i, ruleset)| {
             let is_selected = i == app.ruleset_cursor.selected;
             let is_active = ruleset.id == app.config.routing.active_ruleset;
-            let note = route_note(ruleset);
+            let note = route_note(ruleset, &app.servers);
             let name = pad(&header::ruleset_name(ruleset), 22);
             let spans = vec![
                 Span::from(if is_active { "● " } else { "  " }).green(),

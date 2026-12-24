@@ -1,11 +1,13 @@
 //! The ruleset popup and the rules inside a ruleset.
 
-use crate::models::routing::{RoutingRule, RoutingRuleset};
+use crate::models::profile::ProfileItem;
+use crate::models::routing::{RoutingRule, RoutingRuleset, SERVER};
 use crate::services::{routing, storage};
 use crate::tui::app::{App, Mode, Question};
 use crate::tui::form::{Form, Target};
 use crate::tui::header::ruleset_name;
 use crate::tui::ui::{frame, popup, selected_style};
+use crate::utils::text::{printable, truncate};
 use anyhow::{ensure, Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::prelude::*;
@@ -47,11 +49,17 @@ pub fn handle_rules(app: &mut App, key: KeyEvent) {
         KeyCode::Up | KeyCode::Char('k') => app.rule_cursor.step(-1, count),
         KeyCode::Char('a') => {
             let index = (app.rule_cursor.selected + 1).min(count);
-            app.open_form(Form::rule(RoutingRule::new("direct"), index, true));
+            app.open_form(Form::rule(
+                RoutingRule::new("direct"),
+                String::new(),
+                index,
+                true,
+            ));
         }
         KeyCode::Char('e') | KeyCode::Enter => {
             if let Some(rule) = app.selected_rule().cloned() {
-                app.open_form(Form::rule(rule, app.rule_cursor.selected, false));
+                let server = app.route_server(&rule.outbound_tag);
+                app.open_form(Form::rule(rule, server, app.rule_cursor.selected, false));
             }
         }
         KeyCode::Char(' ') => app.toggle_rule(),
@@ -85,6 +93,14 @@ impl App {
         self.enter_form();
     }
 
+    /// Name of the server in an outbound tag, or nothing.
+    fn route_server(&self, tag: &str) -> String {
+        match tag.starts_with(SERVER) {
+            true => routing::outbound_name(tag, &self.servers),
+            false => String::new(),
+        }
+    }
+
     fn reload_rulesets(&mut self) -> Result<()> {
         self.rulesets = storage::load_routing_rulesets()?;
         self.ruleset_cursor.clamp(self.rulesets.len());
@@ -100,7 +116,8 @@ impl App {
         if copy_from.is_some() {
             ruleset.remarks += " copy";
         }
-        self.open_form(Form::ruleset(ruleset, copy_from, is_new));
+        let server = self.route_server(&ruleset.final_outbound);
+        self.open_form(Form::ruleset(ruleset, server, copy_from, is_new));
     }
 
     fn ask_delete_ruleset(&mut self) {
@@ -224,11 +241,16 @@ impl App {
         let Target::Ruleset { ruleset, copy_from } = &form.target else {
             return Ok(());
         };
+        let last = form.outbound("final_outbound", &ruleset.final_outbound)?;
+        let change = |stored: &mut RoutingRuleset| {
+            form.apply(stored)?;
+            stored.final_outbound = last;
+            Ok(())
+        };
         let id = if form.is_new {
-            let change = |new: &mut RoutingRuleset| form.apply(new);
             routing::create(&ruleset.remarks, copy_from.as_deref(), change)?.id
         } else {
-            routing::edit(&ruleset.id, |stored| form.apply(stored))?;
+            routing::edit(&ruleset.id, change)?;
             ruleset.id.clone()
         };
         self.reload_rulesets()?;
@@ -255,8 +277,10 @@ impl App {
         let Target::Rule { rule, index } = &form.target else {
             return Ok(());
         };
+        let rule_tag = rule.outbound_tag.clone();
         let mut rule = rule.clone();
         form.apply(&mut rule)?;
+        rule.outbound_tag = form.outbound("outbound_tag", &rule_tag)?;
         routing::check_rule(&rule)?;
         self.change_rules(|rules| match form.is_new {
             true => rules.insert(*index, rule),
@@ -269,11 +293,15 @@ impl App {
 }
 
 /// What happens to traffic without a rule.
-pub fn rest_text(ruleset: &RoutingRuleset) -> &'static str {
+pub fn rest_text(ruleset: &RoutingRuleset, servers: &[ProfileItem]) -> String {
     match ruleset.final_outbound.as_str() {
-        "direct" => "goes direct",
-        "block" => "is blocked",
-        _ => "uses the server",
+        "direct" => "goes direct".to_string(),
+        "block" => "is blocked".to_string(),
+        "proxy" => "uses the server".to_string(),
+        tag => {
+            let name = printable(&routing::outbound_name(tag, servers));
+            format!("uses {}", truncate(&name, 20))
+        }
     }
 }
 
@@ -287,7 +315,7 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
     let area = popup(f, 100, height);
     let block = frame(&format!(" {} ", ruleset_name(ruleset)));
     if ruleset.rules.is_empty() {
-        let rest = rest_text(ruleset);
+        let rest = rest_text(ruleset, &app.servers);
         let text = Paragraph::new(format!(" No rules yet, everything {rest}. a adds one"));
         f.render_widget(text.block(block), area);
         return;
@@ -305,7 +333,7 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
         Row::new([
             i.to_string(),
             if rule.enabled { "on" } else { "off" }.to_string(),
-            rule.outbound_tag.clone(),
+            printable(&routing::outbound_name(&rule.outbound_tag, &app.servers)),
             rule.summary(),
             rule.remarks.clone().unwrap_or_default(),
         ])
@@ -314,10 +342,14 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
             false => style,
         })
     });
+    let has_server = ruleset
+        .rules
+        .iter()
+        .any(|r| r.outbound_tag.starts_with(SERVER));
     let widths = [
         Constraint::Length(3),
         Constraint::Length(3),
-        Constraint::Length(8),
+        Constraint::Length(if has_server { 18 } else { 8 }),
         Constraint::Fill(3),
         Constraint::Fill(2),
     ];

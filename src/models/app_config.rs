@@ -1,5 +1,6 @@
 use crate::models::profile::CoreType;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
@@ -112,9 +113,10 @@ pub struct InboundConfig {
     pub sniffing: bool,
     #[serde(default = "default_dest_override")]
     pub dest_override: Vec<String>,
-    /// Not a setting: `manager::add_tunnel_port` finds a free one for the connection
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tunnel_port: Option<u16>,
+    /// Not a setting: `manager::add_tunnel_ports` finds free ones for the connection. The keys
+    /// are the tags of the servers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tunnel_ports: BTreeMap<String, u16>,
 }
 
 impl Default for InboundConfig {
@@ -128,7 +130,7 @@ impl Default for InboundConfig {
             lan_password: None,
             sniffing: true,
             dest_override: default_dest_override(),
-            tunnel_port: None,
+            tunnel_ports: BTreeMap::new(),
         }
     }
 }

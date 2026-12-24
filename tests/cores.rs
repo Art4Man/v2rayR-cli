@@ -1255,6 +1255,8 @@ fn tunnel_follows_rules_for_programs() {
             ("nobody", "proxy", "one", false),
             (name, "proxy", "one", true),
             (name, "proxy", "both", true),
+            (name, "two", "one", true),
+            (name, "both", "one", true),
             (name, "block", "one", false),
         ] {
             let socks = free_port();
@@ -1288,4 +1290,65 @@ fn tunnel_follows_rules_for_programs() {
             }
         }
     }
+}
+
+/// A server or a group in a rule, and as the last word, beside the connected server.
+#[test]
+#[ignore = "needs the cores"]
+fn rules_can_name_a_server() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let http = free_port();
+    env.ok(&[
+        "config",
+        "set",
+        "inbound.socks_port",
+        &free_port().to_string(),
+    ]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    env.ok(&[
+        "config",
+        "set",
+        "core.stats_api_port",
+        &free_port().to_string(),
+    ]);
+    let names = [(fast, "one".to_string()), (slow, "two".to_string())];
+    import(&env, names.into_iter());
+    env.ok(&["server", "group", "both", "--members", "one,two"]);
+    env.ok(&["routing", "create", "Mine"]);
+    env.ok(&["routing", "set", "Mine"]);
+    let add = ["routing", "rule-add", "--outbound", "two"];
+    env.ok(&[&add[..], &["--domain", "full:probe.test"]].concat());
+
+    for core in ["xray", "singbox"] {
+        env.ok(&["config", "set", "core.default_core", core]);
+        for (rule, last, server, ways) in [
+            ("two", "proxy", "one", &["two"][..]),
+            ("proxy", "two", "one", &["server"]),
+            ("both", "block", "one", &["both"]),
+            ("two", "proxy", "both", &["two"]),
+            ("two", "proxy", "two", &["server"]),
+        ] {
+            env.ok(&["routing", "rule-edit", "0", "--outbound", rule]);
+            env.ok(&["routing", "edit", "Mine", "--final", last]);
+            env.run(&["connect", server]);
+            let response = get_through_http_proxy(http);
+            assert!(response.ends_with("origin"), "{core} {rule}: {response}");
+            let (way, _) = last_visit(&env, "probe.test:80");
+            assert!(ways.contains(&way.as_str()), "{core} {rule}: {way}");
+        }
+        env.ok(&["routing", "rule-disable", "0"]);
+        env.ok(&["routing", "edit", "Mine", "--final", "two"]);
+        env.ok(&["connect", "one"]);
+        assert!(get_through_http_proxy(http).ends_with("origin"));
+        assert_eq!(last_visit(&env, "probe.test:80").0, "two", "{core}");
+        env.ok(&["routing", "rule-enable", "0"]);
+    }
+
+    // Without the server, its traffic takes the usual way and the user is told
+    env.ok(&["routing", "rule-edit", "0", "--outbound", "two"]);
+    env.ok(&["server", "rm", "two"]);
+    let connected = text(&env.run(&["connect", "one"]));
+    assert!(connected.contains("no longer exists"), "{connected}");
+    assert!(get_through_http_proxy(http).ends_with("origin"));
 }

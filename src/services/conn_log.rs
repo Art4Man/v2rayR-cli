@@ -1,6 +1,7 @@
 //! The logs of the cores as one line per connection: when, where to, which way.
 
-use crate::services::app_logger;
+use crate::models::routing::SERVER;
+use crate::services::{app_logger, storage};
 use crate::utils::paths;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
@@ -16,7 +17,7 @@ pub enum Way {
     Server,
     Direct,
     Blocked,
-    /// Outbound of a custom core config
+    /// Name of a server in the route, or an outbound of a custom core config
     Other(String),
     /// sing-box says nothing when it blocks, so this is also a connection it is still opening
     Unknown,
@@ -234,6 +235,26 @@ fn read_tail(path: &Path) -> std::io::Result<String> {
     })
 }
 
+/// Rules can name a server, which has a tag with its id.
+fn name_servers(visits: &mut [Visit]) {
+    let mut tags = visits.iter_mut().filter_map(|v| match &mut v.way {
+        Way::Other(tag) if tag.starts_with(SERVER) => Some(tag),
+        _ => None,
+    });
+    let Some(first) = tags.next() else {
+        return;
+    };
+    let servers = storage::load_servers().unwrap_or_default();
+    for tag in std::iter::once(first).chain(tags) {
+        let server = servers
+            .iter()
+            .find(|s| tag[SERVER.len()..].starts_with(&s.id));
+        if let Some(server) = server {
+            *tag = server.label();
+        }
+    }
+}
+
 /// The latest connections, oldest first.
 pub fn latest(max: usize) -> Vec<Visit> {
     let read = |path| read_tail(path).unwrap_or_default();
@@ -242,6 +263,7 @@ pub fn latest(max: usize) -> Vec<Visit> {
         &read(&paths::xray_log_file()),
     );
     visits.drain(..visits.len().saturating_sub(max));
+    name_servers(&mut visits);
     visits
 }
 

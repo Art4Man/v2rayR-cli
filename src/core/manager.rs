@@ -71,7 +71,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
 
     let raw = profile.raw_config(core).filter(|r| is_full_config(r));
     if config.general.tun_mode && raw.is_none() {
-        add_tunnel_port(&plan, &mut config)?;
+        add_tunnel_ports(&plan, &mut config)?;
     }
     let config = &config;
     let core_config = match raw {
@@ -115,7 +115,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         }
     }
 
-    let mut warnings = Vec::new();
+    let mut warnings = plan.warnings.clone();
     // At boot nobody may be allowed to change what the last connection left behind
     if let Err(e) = stop_everything()?.1 {
         warnings.push(format!("The old system proxy was not cleared: {:#}", e));
@@ -178,8 +178,8 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
 }
 
 /// The core cannot see which program sent what comes out of the tunnel, so the tunnel applies
-/// the rules for programs. This port takes what they send to the server, past all other rules.
-pub fn add_tunnel_port(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> {
+/// the rules for programs. These ports take what they send to a server, past all other rules.
+pub fn add_tunnel_ports(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> {
     if plan.route.rules.iter().any(|r| r.process.is_some()) {
         let inbound = &config.inbound;
         let taken = [
@@ -187,10 +187,14 @@ pub fn add_tunnel_port(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> 
             inbound.lan_port,
             config.core.stats_api_port,
         ];
-        let port = (inbound.socks_port..=u16::MAX)
+        let mut free = (inbound.socks_port..=u16::MAX)
             .skip(1)
-            .find(|p| !taken.contains(p) && ensure_port_is_free(*p).is_ok());
-        config.inbound.tunnel_port = Some(port.context("No free port for the tunnel")?);
+            .filter(|p| !taken.contains(p) && ensure_port_is_free(*p).is_ok());
+        let ports = plan.exits().map(|exit| {
+            let port = free.next().context("No free port for the tunnel")?;
+            Ok((exit.tag, port))
+        });
+        config.inbound.tunnel_ports = ports.collect::<Result<_>>()?;
     }
     Ok(())
 }
@@ -217,10 +221,11 @@ fn config_path(core: CoreType) -> PathBuf {
 fn start_core(info: &SessionInfo) -> Result<u32> {
     // Windows frees the ports of a core a moment after it ended
     let started = Instant::now();
-    let tunnel_port = info.config.inbound.tunnel_port;
-    for port in [info.socks_port, info.http_port, info.lan_port, tunnel_port]
+    let tunnel_ports = info.config.inbound.tunnel_ports.values().copied();
+    for port in [info.socks_port, info.http_port, info.lan_port]
         .into_iter()
         .flatten()
+        .chain(tunnel_ports)
     {
         while let Err(e) = ensure_port_is_free(port) {
             if started.elapsed() > Duration::from_secs(5) {
@@ -262,6 +267,9 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
         ..info.clone()
     };
     let core_config = build_config(&plan, &info.config)?;
+    for warning in &plan.warnings {
+        app_logger::warn("route", warning);
+    }
     let set_active = |id: &str| {
         storage::modify_config(|c| {
             c.general.active_server_id = Some(id.to_string());

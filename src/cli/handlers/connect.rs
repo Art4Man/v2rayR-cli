@@ -2,8 +2,8 @@ use crate::cli::app::{AutostartArg, Toggle};
 use crate::cli::handlers::core::print_progress;
 use crate::cli::handlers::logs::{visit_line, NewVisits};
 use crate::cli::output;
-use crate::core::manager;
 use crate::core::session::SessionInfo;
+use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::say;
@@ -487,7 +487,9 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     let absent = core_updater::absent_cores(config);
     if !absent.is_empty() {
         let stored = storage::load_servers()?;
-        let missing = core_updater::missing_for_connection(&absent, profile, &stored, config);
+        let route = plan::active_route(config)?;
+        let missing =
+            core_updater::missing_for_connection(&absent, profile, &stored, config, Some(&route));
         install_missing(missing).await?;
     }
     say!("Connecting to '{}'...", profile.label());

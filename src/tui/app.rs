@@ -1,4 +1,4 @@
-use crate::core::{manager, session::SessionInfo};
+use crate::core::{manager, plan, session::SessionInfo};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
@@ -1173,6 +1173,8 @@ impl App {
                     &server,
                     &self.servers,
                     &self.config,
+                    // Connecting reports what is wrong with the route
+                    plan::active_route(&self.config).ok().as_ref(),
                 );
                 match missing.is_empty() {
                     true => self.connect_now(server),

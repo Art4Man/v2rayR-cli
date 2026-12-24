@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub const OUTBOUNDS: &[&str] = &["proxy", "direct", "block"];
+/// A certain server or group instead of the connected one: this and its id
+pub const SERVER: &str = "server-";
 /// The ports where connections come in: SOCKS, HTTP, and the one for other devices.
 const INBOUNDS: &[&str] = &["socks", "http", "lan"];
 /// What the cores can recognise. They accept any word here, but others never match.
@@ -184,9 +186,9 @@ impl RoutingRule {
 }
 
 fn check_outbound(tag: &str) -> Result<()> {
-    if !OUTBOUNDS.contains(&tag) {
+    if !OUTBOUNDS.contains(&tag) && !tag.starts_with(SERVER) {
         bail!(
-            "Invalid outbound tag '{}'. Must be one of: {}",
+            "Invalid outbound tag '{}'. Must be a server or one of: {}",
             tag,
             OUTBOUNDS.join(", ")
         );

@@ -288,6 +288,8 @@ fn probe_plan(server: &ProfileItem, stored: &[ProfileItem], config: &AppConfig) 
     let plan = Plan {
         core,
         nodes,
+        targets: Vec::new(),
+        warnings: Vec::new(),
         route: Route {
             rules: Vec::new(),
             last: "proxy".to_string(),

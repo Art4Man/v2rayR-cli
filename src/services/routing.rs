@@ -2,7 +2,8 @@
 
 use crate::core::{geodat, manager};
 use crate::models::app_config::{DnsConfig, RoutingMode};
-use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS};
+use crate::models::profile::ProfileItem;
+use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS, SERVER};
 use crate::services::storage;
 use crate::utils::{http, text::truncate};
 use anyhow::{bail, ensure, Context, Result};
@@ -161,6 +162,56 @@ pub fn modify<R>(query: &str, change: impl FnOnce(&mut RoutingRuleset) -> Result
     })
 }
 
+/// The outbound tag for what the user typed: `proxy`, `direct`, `block`, or a server or group.
+pub fn outbound(text: &str) -> Result<String> {
+    let text = text.trim();
+    if OUTBOUNDS.contains(&text) {
+        return Ok(text.to_string());
+    }
+    let server = storage::find_server(text.strip_prefix(SERVER).unwrap_or(text));
+    let server = server.with_context(|| {
+        format!(
+            "Send traffic to a server or group, or to one of: {}",
+            OUTBOUNDS.join(", ")
+        )
+    })?;
+    Ok(format!("{}{}", SERVER, server.id))
+}
+
+/// How to call an outbound tag. Servers have their name instead of the id.
+pub fn outbound_name(tag: &str, servers: &[ProfileItem]) -> String {
+    let Some(id) = tag.strip_prefix(SERVER) else {
+        return tag.to_string();
+    };
+    let server = servers.iter().find(|s| s.id == id);
+    server.map_or("(deleted server)".to_string(), ProfileItem::label)
+}
+
+/// The other direction for rules from elsewhere, which name a server.
+fn outbound_by_name(name: &str, servers: &[ProfileItem]) -> Result<String> {
+    if OUTBOUNDS.contains(&name) {
+        return Ok(name.to_string());
+    }
+    let id = name.strip_prefix(SERVER);
+    let is_meant = |s: &&ProfileItem| s.remarks == name || Some(s.id.as_str()) == id;
+    let mut found = servers.iter().filter(is_meant);
+    match (found.next(), found.next()) {
+        (Some(server), None) => Ok(format!("{}{}", SERVER, server.id)),
+        (None, _) => bail!("there is no server '{}'", name),
+        _ => bail!("several servers are called '{}'", name),
+    }
+}
+
+/// A route for other computers, where servers have other ids.
+pub fn portable(mut ruleset: RoutingRuleset) -> Result<RoutingRuleset> {
+    let servers = storage::load_servers()?;
+    let tags = ruleset.rules.iter_mut().map(|r| &mut r.outbound_tag);
+    for tag in tags.chain(std::iter::once(&mut ruleset.final_outbound)) {
+        *tag = outbound_name(tag, &servers);
+    }
+    Ok(ruleset)
+}
+
 /// Everything that can be known about a rule before a core loads it.
 pub fn check_rule(rule: &RoutingRule) -> Result<()> {
     rule.validate()?;
@@ -188,7 +239,7 @@ pub async fn download(url: &str) -> Result<String> {
 
 /// Adds the rulesets in `text` under new ids. `name` is used where the text has none.
 pub fn import(text: &str, name: &str) -> Result<Vec<Import>> {
-    let mut imports = parse(text, name, check_rule)?;
+    let mut imports = parse(text, name, &storage::load_servers()?, check_rule)?;
     storage::modify_routing_rulesets(|rulesets| {
         for Import { ruleset, .. } in &mut imports {
             let name = ruleset.remarks.clone();
@@ -224,6 +275,7 @@ fn fields(value: &Value) -> Option<Fields> {
 fn parse(
     text: &str,
     name: &str,
+    servers: &[ProfileItem],
     check: impl Fn(&RoutingRule) -> Result<()>,
 ) -> Result<Vec<Import>> {
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
@@ -236,13 +288,14 @@ fn parse(
         _ => vec![value],
     };
     sets.iter()
-        .map(|set| parse_ruleset(set, name, &check))
+        .map(|set| parse_ruleset(set, name, servers, &check))
         .collect()
 }
 
 fn parse_ruleset(
     value: &Value,
     name: &str,
+    servers: &[ProfileItem],
     check: &impl Fn(&RoutingRule) -> Result<()>,
 ) -> Result<Import> {
     let mut fields = fields(value).context("Expected a ruleset or a list of rules")?;
@@ -264,13 +317,12 @@ fn parse_ruleset(
         ..RoutingRuleset::new(remarks.as_deref().unwrap_or(name))
     };
     if let Some(tag) = last {
-        ruleset.final_outbound = tag;
-        if ruleset.validate().is_err() {
-            warnings.push(format!(
-                "Everything without a rule goes to '{}' there. Here it goes through the server",
-                ruleset.final_outbound
-            ));
-            ruleset.final_outbound = "proxy".to_string();
+        match outbound_by_name(&tag, servers) {
+            Ok(tag) => ruleset.final_outbound = tag,
+            Err(e) => warnings.push(format!(
+                "Everything without a rule goes to '{}' there. Here it goes through the connected server: {}",
+                tag, e
+            )),
         }
     }
     if let Some(strategy) = strategy {
@@ -284,7 +336,7 @@ fn parse_ruleset(
     let mut read = Vec::new();
     for (i, value) in rules.iter().enumerate() {
         let (rule, problems) =
-            parse_rule(value).with_context(|| format!("Rule {} is not a rule", i))?;
+            parse_rule(value, servers).with_context(|| format!("Rule {} is not a rule", i))?;
         let is_ours = value.get("outbound_tag").is_some();
         if is_ours || rule.domain.is_none() || rule.ip.is_none() {
             read.push((rule, problems));
@@ -339,7 +391,7 @@ fn without_star(domain: &str) -> String {
 
 /// Reads one rule and lists what is lost. Leaving out a condition would send more traffic
 /// this way than its author wanted, so the caller turns such a rule off.
-fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
+fn parse_rule(value: &Value, servers: &[ProfileItem]) -> Result<(RoutingRule, Vec<String>)> {
     let list = |v: &Value| -> Option<Vec<String>> {
         let items = v.as_array()?.iter();
         items
@@ -366,11 +418,14 @@ fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
                 value.is_boolean()
             }
             "outboundtag" => match text {
-                Some(tag) if OUTBOUNDS.contains(&tag.as_str()) => {
-                    rule.outbound_tag = tag;
+                Some(name) => {
+                    match outbound_by_name(&name, servers) {
+                        Ok(tag) => rule.outbound_tag = tag,
+                        Err(e) => problems.push(e.to_string()),
+                    }
                     true
                 }
-                _ => false,
+                None => false,
             },
             "domain" => {
                 // v2rayN: `#` starts a comment, and <COMMA> stands for a comma in a regexp
@@ -428,9 +483,10 @@ fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::profile::ConfigType;
 
     fn parse_one(text: &str) -> Import {
-        let mut imports = parse(text, "x", RoutingRule::validate).unwrap();
+        let mut imports = parse(text, "x", &[], RoutingRule::validate).unwrap();
         assert_eq!(imports.len(), 1);
         imports.remove(0)
     }
@@ -445,7 +501,10 @@ mod tests {
             assert!(import.warnings.is_empty());
         }
         let all = serde_json::to_string(&RoutingRuleset::presets()).unwrap();
-        assert_eq!(parse(&all, "x", RoutingRule::validate).unwrap().len(), 4);
+        assert_eq!(
+            parse(&all, "x", &[], RoutingRule::validate).unwrap().len(),
+            4
+        );
     }
 
     #[test]
@@ -483,6 +542,26 @@ mod tests {
     }
 
     #[test]
+    fn servers_are_found_by_name() {
+        let server = |name: &str| {
+            let mut server = ProfileItem::new(ConfigType::VLESS, "h".into(), 1);
+            server.remarks = name.to_string();
+            server
+        };
+        let servers = [server("DE"), server("US"), server("US")];
+        let text = r#"{"finalOutboundTag":"DE","rules":[
+            {"outboundTag":"DE","port":"1"},{"outboundTag":"US","port":"2"}]}"#;
+        let import = parse(text, "x", &servers, RoutingRule::validate).unwrap();
+        let ruleset = &import[0].ruleset;
+        let german = format!("{}{}", SERVER, servers[0].id);
+        assert_eq!(ruleset.final_outbound, german);
+        assert_eq!(ruleset.rules[0].outbound_tag, german);
+        assert_eq!(outbound_name(&german, &servers), "DE");
+        assert!(ruleset.rules[0].enabled && !ruleset.rules[1].enabled);
+        assert_eq!(import[0].warnings.len(), 1);
+    }
+
+    #[test]
     fn v2rayn_routing_settings() {
         let import = parse_one(
             r#"{"Remarks":"RU","DomainStrategy":"IPOnDemand","FinalOutboundTag":"direct",
@@ -497,7 +576,10 @@ mod tests {
         assert_eq!(again.ruleset.final_outbound, "direct");
         assert_eq!(again.ruleset.domain_strategy.as_deref(), strategy);
         for text in ["{}", "[]", "[1]", "nope", r#"{"rules":"x"}"#] {
-            assert!(parse(text, "x", RoutingRule::validate).is_err(), "{text}");
+            assert!(
+                parse(text, "x", &[], RoutingRule::validate).is_err(),
+                "{text}"
+            );
         }
     }
 

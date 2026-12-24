@@ -12,6 +12,11 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
         RoutingCommands::Show { ruleset } => {
             let ruleset = routing::load(ruleset.as_deref())?;
+            // Programs get the tags with the ids
+            let ruleset = match format {
+                OutputFormat::Json => ruleset,
+                _ => routing::portable(ruleset)?,
+            };
             output::print_routing_ruleset(&ruleset, format);
         }
 
@@ -118,6 +123,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             clipboard,
         } => {
             let ruleset = routing::load(ruleset.as_deref())?;
+            let ruleset = routing::portable(ruleset)?;
             let json = serde_json::to_string_pretty(&ruleset)?;
             if let Some(file) = file {
                 paths::write_atomic(Path::new(&file), json.as_bytes())?;
@@ -139,7 +145,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             at,
             ruleset,
         } => {
-            let mut rule = RoutingRule::new(&outbound);
+            let mut rule = RoutingRule::new(&routing::outbound(&outbound)?);
             set_fields(&mut rule, &fields)?;
             routing::check_rule(&rule)?;
             let (remarks, rule_index) = modify(ruleset, |ruleset| {
@@ -159,6 +165,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             fields,
             ruleset,
         } => {
+            let outbound = outbound.as_deref().map(routing::outbound).transpose()?;
             let remarks = modify(ruleset, |ruleset| {
                 check_index(ruleset, index)?;
                 let rule = &mut ruleset.rules[index];
@@ -194,7 +201,7 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             say!(
                 "Removed rule #{} (outbound: {}) from '{}'",
                 index,
-                removed.outbound_tag,
+                routing::outbound_name(&removed.outbound_tag, &storage::load_servers()?),
                 remarks
             );
         }
@@ -215,10 +222,10 @@ fn modify<R>(
 }
 
 fn set_ruleset_fields(ruleset: &mut RoutingRuleset, new: &RulesetFields) -> Result<()> {
-    for (path, value) in [
-        ("final_outbound", &new.final_outbound),
-        ("domain_strategy", &new.domain_strategy),
-    ] {
+    if let Some(last) = &new.final_outbound {
+        ruleset.final_outbound = routing::outbound(last)?;
+    }
+    for (path, value) in [("domain_strategy", &new.domain_strategy)] {
         if let Some(value) = value {
             fields::set(ruleset, path, value.trim())?;
         }

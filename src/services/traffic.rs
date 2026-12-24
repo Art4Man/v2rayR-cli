@@ -1,6 +1,7 @@
 use crate::core::plan;
 use crate::core::session::SessionInfo;
-use crate::models::profile::{ConfigType, CoreType};
+use crate::models::profile::CoreType;
+use crate::models::routing::SERVER;
 use crate::services::{app_logger, storage};
 use crate::utils::{http, paths};
 use anyhow::{Context, Result};
@@ -45,6 +46,9 @@ fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
+/// Ids of servers by their outbound tag.
+type Tags = HashMap<String, String>;
+
 /// Traffic of all servers, and how far the counters of the running core were read.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Book {
@@ -55,6 +59,9 @@ struct Book {
     /// Ids of the servers behind the outbounds `proxy-0`, `proxy-1`...
     #[serde(default)]
     nodes: Vec<String>,
+    /// Servers that the route names
+    #[serde(default)]
+    others: Tags,
     #[serde(default)]
     seen: HashMap<String, (u64, u64)>,
 }
@@ -65,8 +72,9 @@ impl Book {
         serde_json::from_slice(&json).unwrap_or_default()
     }
 
-    fn begin(&mut self, connection: (i64, String), nodes: Vec<String>) {
+    fn begin(&mut self, connection: (i64, String), nodes: Vec<String>, others: Tags) {
         self.connection = connection;
+        self.others = others;
         self.nodes = nodes;
         self.seen.clear();
     }
@@ -80,7 +88,10 @@ impl Book {
             let gained = |new: u64, old: u64| if new < old { new } else { new - old };
             let (up, down) = (gained(new.0, old.0), gained(new.1, old.1));
             let node = tag.strip_prefix("proxy-").and_then(|n| n.parse().ok());
-            let id = self.nodes.get(node.unwrap_or(0));
+            let id = match self.others.get(&tag) {
+                Some(id) => Some(id),
+                None => self.nodes.get(node.unwrap_or(0)),
+            };
             if let Some(id) = id.filter(|_| up + down > 0) {
                 let usage = self.servers.entry(id.clone()).or_default();
                 usage.add(day, up, down);
@@ -123,7 +134,9 @@ async fn try_save() -> Result<()> {
     let connection = (session.started_at, session.server_id.clone());
     let is_new = book.connection != connection;
     if is_new {
-        book.begin(connection, node_ids(&session)?);
+        let (nodes, others) =
+            node_ids(&session).unwrap_or_else(|_| (vec![session.server_id.clone()], Tags::new()));
+        book.begin(connection, nodes, others);
     }
     let client = http::client(None)?
         .no_proxy()
@@ -140,14 +153,15 @@ async fn try_save() -> Result<()> {
     Ok(())
 }
 
-fn node_ids(session: &SessionInfo) -> Result<Vec<String>> {
-    let servers = storage::load_servers()?;
-    let server = servers.iter().find(|s| s.id == session.server_id);
-    let Some(group) = server.filter(|s| s.config_type == ConfigType::Group) else {
-        return Ok(vec![session.server_id.clone()]);
-    };
-    let (_, nodes) = plan::resolve(group, &servers, session.config.core.default_core)?;
-    Ok(nodes.into_iter().map(|n| n.profile.id).collect())
+/// Ids of the servers in use: of the connected one or the members of its group, and by tag
+/// those that the route names.
+fn node_ids(session: &SessionInfo) -> Result<(Vec<String>, Tags)> {
+    let server = storage::find_server(&session.server_id)?;
+    let plan = plan::build(&server, &session.config)?;
+    let nodes = plan.nodes.iter().map(|n| n.profile.id.clone()).collect();
+    let others = plan.targets.iter().flat_map(plan::Target::tagged);
+    let others = others.map(|(tag, node)| (tag, node.profile.id.clone()));
+    Ok((nodes, others.collect()))
 }
 
 async fn counters(
@@ -162,7 +176,8 @@ async fn counters(
     }
     let mut tag = "proxy".to_string();
     if is_group {
-        // sing-box only has one counter, so it goes to the server in use
+        // sing-box only has one counter, so it goes to the server in use, also for what the
+        // route sends to others
         let url = format!("http://127.0.0.1:{}/proxies/proxy", port);
         let proxy: serde_json::Value = client.get(url).send().await?.json().await?;
         tag = proxy["now"].as_str().unwrap_or("proxy-0").to_string();
@@ -202,7 +217,7 @@ fn parse_outbounds(json: &serde_json::Value) -> Vec<(String, (u64, u64))> {
     outbounds
         .into_iter()
         .flatten()
-        .filter(|(tag, _)| tag.starts_with("proxy"))
+        .filter(|(tag, _)| tag.starts_with("proxy") || tag.starts_with(SERVER))
         .map(|(tag, v)| (tag.clone(), (number(&v["uplink"]), number(&v["downlink"]))))
         .collect()
 }
@@ -229,7 +244,10 @@ mod tests {
     #[test]
     fn traffic_belongs_to_the_server_that_carried_it() {
         let mut book = Book::default();
-        book.begin((1, "g".into()), vec!["a".into(), "b".into()]);
+        book.begin((1, "g".into()), vec!["a".into(), "b".into()], Tags::new());
+        book.others.insert("server-x".into(), "x".into());
+        assert!(book.count("mon", vec![("server-x".into(), (1, 2))]));
+        assert_eq!(book.servers["x"].total, (1, 2));
         let read = |a: u64, b: u64| vec![("proxy-0".into(), (0, a)), ("proxy-1".into(), (1, b))];
         assert!(book.count("mon", read(100, 10)));
         assert!(!book.count("mon", read(100, 10)));
@@ -243,7 +261,7 @@ mod tests {
         assert!(book.count("tue", read(30, 10)));
         assert_eq!(book.servers["a"].total, (0, 180));
 
-        book.begin((1, "c".into()), vec!["c".into()]);
+        book.begin((1, "c".into()), vec!["c".into()], Tags::new());
         assert!(book.count("tue", vec![("proxy".into(), (5, 7))]));
         assert_eq!(book.servers["c"].total, (5, 7));
     }
@@ -251,7 +269,7 @@ mod tests {
     #[test]
     fn a_stats_file_survives_being_saved() {
         let mut book = Book::default();
-        book.begin((1, "a".into()), vec!["a".into()]);
+        book.begin((1, "a".into()), vec!["a".into()], Tags::new());
         book.count(&today(), vec![("proxy".into(), (1, 2))]);
         let json = serde_json::to_string(&book).unwrap();
         let book: Book = serde_json::from_str(&json).unwrap();

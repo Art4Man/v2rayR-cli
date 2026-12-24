@@ -14,18 +14,20 @@ const PROBE_INTERVAL: &str = "1m";
 pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     let mut outbounds = Vec::new();
     let mut endpoints = Vec::new();
-    for (i, node) in plan.nodes.iter().enumerate() {
-        push_node(&mut outbounds, &mut endpoints, node, &plan.tag(i), config)?;
-    }
-    if plan.is_group() {
-        let tags: Vec<String> = (0..plan.nodes.len()).map(|i| plan.tag(i)).collect();
-        outbounds.push(json!({
-            "type": "urltest",
-            "tag": "proxy",
-            "outbounds": tags,
-            "url": config.ping.effective_url(),
-            "interval": PROBE_INTERVAL
-        }));
+    for exit in plan.exits() {
+        for (tag, node) in exit.tagged() {
+            push_node(&mut outbounds, &mut endpoints, node, &tag, config)?;
+        }
+        if exit.is_group() {
+            let tags: Vec<String> = exit.tagged().map(|(tag, _)| tag).collect();
+            outbounds.push(json!({
+                "type": "urltest",
+                "tag": exit.tag,
+                "outbounds": tags,
+                "url": config.ping.effective_url(),
+                "interval": PROBE_INTERVAL
+            }));
+        }
     }
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
@@ -35,8 +37,9 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     if config.inbound.sniffing {
         rules.push(json!({ "action": "sniff" }));
     }
-    if config.inbound.tunnel_port.is_some() {
-        rules.push(json!({ "inbound": ["tunnel-in"], "outbound": "proxy" }));
+    for tag in config.inbound.tunnel_ports.keys() {
+        let outbound = plan.tag_or_proxy(tag);
+        rules.push(json!({ "inbound": [format!("tunnel-{}", tag)], "outbound": outbound }));
     }
     let strategy = plan.route.domain_strategy.as_str();
     let mut resolve = strategy == "IPOnDemand";
@@ -180,11 +183,13 @@ pub fn generate_tun(
         }),
         json!({ "type": "direct", "tag": "direct" }),
     ];
-    if let Some(port) = config.inbound.tunnel_port {
+    if !config.inbound.tunnel_ports.is_empty() {
         rules.extend(program_rules(&plan.route.rules, &mut rule_sets)?);
+    }
+    for (tag, port) in &config.inbound.tunnel_ports {
         outbounds.push(json!({
             "type": "socks",
-            "tag": "server",
+            "tag": format!("to-{}", tag),
             "server": "127.0.0.1",
             "server_port": port
         }));
@@ -232,8 +237,8 @@ fn program_rules(rules: &[RoutingRule], rule_sets: &mut RuleSets) -> Result<Vec<
         if elsewhere || rule.process.as_ref().is_some_and(|p| p.is_empty()) {
             continue;
         }
-        if rule.outbound_tag == "proxy" {
-            rule.outbound_tag = "server".to_string();
+        if !matches!(rule.outbound_tag.as_str(), "direct" | "block") {
+            rule.outbound_tag.insert_str(0, "to-");
         }
         result.push(build_rule(&rule, rule_sets).context("The rule cannot be used in TUN mode")?);
     }
@@ -412,13 +417,16 @@ fn build_inbounds(config: &AppConfig) -> Value {
             }]
         }));
     }
-    if let (Some(port), Some(list)) = (config.inbound.tunnel_port, inbounds.as_array_mut()) {
-        list.push(json!({
+    let tunnel = config.inbound.tunnel_ports.iter().map(|(tag, port)| {
+        json!({
             "type": "socks",
-            "tag": "tunnel-in",
+            "tag": format!("tunnel-{}", tag),
             "listen": "127.0.0.1",
             "listen_port": port
-        }));
+        })
+    });
+    if let Some(list) = inbounds.as_array_mut() {
+        list.extend(tunnel);
     }
     inbounds
 }
@@ -948,7 +956,7 @@ mod tests {
             false => vec!["/a", "/b", "/c"],
         };
         assert_eq!(out[0]["rules"][1]["process_path"], json!(all));
-        assert_eq!(out[1]["outbound"], "server");
+        assert_eq!(out[1]["outbound"], "to-proxy");
         assert!(out[1]["inbound"].is_null());
         assert_eq!(out[2]["action"], "reject");
     }

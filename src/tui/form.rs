@@ -1,11 +1,12 @@
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
-use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS};
+use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS, SERVER};
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
+use crate::services::routing;
 use crate::tui::settings::{Setting, AUTOSTART};
 use crate::utils::fields;
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::ValueEnum;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{de::DeserializeOwned, Serialize};
@@ -88,6 +89,9 @@ const RULESET: &[Row] = &[
     ("", "Domain strategy", "domain_strategy", ROUTE_STRATEGIES),
 ];
 const ROUTE_STRATEGIES: Choices = &["", "AsIs", "IPIfNonMatch", "IPOnDemand"];
+
+/// Not a field of a rule: the name of the server in its outbound tag. Empty is the connected one.
+const ROUTE_SERVER: &str = "server";
 
 const RULE: &[Row] = &[
     ("", "Name", "remarks", NO_CHOICE),
@@ -237,6 +241,28 @@ fn build_fields<T: Serialize>(item: &T, rows: &[Row]) -> Vec<Field> {
         .collect()
 }
 
+/// Splits the outbound at `path` into a choice and the name of a server.
+fn add_server_field(fields: &mut Vec<Field>, path: &str, server: String) {
+    let Some(index) = fields.iter().position(|f| f.path == path) else {
+        return;
+    };
+    if !server.is_empty() {
+        fields[index].value = "proxy".to_string();
+        fields[index].original = "proxy".to_string();
+    }
+    fields.insert(
+        index + 1,
+        Field {
+            section: "",
+            label: "Through this server",
+            path: ROUTE_SERVER,
+            choices: NO_CHOICE,
+            original: server.clone(),
+            value: server,
+        },
+    );
+}
+
 impl Form {
     pub fn server(profile: ProfileItem, is_new: bool) -> Self {
         let fields = build_fields(&profile, &server_rows(&profile.config_type));
@@ -262,8 +288,15 @@ impl Form {
         Self::new(title, Target::Subscription(Box::new(sub)), is_new, fields)
     }
 
-    pub fn ruleset(ruleset: RoutingRuleset, copy_from: Option<String>, is_new: bool) -> Self {
-        let fields = build_fields(&ruleset, RULESET);
+    /// `server` is the name of the server that gets everything else.
+    pub fn ruleset(
+        ruleset: RoutingRuleset,
+        server: String,
+        copy_from: Option<String>,
+        is_new: bool,
+    ) -> Self {
+        let mut fields = build_fields(&ruleset, RULESET);
+        add_server_field(&mut fields, "final_outbound", server);
         let title = match (is_new, &copy_from) {
             (true, None) => "New Route",
             (true, Some(_)) => "Copy Route",
@@ -277,8 +310,10 @@ impl Form {
         )
     }
 
-    pub fn rule(rule: RoutingRule, index: usize, is_new: bool) -> Self {
-        let fields = build_fields(&rule, RULE);
+    /// `server` is the name of the server the rule sends traffic to.
+    pub fn rule(rule: RoutingRule, server: String, index: usize, is_new: bool) -> Self {
+        let mut fields = build_fields(&rule, RULE);
+        add_server_field(&mut fields, "outbound_tag", server);
         let title = if is_new { "Add Rule" } else { "Edit Rule" };
         Self::new(title, Target::Rule { rule, index }, is_new, fields)
     }
@@ -304,6 +339,28 @@ impl Form {
         (field.value != field.original).then(|| field.value.trim())
     }
 
+    /// The outbound tag from the choice at `path` and the name of the server below it. `old` is
+    /// the stored tag.
+    pub fn outbound(&self, path: &str, old: &str) -> Result<String> {
+        let field = self.fields.iter().find(|f| f.path == path);
+        let kind = field.map_or("proxy", |f| &f.value);
+        let server = self.changed(ROUTE_SERVER);
+        if kind != "proxy" {
+            ensure!(
+                server.is_none_or(str::is_empty),
+                "A server is only used with 'proxy', not with '{}'",
+                kind
+            );
+            return Ok(kind.to_string());
+        }
+        match server {
+            Some("") => Ok("proxy".to_string()),
+            Some(name) => routing::outbound(name),
+            None if old.starts_with(SERVER) => Ok(old.to_string()),
+            None => Ok("proxy".to_string()),
+        }
+    }
+
     fn new(title: &'static str, target: Target, is_new: bool, fields: Vec<Field>) -> Self {
         let mut form = Self {
             title,
@@ -325,7 +382,8 @@ impl Form {
 
     /// Writes the changed values into `item`.
     pub fn apply<T: Serialize + DeserializeOwned>(&self, item: &mut T) -> Result<()> {
-        let changed = |f: &&Field| f.value != f.original && f.path != AUTOSTART;
+        let changed =
+            |f: &&Field| f.value != f.original && ![AUTOSTART, ROUTE_SERVER].contains(&f.path);
         for field in self.fields.iter().filter(changed) {
             fields::set(item, field.path, field.value.trim())
                 .with_context(|| field.label.to_string())?;
@@ -491,6 +549,24 @@ mod tests {
             let sample = choices.last().copied().unwrap_or("5");
             fields::set(&mut RoutingRule::new("direct"), path, sample).unwrap();
         }
+    }
+
+    #[test]
+    fn a_rule_names_its_server_in_a_field_of_its_own() {
+        let tag = format!("{SERVER}1");
+        let rule = RoutingRule::new(&tag);
+        let outbound = |form: &Form| form.outbound("outbound_tag", &tag);
+        let mut form = Form::rule(rule, "DE".into(), 0, false);
+        assert_eq!(outbound(&form).unwrap(), tag);
+        select(&mut form, ROUTE_SERVER);
+        form.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(outbound(&form).unwrap(), "proxy");
+        select(&mut form, "outbound_tag");
+        press(&mut form, KeyCode::Right);
+        assert_eq!(outbound(&form).unwrap(), "direct");
+        select(&mut form, ROUTE_SERVER);
+        form.insert("US");
+        assert!(outbound(&form).is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use crate::core::plan::Plan;
+use crate::core::plan::{Plan, Target};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::utils::paths;
@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 
 pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     let mut proxies = Vec::new();
-    for (i, node) in plan.nodes.iter().enumerate() {
-        push_node(&mut proxies, node, &plan.tag(i), config)?;
+    let exits: Vec<Target> = plan.exits().collect();
+    for (tag, node) in exits.iter().flat_map(Target::tagged) {
+        push_node(&mut proxies, node, &tag, config)?;
     }
     let direct = json!({ "tag": "direct", "protocol": "freedom", "settings": {} });
     let block = json!({
@@ -50,9 +51,14 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
         "routing": build_routing(plan, config),
     });
 
-    if plan.is_group() {
+    let groups: Vec<String> = exits
+        .iter()
+        .filter(|e| e.is_group())
+        .map(selector)
+        .collect();
+    if !groups.is_empty() {
         xray["observatory"] = json!({
-            "subjectSelector": ["proxy-"],
+            "subjectSelector": groups,
             "probeURL": config.ping.effective_url(),
             "probeInterval": "1m",
             "enableConcurrency": true
@@ -188,22 +194,31 @@ fn build_inbounds(config: &AppConfig) -> Value {
             "sniffing": sniffing
         }));
     }
-    if let (Some(port), Some(list)) = (config.inbound.tunnel_port, inbounds.as_array_mut()) {
-        list.push(json!({
-            "tag": "tunnel",
+    let tunnel = config.inbound.tunnel_ports.iter().map(|(tag, port)| {
+        json!({
+            "tag": format!("tunnel-{}", tag),
             "listen": "127.0.0.1",
             "port": port,
             "protocol": "socks",
             "settings": { "auth": "noauth", "udp": true },
             "sniffing": sniffing
-        }));
+        })
+    });
+    if let Some(list) = inbounds.as_array_mut() {
+        list.extend(tunnel);
     }
     inbounds
 }
 
+/// What the tags of all members of a group start with.
+fn selector(group: &Target) -> String {
+    format!("{}-", group.tag)
+}
+
 fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
+    let groups: Vec<Target> = plan.exits().filter(Target::is_group).collect();
     let send_to = |rule: &mut Value, tag: &str| {
-        let key = match tag == "proxy" && plan.is_group() {
+        let key = match groups.iter().any(|g| g.tag == tag) {
             true => "balancerTag",
             false => "outboundTag",
         };
@@ -246,15 +261,15 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
             rule
         })
         .collect();
-    if config.inbound.tunnel_port.is_some() {
-        let mut rule = json!({ "inboundTag": ["tunnel"] });
-        send_to(&mut rule, "proxy");
+    for tag in config.inbound.tunnel_ports.keys() {
+        let mut rule = json!({ "inboundTag": [format!("tunnel-{}", tag)] });
+        send_to(&mut rule, plan.tag_or_proxy(tag));
         rules.insert(0, rule);
     }
 
     let route = &plan.route;
     // The first outbound, which gets the rest, is a single member of a group
-    let is_default = route.last == "proxy" && !plan.is_group();
+    let is_default = route.last == "proxy" && plan.nodes.len() == 1;
     if config.routing.routing_mode != RoutingMode::Direct && !is_default {
         // IPIfNonMatch only looks up addresses if no rule matches the name, as this one must
         let mut rest = match route.domain_strategy.as_str() {
@@ -265,13 +280,16 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
         rules.push(rest);
     }
     let mut routing = json!({ "domainStrategy": route.domain_strategy });
-    if plan.is_group() {
-        routing["balancers"] = json!([{
-            "tag": "proxy",
-            "selector": ["proxy-"],
-            "strategy": { "type": "leastPing" },
-            "fallbackTag": "proxy-0"
-        }]);
+    if !groups.is_empty() {
+        let balancer = |group: &Target| {
+            json!({
+                "tag": group.tag,
+                "selector": [selector(group)],
+                "strategy": { "type": "leastPing" },
+                "fallbackTag": format!("{}-0", group.tag)
+            })
+        };
+        routing["balancers"] = groups.iter().map(balancer).collect();
     }
     routing["rules"] = json!(rules);
     routing

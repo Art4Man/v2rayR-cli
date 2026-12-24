@@ -337,8 +337,19 @@ pub fn missing_for_connection(
     server: &ProfileItem,
     stored: &[ProfileItem],
     config: &AppConfig,
+    route: Option<&plan::Route>,
 ) -> Vec<Missing> {
-    let mut missing = missing_cores(absent, std::slice::from_ref(server), stored, config);
+    let default_core = config.core.default_core;
+    let mut config = config.clone();
+    if let Some(route) = route {
+        config.core.default_core = plan::preferred_core(server, stored, default_core, route);
+    }
+    let mut missing = missing_cores(absent, std::slice::from_ref(server), stored, &config);
+    if config.core.default_core != default_core {
+        for m in &mut missing {
+            m.reason = format!("a server in the route needs {}", m.core);
+        }
+    }
     let has_singbox = missing.iter().any(|m| m.core == CoreType::Singbox);
     if config.general.tun_mode && absent.contains(&CoreType::Singbox) && !has_singbox {
         missing.push(Missing {
@@ -524,10 +535,13 @@ mod tests {
         assert_eq!(missing[0].server_ids, vec![singbox.id.clone()]);
         assert_eq!(missing_cores(&[], &[singbox], &[], &config), []);
 
-        let connect = missing_for_connection(&absent, &xray, &[], &config);
+        let connect = missing_for_connection(&absent, &xray, &[], &config, None);
         assert_eq!(connect[0].core, CoreType::Singbox);
         config.general.tun_mode = false;
-        assert_eq!(missing_for_connection(&absent, &xray, &[], &config), []);
+        assert_eq!(
+            missing_for_connection(&absent, &xray, &[], &config, None),
+            []
+        );
     }
     use std::io::Write;
 

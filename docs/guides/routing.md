@@ -19,7 +19,7 @@ v2rayr reconnect
 
 A route is a list of rules, checked from top to bottom. The commands call it a ruleset.
 
-- **The first rule that matches decides.** Its outbound is `proxy`, `direct` or `block`.
+- **The first rule that matches decides.** Its outbound is `proxy`, `direct`, `block`, or a [certain server](#send-traffic-through-a-certain-server).
 - **All conditions of a rule must match.** Within one condition, one value is enough.
 - **What matches no rule goes through the server**, unless the route says something else.
 
@@ -83,6 +83,22 @@ v2rayr routing edit "Only some" --domain-strategy IPIfNonMatch
 
 The connection test of v2rayr follows the route as well. If a route blocks everything else, the top bar shows `No traffic` until a rule lets the test address through: `--outbound proxy --domain full:www.google.com`, or the one you set in `ping.http_ping_url`. If it sends the rest directly, the test says nothing about the server.
 
+### Send traffic through a certain server
+
+`proxy` is the server you are connected to. A rule can name another server, or a group, whose fastest member is then used:
+
+```sh
+v2rayr routing rule-add --ruleset Work --outbound "Germany 1" --domain geosite:netflix
+v2rayr routing edit Work --final "Germany 1"
+```
+
+In the terminal interface, leave **Send to** on `proxy` and type the name into **Through this server**.
+
+- All servers of a connection run in one core. v2rayr picks the core that suits most of them.
+- If a server was deleted or needs the other core, its traffic goes through the connected server, and `connect` warns about it.
+- The connection test and the switch to another server when one fails only look after the connected server.
+- With sing-box, the traffic of all servers is counted for the connected one.
+
 ### Conditions
 
 | Option | Values | Example |
@@ -130,7 +146,8 @@ v2rayr routing import --clipboard --name "From v2rayN"
 ```
 
 - Name, domain strategy, the outbound for everything else, and all conditions are taken over.
-- Rules that need something v2rayr does not have are imported but turned off, and listed. That is a certain server as outbound, a rule only for DNS, and inbounds other than `socks`.
+- Rules that need something v2rayr does not have are imported but turned off, and listed. That is a rule only for DNS, and inbounds other than `socks`.
+- A server as outbound is found by its name, so import your servers first.
 - Left out are the separate domain strategy for sing-box, a rule file for sing-box, the icon, and the address for updating the rules. `routing import <address>` loads such a list once.
 - Up to version 8.0.4, v2rayN applies a rule with both sites and addresses when *either* matches. Such a rule becomes two rules, so that it keeps its effect.
 
