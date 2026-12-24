@@ -6,7 +6,7 @@
 //!   V2RAYR_TEST_CORES=/tmp/cores/bin cargo test --test cores -- --ignored
 
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -59,12 +59,15 @@ impl Env {
         self.dir.path().join(name)
     }
 
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_v2rayr"));
+        command.args(args);
+        command.env("V2RAYR_CONFIG_DIR", self.dir.path());
+        command
+    }
+
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_v2rayr"))
-            .args(args)
-            .env("V2RAYR_CONFIG_DIR", self.dir.path())
-            .output()
-            .unwrap()
+        self.command(args).output().unwrap()
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -671,6 +674,10 @@ fn traffic_flows_through_real_servers() {
     let shown = env.ok(&["server", "prune", "--dry-run"]);
     assert!(shown.contains("broken-pin"), "{shown}");
     assert!(shown.contains("1 of"), "{shown}");
+    let json = env.ok(&["server", "prune", "--dry-run", "--output", "json"]);
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["removed"], 0, "{json}");
+    assert!(json["dead"][0]["error"].is_string(), "{json}");
     let output = env.run(&["server", "prune"]);
     assert!(!output.status.success(), "removed without an answer");
     assert_eq!(count(&env), before);
@@ -1029,6 +1036,17 @@ fn silent_servers_cost_little_time() {
     env.ok(&["connect", "--fastest"]);
     let needed = started.elapsed();
     assert!(needed < Duration::from_secs(15), "{needed:?}");
+
+    let mut watch = env.command(&["status", "--watch", "--output", "json"]);
+    let mut watch = watch.stdout(Stdio::piped()).spawn().unwrap();
+    let lines = BufReader::new(watch.stdout.take().unwrap()).lines().take(2);
+    for line in lines {
+        let status: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        assert_eq!(status["state"], "connected", "{status}");
+        assert!(status["downloaded_bytes"].is_u64(), "{status}");
+    }
+    watch.kill().unwrap();
+    watch.wait().unwrap();
 
     env.ok(&["config", "set", "general.auto_switch", "true"]);
     env.ok(&["connect", "first"]);

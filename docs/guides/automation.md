@@ -12,7 +12,7 @@ v2rayr status --output json
 
 - **Standard output** holds one JSON document. Progress and warnings go to standard error.
 - A command that has nothing to return prints `{"ok": true}`.
-- With `--follow` or `--watch`, output continues until you stop it, so it is not one single document.
+- `logs --follow` and `status --watch` print one object per line until you stop them. `status --watch` adds `uploaded_bytes` and `downloaded_bytes` to the fields of `status`.
 - A wrong command line (exit code 2) is reported as plain text on standard error.
 
 Errors have the same form everywhere:
@@ -121,6 +121,6 @@ v2rayr server list
 
 - Use `--output json` and decide by exit code and `error.code`, not by the text.
 - Refer to servers by `id`. Names can appear twice.
-- Pass `--yes` to `server prune`, which otherwise asks. `--dry-run` shows the result first.
+- Pass `--yes` to `server prune`, which otherwise asks. `--dry-run` shows the result first: `dead` lists the servers, `removed` counts them.
 - `connect` returns once the connection was tested. It does not have to run in the background.
 - TUN mode and `autostart boot` need administrator rights and may ask for a password.

@@ -15,7 +15,7 @@ use crate::services::{
 use crate::utils::fail::{self, Fail};
 use crate::utils::text::{duration, format_bytes, local_time, printable, truncate};
 use crate::utils::{http, paths, process};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
 use crossterm::terminal::{Clear, ClearType};
 use std::io::{IsTerminal, Write};
@@ -328,7 +328,23 @@ fn print_status(status: &Status) {
     }
 }
 
-/// Redraws one line until Ctrl+C. The connection is not affected.
+/// The state as `status` prints it, from the last check of the monitor.
+fn watch_json(totals: Option<(u64, u64)>) -> Result<serde_json::Value> {
+    let health = Health::load();
+    let delay = health.as_ref().map(|h| match h.delay_ms {
+        Some(ms) => Ok(Some(ms)),
+        None => Err(anyhow!("The server does not answer")),
+    });
+    let mut status = Status::new(&storage::load_config()?, delay)?;
+    status.checked_at = health.map(|h| h.checked_at);
+    let mut json = status.json();
+    json["uploaded_bytes"] = totals.map(|t| t.0).into();
+    json["downloaded_bytes"] = totals.map(|t| t.1).into();
+    Ok(json)
+}
+
+/// Redraws one line until Ctrl+C, or prints one JSON object per second. The connection is
+/// not affected.
 pub async fn handle_watch() -> Result<()> {
     const STEP: Duration = Duration::from_secs(1);
     let client = http::client(None)?.no_proxy().timeout(STEP).build()?;
@@ -362,7 +378,10 @@ pub async fn handle_watch() -> Result<()> {
         }
         last = totals.map(|t| (now, t));
 
-        if terminal {
+        if output::is_json() {
+            output::mark_done();
+            println!("{}", watch_json(totals)?);
+        } else if terminal {
             // A wrapped line could not be erased again
             let width = crossterm::terminal::size().map_or(80, |(width, _)| width);
             let mut out = std::io::stdout();

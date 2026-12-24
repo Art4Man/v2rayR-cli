@@ -11,7 +11,7 @@ use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 
 pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
@@ -196,6 +196,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 say!("  - {}", name);
             }
             say!("Removed {} duplicate(s)", removed.len());
+            output::result(serde_json::json!({ "removed": removed }));
         }
 
         ServerCommands::Sort { by } => {
@@ -246,6 +247,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     servers.retain(|s| s.config_type != ConfigType::Group);
     if servers.is_empty() {
         say!("No servers to test");
+        output::result(serde_json::json!({ "dead": [], "removed": 0 }));
         return Ok(());
     }
     let config = storage::load_config()?;
@@ -281,7 +283,16 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     let in_use = servers_in_use()?;
     let mut dead = speed_test::dead_servers(&stored, &in_use);
     dead.retain(|s| failed.contains_key(&s.id));
+    let report = |removed: usize| {
+        let as_json = |s: &&ProfileItem| {
+            let reason = &failed[&s.id];
+            serde_json::json!({ "id": s.id, "name": s.label(), "error": reason })
+        };
+        let dead: Vec<_> = dead.iter().map(as_json).collect();
+        output::result(serde_json::json!({ "dead": dead, "removed": removed }));
+    };
     if dead.is_empty() {
+        report(0);
         say!(
             "Nothing to remove, {} of {} servers failed",
             failed.len(),
@@ -309,6 +320,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     }
     if dry_run {
         say!("{} of {} would be removed", dead.len(), stored.len());
+        report(0);
         return Ok(());
     }
     if !yes
@@ -320,10 +332,13 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         .await?
     {
         say!("Nothing was removed");
+        report(0);
         return Ok(());
     }
     let ids: Vec<String> = dead.iter().map(|s| s.id.clone()).collect();
-    say!("Removed {} servers", storage::remove_servers(&ids)?);
+    let removed = storage::remove_servers(&ids)?;
+    say!("Removed {} servers", removed);
+    report(removed);
     Ok(())
 }
 
@@ -354,8 +369,7 @@ async fn confirm(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!("Nobody can answer here. Add --yes to do it without asking");
     }
-    print!("{} [y/N] ", question);
-    std::io::stdout().flush()?;
+    eprint!("{} [y/N] ", question);
     // In the background, or Ctrl+C would do nothing here
     let line = tokio::task::spawn_blocking(|| std::io::stdin().lines().next());
     let answer = line.await?.transpose()?.unwrap_or_default();
