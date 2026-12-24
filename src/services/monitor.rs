@@ -5,7 +5,8 @@ use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
 use crate::services::{
-    app_logger, conn_log, core_updater, notify, self_update, speed_test, storage, subscription, tun,
+    app_logger, conn_log, core_updater, notify, self_update, speed_test, storage, subscription,
+    traffic, tun,
 };
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
@@ -241,7 +242,11 @@ pub async fn run() -> Result<()> {
     // Leaving the loop also ends the test cores it may have started
     tokio::select! {
         result = watch() => result,
-        _ = process::stop_requested() => std::process::exit(0),
+        _ = process::stop_requested() => {
+            // The core still runs at this point
+            traffic::save().await;
+            std::process::exit(0)
+        }
     }
 }
 
@@ -250,6 +255,7 @@ async fn watch() -> Result<()> {
     tokio::spawn(self_update::run_automatically());
     tokio::spawn(subscription::run_automatically());
     tokio::spawn(core_updater::update_geo_automatically());
+    tokio::spawn(traffic::save_automatically());
     let mut tracker = Tracker::default();
     let mut tun_up = session.tun;
     let mut next_check = Instant::now();

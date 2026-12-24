@@ -126,6 +126,11 @@ pub fn health_file() -> PathBuf {
     config_dir().join("health.json")
 }
 
+/// Traffic of every server, written by the monitor
+pub fn traffic_file() -> PathBuf {
+    config_dir().join("traffic.json")
+}
+
 /// Modified whenever a new release was looked for
 pub fn update_check_file() -> PathBuf {
     config_dir().join("last_update_check")

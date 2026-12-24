@@ -2,7 +2,8 @@ use crate::models::app_config::OutputFormat;
 use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::{SubItem, Usage};
-use crate::utils::text::{local_time, short_id, truncate};
+use crate::services::traffic;
+use crate::utils::text::{format_bytes, local_time, short_id, truncate};
 use comfy_table::{ContentArrangement, Table};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -142,7 +143,7 @@ pub fn print_json<T: serde::Serialize + ?Sized>(value: &T) {
     );
 }
 
-pub fn print_server_detail(server: &ProfileItem) {
+pub fn print_server_detail(server: &ProfileItem, usage: &traffic::Usage) {
     say!("ID:          {}", server.id);
     say!("Remarks:     {}", server.label());
     say!("Protocol:    {}", server.config_type);
@@ -186,6 +187,11 @@ pub fn print_server_detail(server: &ProfileItem) {
     }
     if let Some(speed) = server.speed {
         say!("Speed:       {:.2} MB/s", speed);
+    }
+    let text = |(up, down)| format!("↓{} ↑{}", format_bytes(down), format_bytes(up));
+    if usage.total != (0, 0) {
+        say!("Used today:  {}", text(usage.today()));
+        say!("Used so far: {}", text(usage.total));
     }
     if let Some(ref sub_id) = server.subscription_id {
         say!("Subscription: {}", sub_id);

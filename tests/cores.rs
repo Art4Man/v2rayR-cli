@@ -1076,3 +1076,59 @@ fn silent_servers_cost_little_time() {
     assert_eq!(state(&env)["server"], "second");
     assert!(get_through_http_proxy(http).ends_with("origin"));
 }
+
+#[test]
+#[ignore = "needs the cores"]
+fn traffic_is_kept_for_every_server() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let (socks, http) = (free_port().to_string(), free_port());
+    env.ok(&["config", "set", "inbound.socks_port", &socks]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    let stats = free_port().to_string();
+    env.ok(&["config", "set", "core.stats_api_port", &stats]);
+    import(
+        &env,
+        [(slow, "slow".to_string()), (fast, "fast".to_string())].into_iter(),
+    );
+    env.ok(&["server", "group", "both", "--members", "slow,fast"]);
+    let downloaded = |name: &str| -> u64 {
+        let server: Value =
+            serde_json::from_str(&env.ok(&["server", "show", name, "--output", "json"])).unwrap();
+        assert_eq!(
+            server["traffic"]["down_today"],
+            server["traffic"]["down_total"]
+        );
+        server["traffic"]["down_total"].as_u64().unwrap()
+    };
+
+    for (core, connect_to) in [
+        ("xray", "fast"),
+        ("singbox", "fast"),
+        ("xray", "both"),
+        ("singbox", "both"),
+    ] {
+        env.ok(&["config", "set", "core.default_core", core]);
+        let before = downloaded("fast");
+        env.ok(&["connect", connect_to]);
+        let started = Instant::now();
+        let mut answers = 0;
+        while answers < 5 {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{core}, {connect_to}"
+            );
+            // A group begins with its first server and then finds the fastest
+            match get_through_http_proxy(http).ends_with("origin") {
+                true => answers += 1,
+                false => answers = 0,
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        env.ok(&["disconnect"]);
+        // Windows cannot ask the monitor to save before it ends
+        if cfg!(unix) {
+            assert!(downloaded("fast") > before, "{core}, {connect_to}");
+        }
+    }
+}

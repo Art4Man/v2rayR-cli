@@ -5,7 +5,7 @@ use crate::core::{manager, plan, singbox_config_gen};
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
-use crate::services::{config_parser, speed_test, storage};
+use crate::services::{config_parser, speed_test, storage, traffic};
 use crate::utils::fail::Fail;
 use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
@@ -211,9 +211,17 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
 
         ServerCommands::Show { server } => {
             let server = find(&server)?;
+            let usage = traffic::by_server().remove(&server.id).unwrap_or_default();
             match format {
-                OutputFormat::Json => output::print_json(&server),
-                _ => output::print_server_detail(&server),
+                OutputFormat::Json => {
+                    let mut json = serde_json::to_value(&server)?;
+                    let ((up, down), (all_up, all_down)) = (usage.today(), usage.total);
+                    json["traffic"] = serde_json::json!({
+                        "up_today": up, "down_today": down, "up_total": all_up, "down_total": all_down,
+                    });
+                    output::print_json(&json)
+                }
+                _ => output::print_server_detail(&server, &usage),
             }
         }
 
