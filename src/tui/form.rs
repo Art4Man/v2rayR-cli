@@ -97,10 +97,7 @@ const RULE: &[Row] = &[
 
 fn server_rows(config_type: &ConfigType) -> Vec<Row> {
     if *config_type == ConfigType::Group {
-        return vec![
-            ("", "Name", "remarks", NO_CHOICE),
-            ("", "Core", "core_override", CORE_OVERRIDE),
-        ];
+        return vec![("", "Name", "remarks", NO_CHOICE)];
     }
     let mut rows: Vec<Row> = vec![
         ("", "Protocol", "config_type", PROTOCOLS),
@@ -236,7 +233,12 @@ fn build_fields<T: Serialize>(item: &T, rows: &[Row]) -> Vec<Field> {
 impl Form {
     pub fn server(profile: ProfileItem, is_new: bool) -> Self {
         let fields = build_fields(&profile, &server_rows(&profile.config_type));
-        let title = if is_new { "Add Server" } else { "Edit Server" };
+        let title = match (&profile.config_type, is_new) {
+            (ConfigType::Group, true) => "New Group",
+            (ConfigType::Group, false) => "Rename Group",
+            (_, true) => "Add Server",
+            (_, false) => "Edit Server",
+        };
         let stored = to_json(&profile);
         let mut form = Self::new(title, Target::Server(Box::new(profile)), is_new, fields);
         form.stored = stored;

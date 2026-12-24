@@ -11,12 +11,14 @@ use crate::services::{
     app_logger, autostart, config_parser, core_updater, ip_check, routing, share_link, storage,
     system_proxy, traffic, tun,
 };
+use crate::tui::columns::Column;
 use crate::tui::form::{Form, Target};
+use crate::tui::groups::{self, Group};
 use crate::tui::header::Motion;
 use crate::tui::help::Help;
 use crate::tui::log::Log;
 use crate::tui::start::Start;
-use crate::tui::{input, routing as routing_view, ui};
+use crate::tui::{input, ui};
 use crate::utils::{http, paths, text::printable, text::truncate};
 use anyhow::{bail, ensure, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
@@ -51,6 +53,10 @@ pub enum Mode {
     /// The rules of the ruleset selected in `Rulesets`
     Rules,
     Actions,
+    /// The panel of `groups` under the list
+    Groups,
+    /// The panel of `columns` under the list
+    Columns,
     Log,
     Start,
     /// Title and QR code text
@@ -66,6 +72,7 @@ pub enum Status {
 pub enum Question {
     DeleteServers(Vec<String>),
     DeleteSub(String),
+    DeleteGroup(String),
     DeleteRuleset(String),
     DeleteRule(usize),
     Reconnect,
@@ -111,6 +118,8 @@ impl Cursor {
 pub struct TreeRow {
     pub sub: usize,
     pub server: Option<usize>,
+    /// Shown servers of the subscription
+    pub count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -252,6 +261,14 @@ pub struct App {
     expanded_subs: HashSet<String>,
     /// Rows of the server list as indices into `servers`
     pub visible: Vec<usize>,
+    /// Own groups first, then the subscriptions
+    pub groups: Vec<Group>,
+    /// The one that is shown, or all servers
+    pub group_id: Option<String>,
+    pub group_panel: groups::Panel,
+    pub column_cursor: Cursor,
+    /// Where the panel of the columns was opened
+    pub columns_from: Tab,
     pub marked: HashSet<String>,
     pub search: String,
     pub sort: SortMode,
@@ -441,6 +458,11 @@ impl App {
             sub_tree: Vec::new(),
             expanded_subs: HashSet::new(),
             visible: Vec::new(),
+            groups: Vec::new(),
+            group_id: None,
+            group_panel: Default::default(),
+            column_cursor: Cursor::default(),
+            columns_from: Tab::Servers,
             marked: HashSet::new(),
             search: String::new(),
             sort: SortMode::Latency,
@@ -574,6 +596,7 @@ impl App {
         match question {
             Question::DeleteServers(ids) => self.delete_servers(&ids),
             Question::DeleteSub(id) => self.delete_sub(&id),
+            Question::DeleteGroup(id) => self.delete_group(&id),
             Question::DeleteRuleset(id) => self.delete_ruleset(&id),
             Question::DeleteRule(index) => self.delete_rule(index),
             Question::Reconnect => self.reconnect("Settings changed"),
@@ -616,6 +639,10 @@ impl App {
             .map(|i| (self.servers[i].id.clone(), i))
             .collect();
         self.marked.retain(|id| self.server_index.contains_key(id));
+        self.groups = groups::load(self);
+        if self.group().is_none() {
+            self.group_id = None;
+        }
         self.update_visible();
         self.update_tree();
         // The rows may have moved
@@ -649,7 +676,7 @@ impl App {
         }
     }
 
-    fn reload_or_report(&mut self) {
+    pub fn reload_or_report(&mut self) {
         let result = self.reload();
         self.check(result);
     }
@@ -674,6 +701,9 @@ impl App {
         let mut visible: Vec<usize> = (0..servers.len())
             .filter(|&i| {
                 let s = &servers[i];
+                if s.config_type == ConfigType::Group || !self.is_in_group(s) {
+                    return false;
+                }
                 query.is_empty()
                     || s.remarks.to_lowercase().contains(&query)
                     || s.address.to_lowercase().contains(&query)
@@ -686,28 +716,39 @@ impl App {
         self.server_cursor.clamp(self.visible.len());
     }
 
-    fn update_tree(&mut self) {
+    pub fn update_tree(&mut self) {
         let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (i, server) in self.servers.iter().enumerate() {
+        let shown = self.servers.iter().enumerate();
+        for (i, server) in shown.filter(|(_, s)| self.is_in_group(s)) {
             if let Some(sub) = &server.subscription_id {
                 members.entry(sub).or_default().push(i);
             }
         }
         self.sub_tree.clear();
         for (sub, item) in self.subscriptions.iter().enumerate() {
-            self.sub_tree.push(TreeRow { sub, server: None });
+            let servers = members.remove(item.id.as_str()).unwrap_or_default();
+            let is_chosen = self.group_id.as_ref().is_none_or(|id| *id == item.id);
+            if servers.is_empty() && !is_chosen {
+                continue;
+            }
+            let count = servers.len();
+            self.sub_tree.push(TreeRow {
+                sub,
+                server: None,
+                count,
+            });
             if self.expanded_subs.contains(&item.id) {
-                let servers = members.get(item.id.as_str()).into_iter().flatten();
-                self.sub_tree.extend(servers.map(|i| TreeRow {
+                self.sub_tree.extend(servers.into_iter().map(|i| TreeRow {
                     sub,
-                    server: Some(*i),
+                    server: Some(i),
+                    count,
                 }));
             }
         }
         self.sub_cursor.clamp(self.sub_tree.len());
     }
 
-    fn select_active(&mut self) {
+    pub fn select_active(&mut self) {
         let active = self.config.general.active_server_id.as_deref();
         let is_active = |i: &usize| Some(self.servers[*i].id.as_str()) == active;
         if let Some(row) = self.visible.iter().position(is_active) {
@@ -730,7 +771,7 @@ impl App {
         Ok(serde_json::to_value(old)? != serde_json::to_value(&self.config)?)
     }
 
-    fn modify_config(&mut self, change: impl FnOnce(&mut AppConfig)) -> bool {
+    pub fn modify_config(&mut self, change: impl FnOnce(&mut AppConfig)) -> bool {
         let result = self.modify_config_or_fail(|config| {
             change(config);
             Ok(())
@@ -825,7 +866,7 @@ impl App {
     }
 
     /// The marked servers, or else the selected one.
-    fn chosen_servers(&self) -> Vec<ProfileItem> {
+    pub fn chosen_servers(&self) -> Vec<ProfileItem> {
         if self.tab == Tab::Servers && !self.marked.is_empty() {
             let is_marked = |s: &&ProfileItem| self.marked.contains(&s.id);
             return self.servers.iter().filter(is_marked).cloned().collect();
@@ -926,7 +967,10 @@ impl App {
     pub fn connected_name(&self) -> Option<String> {
         let connection = self.connection.as_ref()?;
         let server = connection.server_id.as_ref().and_then(|id| self.server(id));
-        let name = server.map(ProfileItem::label);
+        let name = server.map(|s| match s.config_type {
+            ConfigType::Group => format!("fastest of {}", s.label()),
+            _ => s.label(),
+        });
         let name = name.or_else(|| Some(connection.session.as_ref()?.server.clone()));
         Some(printable(&name.unwrap_or_else(|| "a server".to_string())))
     }
@@ -965,6 +1009,10 @@ impl App {
         session.is_some_and(|s| s.lan_port.is_some() || s.open_to_lan)
     }
 
+    pub fn is_panel_open(&self) -> bool {
+        matches!(self.mode, Mode::Groups | Mode::Columns)
+    }
+
     pub fn has_last_server(&self) -> bool {
         let id = self.config.general.active_server_id.as_deref();
         id.is_some_and(|id| {
@@ -992,8 +1040,24 @@ impl App {
         }
     }
 
-    /// Tests the marked servers, or all shown ones, and connects to the fastest.
+    /// Tests the marked servers, or all shown ones, and connects to the fastest. In an own
+    /// group the core does that, and goes on doing it.
     pub fn connect_fastest(&mut self) {
+        let is_plain = self.tab == Tab::Servers && self.marked.is_empty();
+        let group = self.group_id.as_deref().filter(|_| is_plain);
+        let group = group.and_then(|id| self.server(id)).cloned();
+        if let Some(group) = group.filter(|_| self.search.is_empty()) {
+            let in_use = self.is_connected_to(&group) && !self.is_outdated();
+            match (in_use, self.phase()) {
+                (false, _) => return self.connect_to(group),
+                (true, Phase::Works(_)) => {
+                    let name = truncate(&group.label(), 40);
+                    return self.notify(format!("Already uses the fastest of '{}'", name));
+                }
+                // Another look at all of them
+                (true, _) => {}
+            }
+        }
         if !self.is_testing() {
             let marked = self.tab == Tab::Servers && !self.marked.is_empty();
             self.connect_fastest = Some(self.started_at());
@@ -1058,6 +1122,9 @@ impl App {
 
     fn start_action(&mut self, action: Action) {
         self.busy = Some(match &action {
+            Action::Connect(server) if server.config_type == ConfigType::Group => {
+                format!("fastest of {}", printable(&server.label()))
+            }
             Action::Connect(server) => printable(&server.label()),
             Action::Disconnect => String::new(),
         });
@@ -1280,8 +1347,19 @@ impl App {
 
     pub fn close_form(&mut self) {
         let form = self.form.take();
-        self.mode = form.map_or(Mode::Normal, |f| routing_view::mode_after(&f.target));
+        self.mode = form.map_or(Mode::Normal, |f| self.mode_after(&f.target));
         self.status = None;
+    }
+
+    fn mode_after(&mut self, target: &Target) -> Mode {
+        match target {
+            Target::Ruleset { .. } => Mode::Rulesets,
+            Target::Rule { .. } => Mode::Rules,
+            Target::Server(server) if server.config_type == ConfigType::Group => {
+                self.mode_after_group(&server.id)
+            }
+            _ => Mode::Normal,
+        }
     }
 
     pub fn save_form(&mut self) {
@@ -1305,7 +1383,7 @@ impl App {
         };
         match result {
             Ok(()) if self.mode == Mode::Form && self.form.is_none() => {
-                self.mode = routing_view::mode_after(&form.target);
+                self.mode = self.mode_after(&form.target);
             }
             Ok(()) => {}
             Err(e) => {
@@ -1324,6 +1402,14 @@ impl App {
         let change = |server: &mut ProfileItem| {
             form.apply(server)?;
             server.check()?;
+            if server.config_type == ConfigType::Group {
+                ensure!(!server.remarks.trim().is_empty(), "Type a name first");
+                ensure!(
+                    !self.is_group_name_taken(server),
+                    "There is already a group '{}'",
+                    server.label()
+                );
+            }
             if let Some(front) = front {
                 let usable = front.id != server.id && front.config_type != ConfigType::Group;
                 ensure!(
@@ -1337,6 +1423,7 @@ impl App {
             Ok(server.label())
         };
         let id = server.id.clone();
+        let is_group = server.config_type == ConfigType::Group;
         let label = if form.is_new {
             let mut server = server;
             let label = change(&mut server)?;
@@ -1346,9 +1433,12 @@ impl App {
             storage::modify_server(&id, change)?
         };
         app_logger::info("server_saved", &label);
+        if form.is_new && !is_group {
+            self.show_group(None);
+        }
         self.reload()?;
         let connected = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
-        if connected == Some(&id) {
+        if connected == Some(&id) && !is_group {
             self.ask(
                 Question::Reconnect,
                 "Saved. It is used after a reconnect. Reconnect now? y yes, any other key later",
@@ -1380,6 +1470,9 @@ impl App {
                 s.remarks = sub.remarks.clone();
             })?;
             result?;
+        }
+        if form.is_new {
+            self.show_group(None);
         }
         self.reload()?;
         self.notify(format!("Saved '{}'", sub.remarks));
@@ -1417,11 +1510,11 @@ impl App {
         );
     }
 
-    fn is_in_use(&mut self, matches: impl Fn(&ProfileItem) -> bool) -> bool {
+    pub fn is_in_use(&mut self, matches: impl Fn(&ProfileItem) -> bool) -> bool {
         let id = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
         let in_use = id.and_then(|id| self.server(id)).is_some_and(matches);
         if in_use {
-            self.error("The connected server cannot be deleted. Disconnect first with d");
+            self.error("It is in use. Disconnect first with d");
         }
         in_use
     }
@@ -1479,26 +1572,6 @@ impl App {
             self.reload_or_report();
             self.notify(format!("Removed {} duplicate(s)", removed.len()));
         }
-    }
-
-    /// Turns the marked servers into a group that uses the fastest of them.
-    pub fn create_group(&mut self) {
-        let members: Vec<String> = self
-            .chosen_servers()
-            .into_iter()
-            .filter(|s| s.config_type != ConfigType::Group)
-            .map(|s| s.id)
-            .collect();
-        if members.len() < 2 {
-            self.error("Mark at least two servers with Space, then press n");
-            return;
-        }
-        let mut group = ProfileItem::new(ConfigType::Group, "group".to_string(), 0);
-        group.remarks = format!("Fastest of {}", members.len());
-        group.members = members;
-        self.marked.clear();
-        self.form = Some(Form::server(group, true));
-        self.enter_form();
     }
 
     pub fn cycle_core(&mut self) {
@@ -1585,6 +1658,9 @@ impl App {
             servers.extend(result.imported.iter().cloned());
             Ok(result)
         })?;
+        if !result.imported.is_empty() {
+            self.show_group(None);
+        }
         self.reload()?;
         if result.imported.is_empty() && result.duplicates.is_empty() {
             bail!("{}", result.errors.join("; "));
@@ -2076,6 +2152,7 @@ impl App {
             Msg::Measuring(message) => self.info(message),
             Msg::MeasuringDone(result) => {
                 self.measuring = false;
+                self.turn_on(Column::Speed);
                 self.check(result);
                 self.reload_or_report();
             }

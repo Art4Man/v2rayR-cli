@@ -161,6 +161,11 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 }
                 value = front.id;
             }
+            if field == "members" {
+                let names = value.split(',').map(str::trim).filter(|m| !m.is_empty());
+                let ids: Result<Vec<String>> = names.map(member).collect();
+                value = ids?.join(",");
+            }
             let label = storage::modify_server(&profile.id, |stored| {
                 fields::set(stored, &field, &value)?;
                 stored.updated_at = chrono::Utc::now().timestamp();
@@ -172,12 +177,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
         ServerCommands::Group { name, members, sub } => {
             let mut group = ProfileItem::new(ConfigType::Group, "group".into(), 0);
             group.remarks = name;
-            for member in &members {
-                let server = find(member)?;
-                if server.config_type == ConfigType::Group {
-                    bail!("'{}' is a group itself", server.label());
-                }
-                group.members.push(server.id);
+            for name in &members {
+                group.members.push(member(name)?);
             }
             if let Some(query) = sub {
                 let sub = storage::find_subscription(&query)?;
@@ -248,6 +249,15 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Id of a server that may be in a group.
+fn member(query: &str) -> Result<String> {
+    let server = storage::find_server(query)?;
+    if server.config_type == ConfigType::Group {
+        bail!("'{}' is a group itself", server.label());
+    }
+    Ok(server.id)
 }
 
 async fn prune(yes: bool, dry_run: bool) -> Result<()> {

@@ -3,7 +3,7 @@ use crate::services::app_logger;
 use crate::tui::app::{App, Mode, Tab};
 use crate::tui::form::Outcome;
 use crate::tui::routing::{handle_rules, handle_rulesets};
-use crate::tui::{actions, log, start};
+use crate::tui::{actions, columns, groups, log, start};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 const PAGE: isize = 15;
@@ -86,6 +86,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Rulesets => handle_rulesets(app, key),
         Mode::Rules => handle_rules(app, key),
         Mode::Actions => actions::handle_key(app, key),
+        Mode::Groups => groups::handle_key(app, key),
+        Mode::Columns => columns::handle_key(app, key),
         Mode::Log => log::handle_key(app, key),
         Mode::Start => start::handle_key(app, key),
         Mode::Qr(..) => app.mode = Mode::Normal,
@@ -125,8 +127,8 @@ fn handle_search(app: &mut App, key: KeyEvent) {
 }
 
 pub fn handle_normal(app: &mut App, key: KeyEvent) {
+    let on_list = matches!(app.tab, Tab::Servers | Tab::Subscriptions);
     if key.modifiers.contains(KeyModifiers::CONTROL) {
-        let on_list = matches!(app.tab, Tab::Servers | Tab::Subscriptions);
         match key.code {
             KeyCode::Char('v') if on_list => app.paste_clipboard(),
             KeyCode::Char('r') if on_list => app.test_servers(false, false),
@@ -148,6 +150,10 @@ pub fn handle_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Up | KeyCode::Char('k') => app.move_cursor(-1),
         KeyCode::PageDown => app.page_cursor(PAGE),
         KeyCode::PageUp => app.page_cursor(-PAGE),
+        KeyCode::Char('g') | KeyCode::Right if on_list => app.next_group(1),
+        KeyCode::Left if on_list => app.next_group(-1),
+        KeyCode::Char('n') if on_list => app.open_groups_panel(),
+        KeyCode::Char('v') if on_list => app.open_columns(),
         KeyCode::Home | KeyCode::Char('g') => app.page_cursor(isize::MIN / 2),
         KeyCode::End | KeyCode::Char('G') => app.page_cursor(isize::MAX / 2),
         KeyCode::Esc => app.dismiss(),
@@ -210,7 +216,6 @@ fn handle_servers(app: &mut App, code: KeyCode) {
         KeyCode::Enter => app.connect_selected(),
         KeyCode::Char(' ') => app.toggle_mark(),
         KeyCode::Char('A') => app.mark_all_visible(),
-        KeyCode::Char('n') => app.create_group(),
         KeyCode::Char('D') => app.remove_duplicates(),
         KeyCode::Char('X') => app.delete_dead(),
         KeyCode::Char('/') => app.mode = Mode::Search,

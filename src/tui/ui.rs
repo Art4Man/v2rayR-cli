@@ -4,7 +4,7 @@ use crate::tui::app::{count_of, App, Mode, Phase, Status, Tab, COMPONENTS};
 use crate::tui::columns::Table;
 use crate::tui::form::{Field, Form};
 use crate::tui::settings::Row;
-use crate::tui::{actions, header, help, log, routing, start};
+use crate::tui::{actions, columns, groups, header, help, log, routing, start};
 use crate::utils::paths;
 use crate::utils::text::{printable, truncate};
 use ratatui::prelude::*;
@@ -220,11 +220,20 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Mode::Actions => return draw_actions(f, app, content),
         _ => {}
     }
-    if app.show_log && app.log_fits {
-        let areas = [Constraint::Min(3), Constraint::Length(LOG_LINES)];
-        let [above, panel] = Layout::vertical(areas).areas(content);
-        content = above;
-        log::draw_panel(f, app, panel);
+    let panel_height = match app.mode {
+        Mode::Groups => groups::panel_height(app),
+        Mode::Columns => columns::PANEL_HEIGHT,
+        _ if app.show_log && app.log_fits => LOG_LINES,
+        _ => 0,
+    };
+    let areas = [Constraint::Min(0), Constraint::Length(panel_height)];
+    let [above, panel] = Layout::vertical(areas).areas(content);
+    content = above;
+    match app.mode {
+        Mode::Groups => groups::draw_panel(f, app, panel),
+        Mode::Columns => columns::draw_panel(f, app, table.as_ref(), panel),
+        _ if panel_height > 0 => log::draw_panel(f, app, panel),
+        _ => {}
     }
     match (app.tab, table) {
         (Tab::Servers, Some(table)) => draw_servers(f, app, &table, content),
@@ -276,7 +285,12 @@ fn tabs(app: &App, width: usize) -> Vec<Line<'static>> {
         false => Span::from(text).dim(),
     };
     let right = Line::from(vec![right, Span::from("  ")]);
-    tab_lines(vec![Span::from("  ")], &names, right, width)
+    let mut lines = tab_lines(vec![Span::from("  ")], &names, right, width);
+    let on_list = matches!(app.tab, Tab::Servers | Tab::Subscriptions);
+    if on_list && !app.groups.is_empty() {
+        lines.extend([groups::line(app, width), Line::default()]);
+    }
+    lines
 }
 
 fn tabs_note(app: &App) -> (String, bool) {
@@ -480,6 +494,11 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
     if app.question.is_some() {
         return keys(&[("y", "yes"), ("any other key", "cancel")], width);
     }
+    let group = app.group().filter(|_| !app.is_compact);
+    let fastest = match group {
+        Some(group) => format!("fastest of {}", fit(&group.name, 14)),
+        None => "fastest".to_string(),
+    };
     let items: &[(&str, &str)] = match (&app.mode, app.tab) {
         (Mode::Form, _) => {
             let several = app.form.as_ref().is_some_and(|f| f.fields.len() > 1);
@@ -531,6 +550,20 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("Esc", "skip and open the list"),
             ("Ctrl+C", "close"),
         ],
+        (Mode::Groups, _) => &[
+            ("↑ ↓", "choose"),
+            ("Space", "in or out"),
+            ("a", "new group"),
+            ("e", "rename"),
+            ("x", "delete the group"),
+            ("Esc", "done"),
+        ],
+        (Mode::Columns, _) => &[
+            ("↑ ↓ ← →", "choose"),
+            ("Space", "on or off"),
+            ("r", "the usual ones"),
+            ("Esc", "done"),
+        ],
         (Mode::Qr(..), _) => &[("any key", "close")],
         (Mode::Normal, Tab::Servers) if app.phase() == Phase::NoTraffic => match app.is_compact {
             true => &[
@@ -549,17 +582,20 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
         },
         (Mode::Normal, Tab::Servers) if app.phase() == Phase::Disconnected => &[
             ("Enter", "connect"),
-            ("f", "fastest"),
+            ("f", &fastest),
             ("/", "search"),
+            ("g", "next group"),
             ("a", "add"),
             ("?", "more"),
             ("q", "close"),
         ],
         (Mode::Normal, Tab::Servers) => &[
             ("Enter", "connect"),
-            ("f", "fastest"),
+            ("f", &fastest),
             ("d", "disconnect"),
             ("/", "search"),
+            ("g", "next group"),
+            ("v", "columns"),
             ("?", "more"),
             ("q", "close"),
         ],
@@ -568,6 +604,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("u", "update"),
             ("U", "update all"),
             ("a", "add"),
+            ("g", "next group"),
             ("?", "more"),
             ("q", "close"),
         ],
@@ -592,7 +629,11 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("q", "close"),
         ],
     };
-    keys(items, width)
+    let mut items = items.to_vec();
+    if app.groups.is_empty() {
+        items.retain(|(key, _)| *key != "g");
+    }
+    keys(&items, width)
 }
 
 /// A test result. The words say the same as the colour.
@@ -661,6 +702,10 @@ fn draw_empty(f: &mut Frame, area: Rect, title: &str, items: &[(&str, &str)]) {
 }
 
 fn draw_empty_list(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(group) = app.group().filter(|_| app.tab == Tab::Subscriptions) {
+        let title = format!("Nothing in {} comes from a subscription.", group.name);
+        return draw_empty(f, area, &title, &[("g", "next group")]);
+    }
     if app.tab == Tab::Subscriptions {
         let items = [
             ("Ctrl+V", "paste the address from your provider"),
@@ -675,6 +720,14 @@ fn draw_empty_list(f: &mut Frame, app: &App, area: Rect) {
             "No server matches.",
             &[("Esc", "clear the search")],
         );
+    }
+    if let Some(group) = app.group() {
+        let title = format!("No servers in {}.", group.name);
+        let how = match group.is_sub {
+            true => ("Tab", "then u updates the subscription"),
+            false => ("n", "on a server of All puts it in here"),
+        };
+        return draw_empty(f, area, &title, &[("g", "next group"), how]);
     }
     let items = [
         ("Ctrl+V", "paste links or an address from your provider"),
@@ -693,7 +746,7 @@ fn draw_servers(f: &mut Frame, app: &mut App, table: &Table, area: Rect) {
     let lines: Vec<Line> = range
         .map(|position| {
             let server = &app.servers[app.visible[position]];
-            let is_selected = position == app.server_cursor.selected;
+            let is_selected = !app.is_panel_open() && position == app.server_cursor.selected;
             server_line(app, table, server, "", is_selected, width)
         })
         .collect();
@@ -710,7 +763,7 @@ fn draw_subscriptions(f: &mut Frame, app: &mut App, table: &Table, area: Rect) {
     let lines: Vec<Line> = range
         .map(|position| {
             let tree_row = app.sub_tree[position];
-            let is_selected = position == app.sub_cursor.selected;
+            let is_selected = !app.is_panel_open() && position == app.sub_cursor.selected;
             if let Some(index) = tree_row.server {
                 let server = &app.servers[index];
                 return server_line(app, table, server, "  ", is_selected, width);
@@ -726,7 +779,7 @@ fn draw_subscriptions(f: &mut Frame, app: &mut App, table: &Table, area: Rect) {
                 (true, Some(at)) => format!("updated {}", ago(at)),
                 (true, None) => "never updated".to_string(),
             };
-            let count = count_of(sub.profile_count, "server");
+            let count = count_of(tree_row.count, "server");
             let room = width.saturating_sub(width_of(&right) + width_of(&count) + 11);
             let left = Line::from(vec![
                 Span::from(arrow).cyan(),
@@ -1089,6 +1142,58 @@ mod tests {
         assert!(lines[27].starts_with("  Enter connect") && lines[27].ends_with("q close"));
     }
 
+    fn with_group() -> App {
+        let mut app = app();
+        let mut group = ProfileItem::new(ConfigType::Group, "group".to_string(), 0);
+        group.remarks = "Work".to_string();
+        group.members = vec![app.servers[1].id.clone(), "gone".to_string()];
+        app.servers.push(group);
+        app.groups = groups::load(&app);
+        app.update_visible();
+        app
+    }
+
+    #[test]
+    fn a_group_shows_only_its_servers() {
+        let mut app = with_group();
+        let lines = screen(&mut app, 96, 28);
+        assert_eq!(lines[7], "  All 3  Work 1");
+        assert!(lines[8].is_empty() && lines[9].contains("Name"));
+        assert_eq!(app.visible.len(), 3, "the group is no row");
+        app.next_group(1);
+        let lines = screen(&mut app, 96, 28);
+        assert!(lines[10].contains("Amsterdam 2") && lines[11].is_empty());
+        assert!(lines[27].contains("f fastest of Work"));
+        app.next_group(1);
+        assert!(app.group_id.is_none());
+
+        app.open_groups_panel();
+        let lines = screen(&mut app, 96, 28);
+        assert!(
+            lines.contains(&"  Groups of Frankfurt 1".to_string()),
+            "{lines:#?}"
+        );
+        assert!(lines.iter().any(|l| l.starts_with(" ›   [ ] Work")));
+    }
+
+    #[test]
+    fn the_current_group_is_visible_in_a_long_row() {
+        let mut app = with_group();
+        let group = app.servers.pop().unwrap();
+        for i in 0..20 {
+            let mut group = group.clone();
+            (group.id, group.remarks) = (i.to_string(), format!("Group number {i}"));
+            app.servers.push(group);
+        }
+        app.groups = groups::load(&app);
+        app.group_id = Some("12".to_string());
+        for width in [20, 40, 96] {
+            let line = groups::line(&app, width);
+            assert!(line.width() <= width.max(24), "{line}");
+            assert!(line.to_string().contains("Group number 12"), "{line}");
+        }
+    }
+
     #[test]
     fn small_windows_keep_name_and_delay() {
         for (width, height) in [(80, 24), (60, 24), (40, 14)] {
@@ -1110,6 +1215,8 @@ mod tests {
             Mode::Search,
             Mode::Rulesets,
             Mode::Actions,
+            Mode::Groups,
+            Mode::Columns,
             Mode::Log,
         ];
         for tab in [
@@ -1121,7 +1228,7 @@ mod tests {
         ] {
             for mode in &modes {
                 for (width, height) in [(20, 10), (60, 22), (96, 28), (200, 60)] {
-                    let mut app = app();
+                    let mut app = with_group();
                     (app.tab, app.mode) = (tab, mode.clone());
                     screen(&mut app, width, height);
                 }

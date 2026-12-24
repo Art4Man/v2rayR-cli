@@ -1,10 +1,13 @@
 //! The columns of the server list. Those that do not fit are named in the footer.
 
+use crate::models::app_config::GeneralConfig;
 use crate::models::profile::{ProfileItem, SortMode};
-use crate::tui::app::App;
-use crate::tui::ui::{delay, pad, server_kind, width_of};
+use crate::tui::app::{App, Cursor, Mode, Tab};
+use crate::tui::ui::{delay, pad, selected_style, server_kind, sides, title_if, width_of};
 use crate::utils::text::{format_bytes, printable};
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::prelude::*;
+use ratatui::widgets::Paragraph;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Column {
@@ -72,6 +75,21 @@ impl Column {
             UpToday => "Up today",
             DownTotal => "Down total",
             UpTotal => "Up total",
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Address => "where the server is",
+            Type => "protocol, transport and encryption",
+            Subscription => "where the server came from",
+            Core => "the program that makes the connection",
+            Delay => "time until a page starts to open, p tests it",
+            Speed => "download speed of the last test, b tests it",
+            DownToday => "received through the server today",
+            UpToday => "sent through the server today",
+            DownTotal => "received through the server so far",
+            UpTotal => "sent through the server so far",
         }
     }
 
@@ -288,4 +306,111 @@ impl Table {
         spans.push(Span::from("  "));
         Line::from([start, spans].concat())
     }
+}
+
+/// Rows of the panel, the other half of the columns stands beside them.
+const ROWS: usize = ALL.len() / 2;
+pub const PANEL_HEIGHT: u16 = ROWS as u16 + 2;
+const PANEL_COLUMN: usize = 28;
+
+impl App {
+    pub fn has_column(&self, column: Column) -> bool {
+        self.config
+            .general
+            .columns
+            .iter()
+            .any(|c| c == column.key())
+    }
+
+    /// The panel stands under the list, where the result can be seen.
+    pub fn open_columns(&mut self) {
+        self.columns_from = self.tab;
+        if !matches!(self.tab, Tab::Servers | Tab::Subscriptions) {
+            self.tab = Tab::Servers;
+        }
+        self.column_cursor = Cursor::default();
+        self.status = None;
+        self.mode = Mode::Columns;
+    }
+
+    fn set_column(&mut self, column: Column, is_on: bool) {
+        self.modify_config(|config| {
+            let chosen = &config.general.columns;
+            let is_chosen = |c: &Column| match *c == column {
+                true => is_on,
+                false => chosen.iter().any(|name| name == c.key()),
+            };
+            let chosen = ALL.iter().filter(|c| is_chosen(c));
+            config.general.columns = chosen.map(|c| c.key().to_string()).collect();
+        });
+    }
+
+    pub fn turn_on(&mut self, column: Column) {
+        if !self.has_column(column) {
+            self.set_column(column, true);
+        }
+    }
+}
+
+pub fn handle_key(app: &mut App, key: KeyEvent) {
+    let selected = app.column_cursor.selected;
+    let other_half = (selected + ROWS) % ALL.len();
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('v' | 'q') => {
+            app.mode = Mode::Normal;
+            app.tab = app.columns_from;
+        }
+        KeyCode::Down | KeyCode::Char('j') => app.column_cursor.step(1, ALL.len()),
+        KeyCode::Up | KeyCode::Char('k') => app.column_cursor.step(-1, ALL.len()),
+        KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l') => {
+            app.column_cursor.selected = other_half
+        }
+        KeyCode::Char(' ') => app.set_column(ALL[selected], !app.has_column(ALL[selected])),
+        KeyCode::Char('r') => {
+            app.modify_config(|c| c.general.columns = GeneralConfig::default().columns);
+        }
+        _ => {}
+    }
+}
+
+pub fn draw_panel(f: &mut Frame, app: &App, table: Option<&Table>, area: Rect) {
+    let selected = ALL[app.column_cursor.selected];
+    let is_hidden = |c: Column| table.is_some_and(|t| t.hidden.contains(&c));
+    let help = match is_hidden(selected) {
+        true => "no room for it, so it stands in the line below",
+        false => selected.help(),
+    };
+    let title = vec![Span::from("  Columns   ").bold(), Span::from(help).dim()];
+    let right = Line::from(Span::from("Name is always shown  ").dim());
+    let mut lines = vec![
+        Line::default(),
+        sides(Line::from(title), right, area.width as usize),
+    ];
+    let cell = |index: usize| {
+        let column = ALL[index];
+        let is_selected = column == selected;
+        let mark = match app.has_column(column) {
+            true => Span::from("[x] "),
+            false => Span::from("[ ] ").dim(),
+        };
+        let name = pad(column.title(), PANEL_COLUMN - 9);
+        let mut spans = vec![
+            Span::from(if is_selected { " › " } else { "   " })
+                .cyan()
+                .bold(),
+            mark,
+            title_if(is_selected, name),
+        ];
+        if is_selected {
+            for span in &mut spans {
+                span.style = selected_style()
+                    .patch(span.style)
+                    .remove_modifier(Modifier::DIM);
+            }
+        }
+        spans.push(Span::from("  "));
+        spans
+    };
+    lines.extend((0..ROWS).map(|i| Line::from([cell(i), cell(i + ROWS)].concat())));
+    f.render_widget(Paragraph::new(lines), area);
 }

@@ -69,7 +69,7 @@ pub const COMMON: &[Setting] = &[
     setting("Update v2rayr by itself", "general.auto_update", BOOL,
         "Looks for a new version once a day while connected."),
     setting("Columns in the server list", COLUMNS_PATH, NO_CHOICE,
-        "Address, type, delay, speed, traffic and more. Small windows show those that fit."),
+        "Address, type, delay, speed, traffic and more. v opens this in the list."),
 ];
 
 pub const ADVANCED: &[(&str, &[Setting])] = &[
@@ -201,6 +201,7 @@ impl App {
         };
         match setting.path {
             ROUTE => return self.open_rulesets(),
+            COLUMNS_PATH => return self.open_columns(),
             // These two also act on the running connection
             "general.system_proxy_enabled" => return self.toggle_system_proxy(),
             "general.tun_mode" => return self.toggle_tun(),

@@ -11,15 +11,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::{Paragraph, Row, Table};
 
-/// Where a closed form leads back to.
-pub fn mode_after(target: &Target) -> Mode {
-    match target {
-        Target::Ruleset { .. } => Mode::Rulesets,
-        Target::Rule { .. } => Mode::Rules,
-        _ => Mode::Normal,
-    }
-}
-
 pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
     let count = app.rulesets.len();
     match key.code {

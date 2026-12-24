@@ -148,7 +148,10 @@ pub fn draw(app: &mut App, width: usize, is_compact: bool) -> Vec<Line<'static>>
     };
     let start = 2 + state.width() + gap.len();
     let name = |room: usize| match phase {
-        Phase::Disconnected => Span::from(fit("normal internet, not protected", room)).dim(),
+        Phase::Disconnected => match room {
+            30.. => Span::from("normal internet, not protected").dim(),
+            _ => Span::from(fit("not protected", room)).dim(),
+        },
         _ => Span::from(fit(&name, room)).bold(),
     };
     let route = route_name(config, &app.rulesets);

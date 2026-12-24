@@ -817,6 +817,13 @@ fn test_unusable_and_repeated_entries_are_refused() {
     let group = ["server", "group", "Team", "--members", "a,b"];
     ok(&home, &group);
     assert!(fails(&home, &group).contains("already a group 'Team'"));
+    ok(&home, &["server", "set", "Team", "members", "b"]);
+    assert!(fails(&home, &["server", "set", "Team", "members", "Team"]).contains("a group itself"));
+    let team = ok(&home, &["server", "show", "Team", "--output", "json"]);
+    let team: serde_json::Value = serde_json::from_str(&team).unwrap();
+    let b = ok(&home, &["server", "show", "b", "--output", "json"]);
+    let b: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(team["members"], serde_json::json!([b["id"]]));
 
     let url = serve_subscription(&["trojan://p@192.0.2.3:443#c"]);
     ok(&home, &["sub", "add", &url, "--remarks", "Work"]);

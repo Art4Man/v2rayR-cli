@@ -47,7 +47,7 @@ pub fn all(app: &App) -> Vec<Action> {
     let sub = app.selected_sub().filter(|_| app.tab == Tab::Subscriptions);
     let id = server.map_or("", |s| short_id(&s.id));
     if let Some(server) = server {
-        section = format!("For {}", truncate(&server.label(), 50));
+        section = truncate(&server.label(), 50);
         let connect = match app.tab {
             Tab::Servers => KeyCode::Enter,
             _ => key('c'),
@@ -97,6 +97,12 @@ pub fn all(app: &App) -> Vec<Action> {
         );
         add(
             &section,
+            key('n'),
+            "Put in a group, or take out",
+            &format!("v2rayr server group <name> --members {id}"),
+        );
+        add(
+            &section,
             key('C'),
             "Change the core it runs on",
             &format!("v2rayr server set {id} core_override xray"),
@@ -108,7 +114,7 @@ pub fn all(app: &App) -> Vec<Action> {
             &format!("v2rayr server rm {id}"),
         );
     } else if let Some(sub) = sub {
-        section = format!("For {}", truncate(&sub.remarks, 50));
+        section = truncate(&sub.remarks, 50);
         let id = short_id(&sub.id);
         add(
             &section,
@@ -150,13 +156,19 @@ pub fn all(app: &App) -> Vec<Action> {
     }
     match app.tab {
         Tab::Servers => {
-            section = "For all servers".to_string();
-            add(
-                &section,
-                key('f'),
-                "Connect to the fastest",
-                "v2rayr connect --fastest",
-            );
+            section = "All servers".to_string();
+            let (text, shell) = match app.group() {
+                Some(g) if g.is_sub => (
+                    "Connect to the fastest of this group",
+                    format!("v2rayr connect --fastest --sub {}", short_id(&g.id)),
+                ),
+                Some(g) => (
+                    "Connect to this group, always the fastest of it",
+                    format!("v2rayr connect {}", short_id(&g.id)),
+                ),
+                None => ("Connect to the fastest", "v2rayr connect --fastest".into()),
+            };
+            add(&section, key('f'), text, &shell);
             add(
                 &section,
                 key('P'),
@@ -188,12 +200,6 @@ pub fn all(app: &App) -> Vec<Action> {
             add(&section, key('A'), "Mark all shown", "");
             add(
                 &section,
-                key('n'),
-                "Make a group of the marked, it uses the fastest",
-                "v2rayr server group <name> --members <ids>",
-            );
-            add(
-                &section,
                 key('X'),
                 "Delete those that failed (asks first)",
                 "v2rayr server prune",
@@ -213,7 +219,7 @@ pub fn all(app: &App) -> Vec<Action> {
             add(&section, key('O'), "Keep this order", "");
         }
         Tab::Subscriptions => {
-            section = "For all subscriptions".to_string();
+            section = "All subscriptions".to_string();
             add(&section, key('U'), "Update all", "v2rayr sub update");
             add(
                 &section,
@@ -285,6 +291,15 @@ pub fn all(app: &App) -> Vec<Action> {
                 "v2rayr core install --help",
             );
         }
+    }
+    if matches!(app.tab, Tab::Servers | Tab::Subscriptions) {
+        add(&section, key('g'), "Next group", "v2rayr server list");
+        add(
+            &section,
+            key('v'),
+            "Choose the columns",
+            "v2rayr config set general.columns address,type,delay",
+        );
     }
     section.replace_range(.., "Everywhere");
     add(&section, key('d'), "Disconnect", "v2rayr disconnect");

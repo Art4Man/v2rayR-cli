@@ -2,6 +2,7 @@ mod actions;
 mod app;
 mod columns;
 mod form;
+mod groups;
 mod header;
 mod help;
 mod input;
