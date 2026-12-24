@@ -46,6 +46,10 @@ GitHub may be blocked in your network.
 - Or connect with another client first and pass its proxy: `https_proxy=http://127.0.0.1:<port> v2rayr core install`.
 - Or set the path of a core you already have: `v2rayr config set core.xray_path <path>`.
 
+## sing-box is downloaded although I use Xray
+
+The server you connect to or test cannot run on Xray. The line below the list, or `connect`, says which server it is and why. The [reasons](installation.md#cores) are for example no encryption or a certificate that is not checked. The other servers stay on Xray.
+
 ## The port is already in use
 
 Another proxy client probably uses the same ports. Stop it, or choose others:

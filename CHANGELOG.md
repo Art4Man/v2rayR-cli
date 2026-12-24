@@ -5,7 +5,9 @@
 ### Fixed
 
 - Updates tab: `i` during a download puts the next one in line, and it installs by itself. One that fails does not stop the rest.
-- Testing a server while a core is downloaded no longer says "A test is already running". Servers whose core is there are tested at once, the others when the download is over. The line below the list says what is downloaded, and for which server.
+- Testing a server while a core is downloaded no longer says "A test is already running". Servers whose core is there are tested at once, the others when the download is over.
+- A download of a core says which server needs it and why, in the terminal app and in `connect`. Testing no longer downloads sing-box only because TUN mode is on, or for unencrypted servers with a local name such as `nas.lan`.
+- Updates tab: the installed versions are right after every download, also one started by a test, a connection or another window.
 
 ## 0.4.1 - 2026-12-24
 

@@ -2,7 +2,7 @@ use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::{app_logger, storage};
-use crate::utils::{http, paths, process, text::progress_bar};
+use crate::utils::{http, paths, process, text::printable, text::progress_bar, text::truncate};
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use ring::digest::{digest, SHA256};
@@ -272,8 +272,8 @@ pub fn install_bundled() -> Result<()> {
 #[derive(Debug, PartialEq)]
 pub struct Missing {
     pub core: CoreType,
-    /// Name of the first server that needs it
-    pub server: String,
+    /// The first server that needs it, and why
+    pub reason: String,
     pub server_ids: Vec<String>,
 }
 
@@ -305,7 +305,7 @@ pub fn missing_cores(
     }
     for server in servers {
         // A server without a usable core fails later, with the reason
-        let Ok((core, _)) = plan::resolve(server, stored, config.core.default_core) else {
+        let Ok((core, nodes)) = plan::resolve(server, stored, config.core.default_core) else {
             continue;
         };
         if !absent.contains(&core) {
@@ -313,11 +313,19 @@ pub fn missing_cores(
         }
         match missing.iter_mut().find(|m| m.core == core) {
             Some(known) => known.server_ids.push(server.id.clone()),
-            None => missing.push(Missing {
-                core,
-                server: server.label(),
-                server_ids: vec![server.id.clone()],
-            }),
+            None => {
+                let mut profiles = nodes
+                    .iter()
+                    .flat_map(|n| [Some(&n.profile), n.via.as_ref()]);
+                let reason = profiles.find_map(|p| p?.required_core().filter(|r| r.0 == core));
+                let reason = reason.map_or("it is the default core", |(_, reason)| reason);
+                let name = printable(&truncate(&server.label(), 30));
+                missing.push(Missing {
+                    core,
+                    reason: format!("'{}' needs {}: {}", name, core, reason),
+                    server_ids: vec![server.id.clone()],
+                })
+            }
         }
     }
     missing
@@ -335,7 +343,7 @@ pub fn missing_for_connection(
     if config.general.tun_mode && absent.contains(&CoreType::Singbox) && !has_singbox {
         missing.push(Missing {
             core: CoreType::Singbox,
-            server: server.label(),
+            reason: "TUN mode needs sing-box".to_string(),
             server_ids: Vec::new(),
         });
     }
@@ -512,6 +520,7 @@ mod tests {
         assert_eq!(test(std::slice::from_ref(&xray)), []);
         let missing = test(&[xray.clone(), singbox.clone()]);
         assert_eq!(missing.len(), 1);
+        assert!(missing[0].reason.ends_with("Xray cannot use its protocol"));
         assert_eq!(missing[0].server_ids, vec![singbox.id.clone()]);
         assert_eq!(missing_cores(&[], &[singbox], &[], &config), []);
 

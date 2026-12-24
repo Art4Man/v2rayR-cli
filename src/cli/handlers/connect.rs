@@ -532,8 +532,8 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
 /// Downloads all of them, also when one fails.
 async fn install_missing(missing: Vec<Missing>) -> Result<()> {
     let mut result = Ok(());
-    for Missing { core, server, .. } in missing {
-        say!("{} is needed for '{}'", core, printable(&server));
+    for Missing { core, reason, .. } in missing {
+        say!("{}", reason);
         match core_updater::install(core, None, print_progress).await {
             Ok(_) => say!(),
             Err(e) => {

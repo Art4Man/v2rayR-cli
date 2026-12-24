@@ -211,9 +211,8 @@ impl Traffic {
 
 /// Something that goes on when the downloads it needs are over.
 struct Waiting {
-    components: Vec<Component>,
-    /// Name of the server that needs them
-    server: String,
+    /// With the reason for each
+    components: Vec<(Component, String)>,
     work: Work,
 }
 
@@ -552,9 +551,7 @@ impl App {
         if let Some((core, pid)) = now.running {
             self.attach(self.config.general.active_server_id.clone(), core, pid);
         }
-        for component in COMPONENTS {
-            self.detect_installed(component);
-        }
+        self.detect_all();
         self.spawn(|tx| loop {
             monitor::mark_watched();
             std::thread::sleep(LIVENESS_INTERVAL);
@@ -818,6 +815,10 @@ impl App {
         let current = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
         let step = if forward { 1 } else { tabs.len() - 1 };
         self.tab = tabs[(current + step) % tabs.len()];
+        if self.tab == Tab::Update {
+            // Another window or the monitor may have installed something
+            self.detect_all();
+        }
     }
 
     fn cursor(&mut self) -> (&mut Cursor, usize) {
@@ -1833,45 +1834,43 @@ impl App {
                 self.test_notes.insert(id.clone(), "...".to_string());
             }
         }
-        let components = missing.iter().map(|m| Component::of(m.core));
-        let components: Vec<Component> = components.collect();
-        for component in &components {
+        let components = missing
+            .iter()
+            .map(|m| (Component::of(m.core), m.reason.clone()));
+        let components: Vec<(Component, String)> = components.collect();
+        for (component, _) in &components {
             self.install(*component, false);
         }
         self.status = None;
-        self.waiting.push(Waiting {
-            components,
-            server: missing[0].server.clone(),
-            work,
-        });
+        self.waiting.push(Waiting { components, work });
     }
 
-    /// The download that a connection or a test waits for.
+    /// The download that a connection or a test waits for, and why it is needed.
     pub fn waiting_text(&self) -> Option<String> {
         let running = self.installs.front()?.0;
-        let waiting = self
-            .waiting
-            .iter()
-            .find(|w| w.components.contains(&running));
-        let waiting = waiting.or(self.waiting.first())?;
-        let progress = self.components[running as usize].progress.as_ref()?;
-        Some(format!(
-            "{}, for '{}'",
-            progress,
-            truncate(&waiting.server, 24)
-        ))
+        let mut needed = self.waiting.iter().flat_map(|w| &w.components);
+        let (component, reason) = needed
+            .clone()
+            .find(|c| c.0 == running)
+            .or_else(|| needed.find(|c| self.is_installing(c.0)))?;
+        let progress = self.components[*component as usize].progress.as_ref()?;
+        let progress = match progress.rsplit(", ").next() {
+            Some(percent) if percent.ends_with('%') => format!("Downloading, {}", percent),
+            _ => progress.trim_end_matches('.').to_string(),
+        };
+        Some(format!("{}. {}", progress, reason))
     }
 
     /// Goes on with everything whose downloads are over.
     fn continue_waiting(&mut self) {
         while !self.is_testing() {
-            let is_ready = |w: &Waiting| !w.components.iter().any(|c| self.is_installing(*c));
+            let is_ready = |w: &Waiting| !w.components.iter().any(|c| self.is_installing(c.0));
             let Some(index) = self.waiting.iter().position(is_ready) else {
                 return;
             };
             let waiting = self.waiting.remove(index);
             let absent = core_updater::absent_cores(&self.config);
-            let failed = waiting.components.iter().filter_map(|c| c.core());
+            let failed = waiting.components.iter().filter_map(|c| c.0.core());
             let failed = failed.into_iter().any(|core| absent.contains(&core));
             match waiting.work {
                 // The error of the download is on the screen
@@ -2134,6 +2133,12 @@ impl App {
     }
 
     // --- Updates ---
+
+    fn detect_all(&self) {
+        for component in COMPONENTS {
+            self.detect_installed(component);
+        }
+    }
 
     fn detect_installed(&self, component: Component) {
         let config = self.config.clone();
@@ -2501,7 +2506,7 @@ mod tests {
         let missing = || {
             vec![Missing {
                 core: CoreType::Singbox,
-                server: "waits".into(),
+                reason: "'waits' needs sing-box".into(),
                 server_ids: vec![servers[1].id.clone()],
             }]
         };

@@ -416,36 +416,44 @@ impl ProfileItem {
         Ok(())
     }
 
-    /// Returns the effective core for this server: core_override if set,
-    /// or Singbox if the protocol requires it, otherwise the given default.
+    /// The core this server runs on: the required one, otherwise the given default.
     pub fn effective_core(&self, default_core: CoreType) -> CoreType {
-        if let Some(core) = self.core_override {
-            return core;
-        }
-        if self.requires_singbox() {
-            return CoreType::Singbox;
-        }
-        if matches!(self.network, Network::Xhttp | Network::Kcp)
-            || self.encryption.is_some()
-            || self.pinned_cert_sha256.is_some()
-            || self.mldsa65_verify.is_some()
-        {
-            return CoreType::Xray;
-        }
-        default_core
+        self.required_core().map_or(default_core, |(core, _)| core)
     }
 
+    /// The only core that can be used for this server, and why.
+    ///
     /// Current Xray removed certificate-skipping, H2, QUIC, and unencrypted connections to
     /// public servers, and it never had Shadowsocks plugins. Only Xray can check a pinned
     /// certificate, so a pinned Hysteria2 server goes there.
-    fn requires_singbox(&self) -> bool {
-        let pinned_hysteria =
-            self.config_type == ConfigType::Hysteria2 && self.pinned_cert_sha256.is_some();
-        (self.config_type.requires_singbox() && !pinned_hysteria)
-            || self.ss_plugin.is_some()
-            || matches!(self.network, Network::H2 | Network::Quic)
-            || (!matches!(self.network, Network::Xhttp | Network::Kcp)
-                && (self.skips_cert_check() || self.is_unencrypted_to_public()))
+    pub fn required_core(&self) -> Option<(CoreType, &'static str)> {
+        if let Some(core) = self.core_override {
+            return Some((core, "it is chosen for this server"));
+        }
+        let is_pinned = self.pinned_cert_sha256.is_some();
+        let pinned_hysteria = self.config_type == ConfigType::Hysteria2 && is_pinned;
+        let xray_transport = matches!(self.network, Network::Xhttp | Network::Kcp);
+        let singbox = |reason| Some((CoreType::Singbox, reason));
+        let xray = |reason| Some((CoreType::Xray, reason));
+        if self.config_type.requires_singbox() && !pinned_hysteria {
+            singbox("Xray cannot use its protocol")
+        } else if self.ss_plugin.is_some() {
+            singbox("Xray cannot use Shadowsocks plugins")
+        } else if matches!(self.network, Network::H2 | Network::Quic) {
+            singbox("Xray cannot use its transport")
+        } else if !xray_transport && self.skips_cert_check() {
+            singbox("Xray refuses servers with an unchecked certificate")
+        } else if !xray_transport && self.is_unencrypted_to_public() {
+            singbox("Xray refuses servers without encryption")
+        } else if xray_transport {
+            xray("sing-box cannot use its transport")
+        } else if self.encryption.is_some() || self.mldsa65_verify.is_some() {
+            xray("sing-box cannot use its encryption")
+        } else if is_pinned {
+            xray("sing-box cannot check its certificate")
+        } else {
+            None
+        }
     }
 
     fn skips_cert_check(&self) -> bool {
@@ -462,7 +470,7 @@ impl ProfileItem {
             Ok(std::net::IpAddr::V6(ip)) => {
                 ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
             }
-            Err(_) => self.address == "localhost",
+            Err(_) => is_local_name(&self.address),
         };
         matches!(self.config_type, ConfigType::VLESS | ConfigType::Trojan)
             && self.stream_security == StreamSecurity::None
@@ -521,9 +529,31 @@ impl ProfileItem {
     }
 }
 
+/// Names that Xray takes for a local network.
+fn is_local_name(host: &str) -> bool {
+    let host = host.to_lowercase();
+    let endings = [".lan", ".local", ".localhost", ".internal", ".home.arpa"];
+    // Anything with a colon is an IPv6 address in brackets
+    !host.contains(['.', ':']) || endings.iter().any(|end| host.ends_with(end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_public_servers_without_encryption_need_singbox() {
+        let core = |address: &str| {
+            let server = ProfileItem::new(ConfigType::VLESS, address.into(), 443);
+            server.effective_core(CoreType::Xray)
+        };
+        for address in ["203.0.113.5", "example.com", "plan.example", "2606:4700::1"] {
+            assert_eq!(core(address), CoreType::Singbox, "{address}");
+        }
+        for address in ["192.168.1.4", "fd00::1", "router", "nas.LAN", "a.home.arpa"] {
+            assert_eq!(core(address), CoreType::Xray, "{address}");
+        }
+    }
 
     #[test]
     fn servers_without_a_value_come_last() {

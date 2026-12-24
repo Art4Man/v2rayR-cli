@@ -65,12 +65,19 @@ cargo install --path .
 
 ## Cores
 
-v2rayr downloads the core it needs on the first connection, in the version it was tested with, and checks its SHA-256. You can also do it in advance:
+v2rayr downloads the core it needs on the first connection, in the version it was tested with, and checks its SHA-256. It says which server needs the core and why. You can also do it in advance:
 
 ```sh
 v2rayr core install            # Xray and the geo files
 v2rayr core install-singbox    # sing-box
 ```
+
+Most servers run on Xray. sing-box is needed for:
+
+- TUN mode
+- TUIC, AnyTLS and Hysteria2 servers, Shadowsocks plugins, and the transports `h2` and `quic`
+- VLESS and Trojan servers without encryption, and servers whose certificate is not checked. Xray refuses both, except for unencrypted servers in a local network
+- Servers you set to it with `C`
 
 `--tag latest` installs the newest version instead of the tested one. To use a core that is already on your computer, set its path:
 
