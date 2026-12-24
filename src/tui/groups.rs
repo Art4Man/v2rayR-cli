@@ -312,8 +312,8 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, area: Rect) {
     let sub = sub.map_or(String::new(), |g| {
         format!("also in subscription {}  ", g.name)
     });
-    let title = Line::from(format!("  {}", fit(&what, width.saturating_sub(4)))).bold();
-    let title = sides(title, Line::from(Span::from(sub).dim()), width);
+    let title = Span::from(format!("  {}", fit(&what, width.saturating_sub(4)))).bold();
+    let title = sides(Line::from(title), Line::from(Span::from(sub).dim()), width);
 
     let mut cursor = app.group_panel.cursor;
     let own: Vec<&Group> = app.own_groups().collect();

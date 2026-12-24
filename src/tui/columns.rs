@@ -167,7 +167,7 @@ impl Column {
 /// Which columns are shown and how wide they are.
 pub struct Table {
     width: usize,
-    name: usize,
+    pub name: usize,
     shown: Vec<(Column, usize)>,
     hidden: Vec<Column>,
 }

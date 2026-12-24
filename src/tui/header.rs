@@ -184,7 +184,7 @@ pub fn draw(app: &mut App, width: usize, is_compact: bool) -> Vec<Line<'static>>
         let second = Line::from(second);
         let room = width.saturating_sub(second.width() + 4);
         let right = first_that_fits(results(app, phase, "  "), room);
-        return vec![Line::from(first), sides(second, right, width)];
+        return vec![Line::from(first), sides(second, right, width - 2)];
     }
 
     let name_room = width.saturating_sub(start + port_width + route_width + 3 * 3 + 2);
@@ -221,7 +221,7 @@ pub fn draw(app: &mut App, width: usize, is_compact: bool) -> Vec<Line<'static>>
     vec![
         above,
         label,
-        sides(Line::from(bar), right, width),
+        sides(Line::from(bar), right, width - 2),
         Line::from(below),
     ]
 }

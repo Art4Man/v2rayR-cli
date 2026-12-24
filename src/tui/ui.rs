@@ -783,7 +783,7 @@ fn draw_subscriptions(f: &mut Frame, app: &mut App, table: &Table, area: Rect) {
             let room = width.saturating_sub(width_of(&right) + width_of(&count) + 11);
             let left = Line::from(vec![
                 Span::from(arrow).cyan(),
-                Span::from(pad(&printable(&sub.remarks), room.min(22))).bold(),
+                Span::from(pad(&printable(&sub.remarks), room.min(table.name))).bold(),
                 Span::from(format!("  {}", count)).dim(),
             ]);
             let right = Line::from(Span::from(format!("{}  ", right)).dim());
