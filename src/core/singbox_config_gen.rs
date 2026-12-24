@@ -35,6 +35,9 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     if config.inbound.sniffing {
         rules.push(json!({ "action": "sniff" }));
     }
+    if config.inbound.tunnel_port.is_some() {
+        rules.push(json!({ "inbound": ["tunnel-in"], "outbound": "proxy" }));
+    }
     let mut resolve = plan.route.domain_strategy != "AsIs";
     for rule in &plan.route.rules {
         if resolve && rule.ip.is_some() {
@@ -155,6 +158,25 @@ pub fn generate_tun(
     }
     rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
 
+    let mut outbounds = vec![
+        json!({
+            "type": "socks",
+            "tag": "proxy",
+            "server": "127.0.0.1",
+            "server_port": config.inbound.socks_port
+        }),
+        json!({ "type": "direct", "tag": "direct" }),
+    ];
+    if let Some(port) = config.inbound.tunnel_port {
+        rules.extend(program_rules(&plan.route.rules, &mut rule_sets)?);
+        outbounds.push(json!({
+            "type": "socks",
+            "tag": "server",
+            "server": "127.0.0.1",
+            "server_port": port
+        }));
+    }
+
     Ok(json!({
         "log": {
             "level": "warn",
@@ -169,15 +191,7 @@ pub fn generate_tun(
             "auto_route": true,
             "strict_route": true
         }],
-        "outbounds": [
-            {
-                "type": "socks",
-                "tag": "proxy",
-                "server": "127.0.0.1",
-                "server_port": config.inbound.socks_port
-            },
-            { "type": "direct", "tag": "direct" }
-        ],
+        "outbounds": outbounds,
         "route": {
             "rules": rules,
             "rule_set": rule_sets.0,
@@ -187,6 +201,30 @@ pub fn generate_tun(
             "default_domain_resolver": "direct-dns"
         }
     }))
+}
+
+/// What the tunnel decides itself: everything the programs in the rules do. The rules above
+/// one for a program come first for that program, the core does the rest.
+fn program_rules(rules: &[RoutingRule], rule_sets: &mut RuleSets) -> Result<Vec<Value>> {
+    let mut result = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        let mut rule = rule.clone();
+        if rule.process.is_none() {
+            let later = rules[i..].iter().filter_map(|r| r.process.clone());
+            rule.process = Some(later.flatten().collect());
+        }
+        // The core gets what leaves the tunnel at its SOCKS port
+        let inbound = rule.inbound.take();
+        let elsewhere = inbound.is_some_and(|list| !list.iter().any(|tag| tag == "socks"));
+        if elsewhere || rule.process.as_ref().is_some_and(|p| p.is_empty()) {
+            continue;
+        }
+        if rule.outbound_tag == "proxy" {
+            rule.outbound_tag = "server".to_string();
+        }
+        result.push(build_rule(&rule, rule_sets).context("The rule cannot be used in TUN mode")?);
+    }
+    Ok(result)
 }
 
 fn split_hosts(hosts: &[String]) -> (Vec<&String>, Vec<&String>) {
@@ -359,6 +397,14 @@ fn build_inbounds(config: &AppConfig) -> Value {
                 "username": config.inbound.lan_username,
                 "password": config.inbound.lan_password
             }]
+        }));
+    }
+    if let (Some(port), Some(list)) = (config.inbound.tunnel_port, inbounds.as_array_mut()) {
+        list.push(json!({
+            "type": "socks",
+            "tag": "tunnel-in",
+            "listen": "127.0.0.1",
+            "listen_port": port
         }));
     }
     inbounds
@@ -828,6 +874,34 @@ mod tests {
         assert_eq!(out["rules"][0]["domain_keyword"], json!(["plain"]));
         assert_eq!(out["rules"][1]["ip_is_private"], true);
         assert_eq!(out["rules"][2]["port_range"], json!(["1000:2000"]));
+    }
+
+    #[test]
+    fn tunnel_decides_for_programs_in_the_order_of_the_rules() {
+        let rule = |outbound: &str, process: Option<&str>, inbound: Option<&str>| RoutingRule {
+            process: process.map(|p| vec![p.to_string()]),
+            inbound: inbound.map(|p| vec![p.to_string()]),
+            port: process.is_none().then(|| "80".to_string()),
+            ..RoutingRule::new(outbound)
+        };
+        let rules = [
+            rule("direct", None, None),
+            rule("proxy", Some("/a"), Some("socks")),
+            rule("direct", Some("/b"), Some("lan")),
+            rule("block", Some("/c"), None),
+            rule("direct", None, None),
+        ];
+        let out = program_rules(&rules, &mut RuleSets::default()).unwrap();
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(out[0]["outbound"], "direct");
+        let all: Vec<&str> = match cfg!(windows) {
+            true => vec!["\\a", "\\b", "\\c"],
+            false => vec!["/a", "/b", "/c"],
+        };
+        assert_eq!(out[0]["rules"][1]["process_path"], json!(all));
+        assert_eq!(out[1]["outbound"], "server");
+        assert!(out[1]["inbound"].is_null());
+        assert_eq!(out[2]["action"], "reject");
     }
 
     #[test]

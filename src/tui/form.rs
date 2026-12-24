@@ -98,7 +98,7 @@ const RULE: &[Row] = &[
     ("", "Ports", "port", NO_CHOICE),
     ("", "Protocols", "protocol", NO_CHOICE),
     ("", "Network (tcp, udp)", "network", NO_CHOICE),
-    ("", "Programs (not in TUN)", "process", NO_CHOICE),
+    ("", "Programs", "process", NO_CHOICE),
     ("", "In: socks, http, lan", "inbound", NO_CHOICE),
 ];
 

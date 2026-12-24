@@ -1223,3 +1223,68 @@ fn routes_follow_their_settings() {
         env.ok(&["routing", "rule-enable", "0"]);
     }
 }
+
+/// The tunnel needs administrator rights, so its rules are tried behind an ordinary port.
+/// Without a rule for programs, the last word sends everything directly.
+#[test]
+#[ignore = "needs the cores"]
+fn tunnel_follows_rules_for_programs() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let names = [(fast, "one".to_string()), (slow, "two".to_string())];
+    import(&env, names.into_iter());
+    env.ok(&["server", "group", "both", "--members", "one,two"]);
+    env.ok(&[
+        "config",
+        "set",
+        "inbound.http_port",
+        &free_port().to_string(),
+    ]);
+    env.ok(&["config", "set", "general.tun_mode", "true"]);
+    let program = std::env::current_exe().unwrap();
+    let name = path_str(Path::new(program.file_name().unwrap()));
+    env.ok(&["routing", "create", "Mine", "--final", "direct"]);
+    env.ok(&["routing", "set", "Mine"]);
+    let add = ["routing", "rule-add", "--outbound", "proxy"];
+    env.ok(&[&add[..], &["--process", "nobody"]].concat());
+    for core in ["xray", "sing-box"] {
+        let default_core = core.replace('-', "");
+        env.ok(&["config", "set", "core.default_core", &default_core]);
+        for (process, outbound, server, answers) in [
+            ("nobody", "proxy", "one", false),
+            (name, "proxy", "one", true),
+            (name, "proxy", "both", true),
+            (name, "block", "one", false),
+        ] {
+            let socks = free_port();
+            // Held until both configs are made, or they could choose this port too
+            let held = TcpListener::bind("127.0.0.1:0").unwrap();
+            let tunnel = held.local_addr().unwrap().port();
+            env.ok(&["config", "set", "inbound.socks_port", &socks.to_string()]);
+            let edit = ["routing", "rule-edit", "0", "--process", process];
+            env.ok(&[&edit[..], &["--outbound", outbound]].concat());
+            let config = |more: &[&str]| -> Value {
+                let args = [&["server", "config", server], more].concat();
+                serde_json::from_str(&env.ok(&args)).unwrap()
+            };
+            let (main, mut tun) = (config(&[]), config(&["--tun"]));
+            tun["inbounds"] = json!([{"type": "http", "tag": "tun-in",
+                "listen": "127.0.0.1", "listen_port": tunnel}]);
+            tun["route"]["auto_detect_interface"] = json!(false);
+            drop(held);
+            let running = env.servers.len();
+            env.start_server("sing-box", tun, &[tunnel]);
+            env.start_server(core, main, &[socks]);
+            let response = get_through_http_proxy(tunnel);
+            assert_eq!(
+                response.ends_with("origin"),
+                answers,
+                "{core} {process} {outbound} {server}: {response}"
+            );
+            for mut server in env.servers.drain(running..) {
+                let _ = server.kill();
+                let _ = server.wait();
+            }
+        }
+    }
+}

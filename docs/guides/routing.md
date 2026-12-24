@@ -95,8 +95,8 @@ The connection test of v2rayr follows the route as well. If a route blocks every
 | `--process` | Programs on this computer: name, full path, or a folder with `/` at the end. Upper and lower case count | `curl,/usr/bin/ssh` |
 | `--inbound` | The port the traffic comes in at: `socks`, `http`, or `lan` for other devices that log in | `lan` |
 
-> [!WARNING]
-> Rules for programs have no effect in TUN mode, because all traffic then reaches the core from the program that runs the tunnel. `connect` warns about it.
+> [!NOTE]
+> In TUN mode, the tunnel applies the rules to the programs you name, because only it sees which program sends what. Addresses in your own network always stay direct there, and what a program sends directly, or is blocked from sending, does not show up in `v2rayr logs`.
 
 ### Domain patterns
 

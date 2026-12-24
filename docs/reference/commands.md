@@ -655,7 +655,7 @@ v2rayr routing rule-add [OPTIONS] --outbound <OUTBOUND>
 | `--port <PORT>` | Port or port range (e.g. "80,443" or "1000-2000") |
 | `--protocol <PROTOCOL>` | Protocol filter (comma-separated, e.g. "http,bittorrent") |
 | `--network <NETWORK>` | Network filter (tcp, udp, tcp,udp) |
-| `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash. Not with TUN |
+| `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash |
 | `--inbound <INBOUND>` | Ports the traffic comes in at (comma-separated): socks, http, lan |
 | `--at <AT>` | Index of the new rule (default: at the end). The first matching rule wins |
 | `--ruleset <RULESET>` | Ruleset ID or name (default: the active one) |
@@ -678,7 +678,7 @@ v2rayr routing rule-edit [OPTIONS] <INDEX>
 | `--port <PORT>` | Port or port range (e.g. "80,443" or "1000-2000") |
 | `--protocol <PROTOCOL>` | Protocol filter (comma-separated, e.g. "http,bittorrent") |
 | `--network <NETWORK>` | Network filter (tcp, udp, tcp,udp) |
-| `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash. Not with TUN |
+| `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash |
 | `--inbound <INBOUND>` | Ports the traffic comes in at (comma-separated): socks, http, lan |
 | `--ruleset <RULESET>` | Ruleset ID or name (default: the active one) |
 

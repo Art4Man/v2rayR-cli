@@ -188,6 +188,16 @@ fn build_inbounds(config: &AppConfig) -> Value {
             "sniffing": sniffing
         }));
     }
+    if let (Some(port), Some(list)) = (config.inbound.tunnel_port, inbounds.as_array_mut()) {
+        list.push(json!({
+            "tag": "tunnel",
+            "listen": "127.0.0.1",
+            "port": port,
+            "protocol": "socks",
+            "settings": { "auth": "noauth", "udp": true },
+            "sniffing": sniffing
+        }));
+    }
     inbounds
 }
 
@@ -236,6 +246,11 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
             rule
         })
         .collect();
+    if config.inbound.tunnel_port.is_some() {
+        let mut rule = json!({ "inboundTag": ["tunnel"] });
+        send_to(&mut rule, "proxy");
+        rules.insert(0, rule);
+    }
 
     let route = &plan.route;
     // The first outbound, which gets the rest, is a single member of a group

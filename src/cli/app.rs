@@ -715,7 +715,7 @@ pub struct RuleFields {
     #[arg(long)]
     pub network: Option<String>,
 
-    /// Programs (comma-separated): names, paths, or folders ending with a slash. Not with TUN
+    /// Programs (comma-separated): names, paths, or folders ending with a slash
     #[arg(long)]
     pub process: Option<String>,
 

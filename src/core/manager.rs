@@ -64,13 +64,16 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     let ours = get_running_core().and_then(|_| SessionInfo::load()?.stats_port);
     config.core.enable_stats_api =
         ours == Some(stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
-    let config = &config;
 
-    let plan = plan::build(profile, config)?;
+    let plan = plan::build(profile, &config)?;
     let core = plan.core;
-    let binary = find_binary(core, config)?;
+    let binary = find_binary(core, &config)?;
 
     let raw = profile.raw_config(core).filter(|r| is_full_config(r));
+    if config.general.tun_mode && raw.is_none() {
+        add_tunnel_port(&plan, &mut config)?;
+    }
+    let config = &config;
     let core_config = match raw {
         Some(raw) => raw.clone(),
         None => build_config(&plan, config)?,
@@ -116,11 +119,6 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     // At boot nobody may be allowed to change what the last connection left behind
     if let Err(e) = stop_everything()?.1 {
         warnings.push(format!("The old system proxy was not cleared: {:#}", e));
-    }
-
-    if config.general.tun_mode && plan.route.rules.iter().any(|r| r.process.is_some()) {
-        // To the core, everything in the tunnel comes from the program that runs it
-        warnings.push("Rules for programs have no effect in TUN mode".to_string());
     }
 
     let config_path = config_path(core);
@@ -179,6 +177,24 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
     })
 }
 
+/// The core cannot see which program sent what comes out of the tunnel, so the tunnel applies
+/// the rules for programs. This port takes what they send to the server, past all other rules.
+pub fn add_tunnel_port(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> {
+    if plan.route.rules.iter().any(|r| r.process.is_some()) {
+        let inbound = &config.inbound;
+        let taken = [
+            inbound.http_port,
+            inbound.lan_port,
+            config.core.stats_api_port,
+        ];
+        let port = (inbound.socks_port..=u16::MAX)
+            .skip(1)
+            .find(|p| !taken.contains(p) && ensure_port_is_free(*p).is_ok());
+        config.inbound.tunnel_port = Some(port.context("No free port for the tunnel")?);
+    }
+    Ok(())
+}
+
 fn ensure_port_is_free(port: u16) -> Result<()> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     // Binding alone can succeed next to a program that listens on all addresses
@@ -201,7 +217,8 @@ fn config_path(core: CoreType) -> PathBuf {
 fn start_core(info: &SessionInfo) -> Result<u32> {
     // Windows frees the ports of a core a moment after it ended
     let started = Instant::now();
-    for port in [info.socks_port, info.http_port, info.lan_port]
+    let tunnel_port = info.config.inbound.tunnel_port;
+    for port in [info.socks_port, info.http_port, info.lan_port, tunnel_port]
         .into_iter()
         .flatten()
     {

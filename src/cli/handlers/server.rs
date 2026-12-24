@@ -228,8 +228,11 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
 
         ServerCommands::Config { server, tun } => {
             let server = find(&server)?;
-            let config = storage::load_config()?;
+            let mut config = storage::load_config()?;
             let plan = plan::build(&server, &config)?;
+            if tun || config.general.tun_mode {
+                manager::add_tunnel_port(&plan, &mut config)?;
+            }
             output::print_json(&if tun {
                 let binary = manager::find_binary(plan.core, &config)?;
                 singbox_config_gen::generate_tun(&plan, &config, &binary)?

@@ -112,6 +112,9 @@ pub struct InboundConfig {
     pub sniffing: bool,
     #[serde(default = "default_dest_override")]
     pub dest_override: Vec<String>,
+    /// Not a setting: `manager::add_tunnel_port` finds a free one for the connection
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
 }
 
 impl Default for InboundConfig {
@@ -125,6 +128,7 @@ impl Default for InboundConfig {
             lan_password: None,
             sniffing: true,
             dest_override: default_dest_override(),
+            tunnel_port: None,
         }
     }
 }

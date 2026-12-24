@@ -6,7 +6,7 @@
 
 - Your own routes are easy to find: `R` has a line "New route", and `+` starts one right away. After the name you go on to its rules.
 - A route says where everything without a rule goes (server, direct or blocked) and can have its own domain strategy. In the shell: `routing create` and `routing edit` with `--final` and `--domain-strategy`.
-- Rules can match programs (`--process`) and the port the traffic comes in at (`--inbound`). Rules for programs do not work in TUN mode.
+- Rules can match programs (`--process`) and the port the traffic comes in at (`--inbound`). Rules for programs also work in TUN mode.
 - These parts are now taken over when you import rules from v2rayN.
 
 ### Changed
