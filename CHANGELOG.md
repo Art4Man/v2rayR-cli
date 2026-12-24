@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- New look for the terminal app: one bar at the top with the connection, port, route, delay and speed, more room for the list, and a layout for small windows.
+- Groups in the terminal app: a row above the list, `g` shows the next group, `n` puts servers in or takes them out. `f` in a group always uses its fastest server.
+- `v` chooses the columns of the server list: address, type, subscription, core, delay, speed, and traffic.
+- The traffic of every server is kept, for today and in total. `server show` prints it too.
+- `server set <group> members <servers>` changes the members of a group.
+
+### Changed
+
+- `g` goes to the next group. `Home` still goes to the top.
+- Groups are no longer rows of the server list in the terminal app.
+
 ## 0.3.1 - 2026-12-24
 
 ### Fixed

@@ -2,16 +2,22 @@
 
 Start it with `v2rayr`. The state of the connection is always at the top, the tabs are below it: **Servers**, **Subscriptions**, **Settings**, **Updates** and **Help**.
 
+![The server list with groups, connected to a demo server](/screenshots/tui-servers.png)
+
 You do not have to learn the keys. `?` lists everything you can do on the current tab together with the shell command that does the same. Type to search the list, `Enter` runs the selected action.
 
-## Read the first lines
+## Read the top bar
 
 | You see | It means |
 |---|---|
-| `NOT CONNECTED` | Your internet works as usual, without the server |
-| `CONNECTED` | The last test request came through. The second line says which programs use the connection |
-| `NO TRAFFIC` | The core runs, but the server does not answer |
-| `NO INTERNET` | This computer has no network, the server is not the reason |
+| `Not connected` | Your internet works as usual, without the server |
+| `Connected` | The last test request came through |
+| `No traffic` | The core runs, but the server does not answer |
+| `No internet` | This computer has no network, the server is not the reason |
+| `Custom port 10808` | Only programs that you set to this port use the connection |
+| `System port 10808` | Browsers and most apps use it too. `S` changes this |
+| `TUN on` | Every program uses the connection. `t` changes this |
+| `route China` | The route in use. `R` lists all and says what they do |
 
 ## Keys
 
@@ -22,7 +28,7 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `?` | Search and run every action |
 | `F1` | Help tab |
 | `Tab` / `Shift+Tab` | Next / previous tab |
-| `j` `k`, arrows, `PgUp` `PgDn`, `g` `G` | Move |
+| `j` `k`, arrows, `PgUp` `PgDn`, `Home` `End` | Move |
 | `/` | Search |
 | `q` | Close, the connection stays up |
 
@@ -31,7 +37,7 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | Key | Action |
 |---|---|
 | `Enter` / `d` | Connect to the selected server / disconnect |
-| `f` | Test the marked servers, or all shown ones, and connect to the fastest |
+| `f` | Test the marked servers, or all shown ones, and connect to the fastest. In a group of your own: always use its fastest server |
 | `S` / `t` | System proxy / TUN mode |
 | `1` `2` `3` | Route: by rules, everything through the server, everything direct |
 | `R` | Choose and edit rulesets |
@@ -46,7 +52,9 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `a` / `e` / `x` | Add / edit / delete. Only `y` confirms a deletion |
 | `y` / `Q` | Copy the share link / show it as QR code |
 | `Space` / `A` / `Esc` | Mark / mark all shown / clear the marks |
-| `n` | Make a group of the marked servers |
+| `g`, `←` `→` | Next / previous group |
+| `n` | Groups of the selected server, or of the marked ones |
+| `v` | Choose the columns |
 | `p` / `P` | Open a page through the selected server / through all |
 | `Ctrl+R` / `Ctrl+T` | Test only whether the port answers: selected / all |
 | `b` | Measure the download speed, `b` again stops |
@@ -59,11 +67,34 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 
 ### Subscriptions
 
+`g`, `n`, `v` and the keys for a server work here as well.
+
 | Key | Action |
 |---|---|
 | `u` / `U` | Update this one / all |
 | `Ctrl+U` | Update only through the connection |
 | `Space` | Turn on or off |
+
+## Groups
+
+The row above the list shows `All`, your own groups and your subscriptions, each with its number of servers. `g` goes to the next one, and the list then shows only its servers. The row appears with the first group or subscription.
+
+`n` opens the groups of the selected server. To add several servers at once, mark them with `Space` first.
+
+| Key | Action |
+|---|---|
+| `Space` | Put the servers in the group, or take them out |
+| `a` | Make a new group with them |
+| `e` | Rename the group |
+| `x` | Delete the group. Its servers stay |
+
+A server can be in several groups. In a group of your own, `f` connects to its fastest server, tests them regularly and changes when another one gets faster.
+
+## Choose the columns
+
+`v` opens the columns: address, type, subscription, core, delay, speed, and the traffic of today and in total, received and sent. `Space` turns one on or off, `r` goes back to the usual ones. Your choice is kept. It is in the Settings tab as well.
+
+What a small window has no room for stands in the line below the list, for the selected server. `Speed` turns on by itself after a speed test with `b`.
 
 ## Follow the log
 

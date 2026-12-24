@@ -7,7 +7,7 @@ v2rayr status --check
 v2rayr logs --app
 ```
 
-## `NO TRAFFIC`: connected, but nothing gets through
+## `No traffic`: connected, but nothing gets through
 
 The core runs, but the server does not answer.
 
@@ -17,7 +17,7 @@ The core runs, but the server does not answer.
 
 To have this handled automatically, turn on [switching](guides/reliability.md#switch-away-from-a-dead-server).
 
-## `NO INTERNET`
+## `No internet`
 
 This computer has no network, so the server is not the reason. The connection continues by itself when the network is back.
 

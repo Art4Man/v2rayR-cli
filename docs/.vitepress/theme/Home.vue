@@ -55,8 +55,8 @@ const visits = [
 
     <p class="prompt"><i>$ </i>v2rayr</p>
     <div class="screen" role="img" aria-label="The terminal interface, connected to an example server">
-      <p><b class="ok">● CONNECTED</b> <b>Frankfurt</b><span>129 ms</span></p>
-      <p class="tabs"><b>[Servers]</b> <i>Subscriptions</i> <i>Settings</i> <i>Updates</i> <i>Help</i></p>
+      <p><b class="ok">Connected</b> <b>Frankfurt</b><span>delay 129 ms</span></p>
+      <p class="tabs"><b>Servers</b> <i>Subscriptions</i> <i>Settings</i> <i>Updates</i> <i>Help</i></p>
       <hr />
       <p v-for="([name, ms], i) in servers" :key="name" :class="{ selected: !i }">
         {{ i ? '\u00a0' : '●' }} {{ name }}<span>{{ ms }} ms</span>
@@ -66,7 +66,7 @@ const visits = [
         {{ site }}<span :class="to">{{ to }}</span>
       </p>
       <hr />
-      <p class="keys"><i><b>f</b> fastest</i> <i><b>d</b> disconnect</i> <i><b>/</b> search</i> <i><b>?</b> all actions</i></p>
+      <p class="keys"><i><b>f</b> fastest</i> <i><b>d</b> disconnect</i> <i><b>/</b> search</i> <i><b>?</b> more</i></p>
     </div>
 
     <p class="prompt"><i>$ </i>v2rayr help</p>

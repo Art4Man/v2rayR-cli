@@ -77,6 +77,15 @@ v2rayr server group "My provider" --sub <sub>
 v2rayr connect Europe
 ```
 
+`server set` changes the members, and `server rm` deletes the group but not its servers:
+
+```sh
+v2rayr server set Europe members Berlin,Amsterdam,Paris
+v2rayr server rm Europe
+```
+
+In the terminal interface, `n` [changes the groups](tui.md#groups) of a server and `g` shows one group after another.
+
 With `--sub`, the group follows the subscription, also after updates. All members of a group run on one core; members that the core cannot use are skipped.
 
 ## Chains
