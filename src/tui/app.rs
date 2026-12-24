@@ -972,11 +972,14 @@ impl App {
     }
 
     pub fn disconnect(&mut self) {
-        if self.connection.is_none() && self.busy.is_none() && !self.monitored {
-            self.error("Not connected");
+        let was_searching = self.connect_fastest.take().is_some();
+        if self.connection.is_none() && !self.is_working() && !self.monitored {
+            match was_searching {
+                true => self.notify("Cancelled, the test only shows the delays now"),
+                false => self.error("Not connected"),
+            }
             return;
         }
-        self.connect_fastest = None;
         self.queued = Some(Action::Disconnect);
     }
 
