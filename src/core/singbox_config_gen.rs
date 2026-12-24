@@ -256,26 +256,21 @@ fn push_node(
     tag: &str,
     config: &AppConfig,
 ) -> Result<()> {
-    let mut push = |profile: &ProfileItem, tag: &str, detour: Option<&str>| -> Result<()> {
-        let mut outbound = build_outbound(profile, tag, config)?;
-        if let Some(detour) = detour {
-            outbound["detour"] = json!(detour);
+    let mut tag = tag.to_string();
+    let mut hops = node.hops().peekable();
+    while let Some(hop) = hops.next() {
+        let mut outbound = build_outbound(hop, &tag, config)?;
+        tag = format!("front-{}", tag);
+        if hops.peek().is_some() {
+            outbound["detour"] = json!(tag);
         }
         if outbound["type"] == "wireguard" {
             endpoints.push(outbound);
         } else {
             outbounds.push(outbound);
         }
-        Ok(())
-    };
-    match &node.via {
-        Some(via) => {
-            let front = format!("front-{}", tag);
-            push(&node.profile, tag, Some(&front))?;
-            push(via, &front, None)
-        }
-        None => push(&node.profile, tag, None),
     }
+    Ok(())
 }
 
 fn build_log(config: &AppConfig) -> Value {

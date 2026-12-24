@@ -90,7 +90,11 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
             plan.nodes.extend(
                 servers
                     .filter(|s| s.address.parse::<IpAddr>().is_err() && !s.address.is_empty())
-                    .map(|profile| plan::Node { profile, via: None }),
+                    .map(|profile| plan::Node {
+                        profile,
+                        via: None,
+                        exit: None,
+                    }),
             );
         }
         let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary)?;

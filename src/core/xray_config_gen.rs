@@ -110,17 +110,16 @@ fn push_node(
     tag: &str,
     config: &AppConfig,
 ) -> Result<()> {
-    let mut outbound = build_outbound(&node.profile, tag, config)?;
-    let front = match &node.via {
-        Some(via) => {
-            let front_tag = format!("front-{}", tag);
-            outbound["streamSettings"]["sockopt"]["dialerProxy"] = json!(front_tag);
-            Some(build_outbound(via, &front_tag, config)?)
+    let mut tag = tag.to_string();
+    let mut hops = node.hops().peekable();
+    while let Some(hop) = hops.next() {
+        let mut outbound = build_outbound(hop, &tag, config)?;
+        tag = format!("front-{}", tag);
+        if hops.peek().is_some() {
+            outbound["streamSettings"]["sockopt"]["dialerProxy"] = json!(tag);
         }
-        None => None,
-    };
-    outbounds.push(outbound);
-    outbounds.extend(front);
+        outbounds.push(outbound);
+    }
     Ok(())
 }
 

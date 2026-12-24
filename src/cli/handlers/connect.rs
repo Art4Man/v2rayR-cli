@@ -487,9 +487,16 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     let absent = core_updater::absent_cores(config);
     if !absent.is_empty() {
         let stored = storage::load_servers()?;
+        let subs = storage::load_subscriptions()?;
         let route = plan::active_route(config)?;
-        let missing =
-            core_updater::missing_for_connection(&absent, profile, &stored, config, Some(&route));
+        let missing = core_updater::missing_for_connection(
+            &absent,
+            profile,
+            &stored,
+            &subs,
+            config,
+            Some(&route),
+        );
         install_missing(missing).await?;
     }
     say!("Connecting to '{}'...", profile.label());
@@ -562,7 +569,8 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
     let absent = core_updater::absent_cores(&config);
     if !absent.is_empty() {
         let stored = storage::load_servers()?;
-        let missing = core_updater::missing_cores(&absent, &servers, &stored, &config);
+        let subs = storage::load_subscriptions()?;
+        let missing = core_updater::missing_cores(&absent, &servers, &stored, &subs, &config);
         if let Err(e) = install_missing(missing).await {
             eprintln!("Warning: {:#}", e);
         }

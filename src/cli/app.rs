@@ -305,8 +305,9 @@ pub enum ServerCommands {
     /// Change one field of a server, e.g. `server set DE remarks Berlin`
     #[command(after_help = "\
 Common fields: remarks, address, port, password, network, stream_security, sni, host, path,
-flow, allow_insecure, mux_enabled, core_override (xray or singbox) and via (dial through
-another server). `server show --output json` lists all fields that are set. An empty value
+flow, allow_insecure, mux_enabled, core_override (xray or singbox), via (dial through
+another server) and exit (a last server behind this one). For a group, via and exit count
+for all its members. `server show --output json` lists all fields that are set. An empty value
 clears a field.")]
     Set {
         /// Server ID or name
@@ -406,7 +407,9 @@ pub enum SubCommands {
 
     /// Change one field of a subscription
     #[command(after_help = "\
-Fields: remarks, url, enabled, filter, user_agent, auto_update_interval (minutes).
+Fields: remarks, url, enabled, filter, user_agent, auto_update_interval (minutes), note,
+more_urls (further addresses, separated by commas), headers (JSON object with HTTP headers),
+via (dial all its servers through another server) and exit (a last server behind them).
 An empty value clears a field.")]
     Set {
         /// Subscription ID or name

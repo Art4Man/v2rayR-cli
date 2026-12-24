@@ -248,6 +248,9 @@ pub struct ProfileItem {
     /// Id of a server this one is dialed through (proxy chain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Id of a server that is dialed through this one, so that sites see its address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<String>,
     /// Server ids belonging to a `ConfigType::Group`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<String>,
@@ -364,6 +367,7 @@ impl ProfileItem {
             wg_preshared_key: None,
             wg_mtu: None,
             via: None,
+            exit: None,
             members: Vec::new(),
             member_sub: None,
             subscription_id: None,
@@ -496,6 +500,7 @@ impl ProfileItem {
             raw_singbox: None,
             raw_mihomo: None,
             via: None,
+            exit: None,
             mux_enabled: false,
             mux_concurrency: None,
             subscription_id: None,
@@ -514,6 +519,7 @@ impl ProfileItem {
     pub fn is_duplicate_of(&self, other: &Self) -> bool {
         self.same_endpoint(other)
             && self.via == other.via
+            && self.exit == other.exit
             && self.core_override == other.core_override
             && self.raw_xray == other.raw_xray
             && self.raw_singbox == other.raw_singbox

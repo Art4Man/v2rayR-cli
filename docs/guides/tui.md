@@ -76,6 +76,7 @@ If a server needs a core that is not installed yet, `p` downloads it first. Othe
 | `u` / `U` | Update this one / all |
 | `Ctrl+U` | Update only through the connection |
 | `Space` | Turn on or off |
+| `J` / `K` | Move down / up, also in the row of groups |
 
 ### Updates
 
@@ -97,7 +98,7 @@ The row above the list shows `All`, your own groups and your subscriptions, each
 |---|---|
 | `Space` | Put the servers in the group, or take them out |
 | `a` | Make a new group with them |
-| `e` | Rename the group |
+| `e` | Change its name and its [chain](servers.md#chains) |
 | `x` | Delete the group. Its servers stay |
 
 A server can be in several groups. In a group of your own, `f` connects to its fastest server, tests them regularly and changes when another one gets faster.

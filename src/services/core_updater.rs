@@ -1,6 +1,7 @@
 use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{CoreType, ProfileItem};
+use crate::models::subscription::SubItem;
 use crate::services::{app_logger, storage};
 use crate::utils::{http, paths, process, text::printable, text::progress_bar, text::truncate};
 use anyhow::{bail, Context, Result};
@@ -297,6 +298,7 @@ pub fn missing_cores(
     absent: &[CoreType],
     servers: &[ProfileItem],
     stored: &[ProfileItem],
+    subs: &[SubItem],
     config: &AppConfig,
 ) -> Vec<Missing> {
     let mut missing: Vec<Missing> = Vec::new();
@@ -305,7 +307,8 @@ pub fn missing_cores(
     }
     for server in servers {
         // A server without a usable core fails later, with the reason
-        let Ok((core, nodes)) = plan::resolve(server, stored, config.core.default_core) else {
+        let Ok((core, nodes)) = plan::resolve(server, stored, subs, config.core.default_core)
+        else {
             continue;
         };
         if !absent.contains(&core) {
@@ -314,10 +317,8 @@ pub fn missing_cores(
         match missing.iter_mut().find(|m| m.core == core) {
             Some(known) => known.server_ids.push(server.id.clone()),
             None => {
-                let mut profiles = nodes
-                    .iter()
-                    .flat_map(|n| [Some(&n.profile), n.via.as_ref()]);
-                let reason = profiles.find_map(|p| p?.required_core().filter(|r| r.0 == core));
+                let mut profiles = nodes.iter().flat_map(plan::Node::hops);
+                let reason = profiles.find_map(|p| p.required_core().filter(|r| r.0 == core));
                 let reason = reason.map_or("it is the default core", |(_, reason)| reason);
                 let name = printable(&truncate(&server.label(), 30));
                 missing.push(Missing {
@@ -336,15 +337,16 @@ pub fn missing_for_connection(
     absent: &[CoreType],
     server: &ProfileItem,
     stored: &[ProfileItem],
+    subs: &[SubItem],
     config: &AppConfig,
     route: Option<&plan::Route>,
 ) -> Vec<Missing> {
     let default_core = config.core.default_core;
     let mut config = config.clone();
     if let Some(route) = route {
-        config.core.default_core = plan::preferred_core(server, stored, default_core, route);
+        config.core.default_core = plan::preferred_core(server, stored, subs, default_core, route);
     }
-    let mut missing = missing_cores(absent, std::slice::from_ref(server), stored, &config);
+    let mut missing = missing_cores(absent, std::slice::from_ref(server), stored, subs, &config);
     if config.core.default_core != default_core {
         for m in &mut missing {
             m.reason = format!("a server in the route needs {}", m.core);
@@ -526,20 +528,20 @@ mod tests {
         let mut config = AppConfig::default();
         config.general.tun_mode = true;
         let absent = [CoreType::Singbox];
-        let test = |servers: &[ProfileItem]| missing_cores(&absent, servers, &[], &config);
+        let test = |servers: &[ProfileItem]| missing_cores(&absent, servers, &[], &[], &config);
 
         assert_eq!(test(std::slice::from_ref(&xray)), []);
         let missing = test(&[xray.clone(), singbox.clone()]);
         assert_eq!(missing.len(), 1);
         assert!(missing[0].reason.ends_with("Xray cannot use its protocol"));
         assert_eq!(missing[0].server_ids, vec![singbox.id.clone()]);
-        assert_eq!(missing_cores(&[], &[singbox], &[], &config), []);
+        assert_eq!(missing_cores(&[], &[singbox], &[], &[], &config), []);
 
-        let connect = missing_for_connection(&absent, &xray, &[], &config, None);
+        let connect = missing_for_connection(&absent, &xray, &[], &[], &config, None);
         assert_eq!(connect[0].core, CoreType::Singbox);
         config.general.tun_mode = false;
         assert_eq!(
-            missing_for_connection(&absent, &xray, &[], &config, None),
+            missing_for_connection(&absent, &xray, &[], &[], &config, None),
             []
         );
     }

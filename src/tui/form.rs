@@ -79,8 +79,18 @@ const SUBSCRIPTION: &[Row] = &[
     ("", "URL", "url", NO_CHOICE),
     ("", "Filter (regex)", "filter", NO_CHOICE),
     ("", "Update every (min)", "auto_update_interval", NO_CHOICE),
-    ("", "User agent", "user_agent", NO_CHOICE),
     ("", "Enabled", "enabled", BOOL),
+    ("", "Note", "note", NO_CHOICE),
+    ("Chain", "Connect through", "via", NO_CHOICE),
+    ("", "Exit server", "exit", NO_CHOICE),
+    ("Requests", "User agent", "user_agent", NO_CHOICE),
+    ("", "Headers (JSON)", "headers", NO_CHOICE),
+    ("", "More URLs", "more_urls", NO_CHOICE),
+];
+const GROUP: &[Row] = &[
+    ("", "Name", "remarks", NO_CHOICE),
+    ("Chain", "Connect through", "via", NO_CHOICE),
+    ("", "Exit server", "exit", NO_CHOICE),
 ];
 
 const RULESET: &[Row] = &[
@@ -110,7 +120,7 @@ const RULE: &[Row] = &[
 
 fn server_rows(config_type: &ConfigType) -> Vec<Row> {
     if *config_type == ConfigType::Group {
-        return vec![("", "Name", "remarks", NO_CHOICE)];
+        return GROUP.to_vec();
     }
     let mut rows: Vec<Row> = vec![
         ("", "Protocol", "config_type", PROTOCOLS),
@@ -267,10 +277,13 @@ fn add_server_field(fields: &mut Vec<Field>, path: &str, server: String) {
 
 impl Form {
     pub fn server(profile: ProfileItem, is_new: bool) -> Self {
-        let fields = build_fields(&profile, &server_rows(&profile.config_type));
+        let mut fields = build_fields(&profile, &server_rows(&profile.config_type));
+        if is_new && profile.config_type == ConfigType::Group {
+            fields.truncate(1);
+        }
         let title = match (&profile.config_type, is_new) {
             (ConfigType::Group, true) => "New Group",
-            (ConfigType::Group, false) => "Rename Group",
+            (ConfigType::Group, false) => "Edit Group",
             (_, true) => "Add Server",
             (_, false) => "Edit Server",
         };

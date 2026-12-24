@@ -1175,6 +1175,7 @@ impl App {
                     &absent,
                     &server,
                     &self.servers,
+                    &self.subscriptions,
                     &self.config,
                     // Connecting reports what is wrong with the route
                     plan::active_route(&self.config).ok().as_ref(),
@@ -1379,20 +1380,29 @@ impl App {
         self.form = match self.tab {
             Tab::Servers | Tab::Subscriptions => match self.selected_server().cloned() {
                 Some(mut server) => {
-                    // Show the name of the front server instead of its id
-                    let front = server.via.as_deref().and_then(|id| self.server(id));
-                    server.via = front.map(ProfileItem::label).or(server.via);
+                    self.name_chain(&mut server.via, &mut server.exit);
                     Some(Form::server(server, false))
                 }
                 None if self.tab == Tab::Subscriptions => {
-                    let sub = self.selected_sub().cloned();
-                    sub.map(|s| Form::subscription(s, false))
+                    self.selected_sub().cloned().map(|mut sub| {
+                        self.name_chain(&mut sub.via, &mut sub.exit);
+                        Form::subscription(sub, false)
+                    })
                 }
                 None => None,
             },
             _ => None,
         };
         self.enter_form();
+    }
+
+    /// Forms show the names of the chain servers instead of their ids.
+    pub fn name_chain(&self, via: &mut Option<String>, exit: &mut Option<String>) {
+        for id in [via, exit].into_iter().flatten() {
+            if let Some(server) = self.server(id) {
+                *id = server.label();
+            }
+        }
     }
 
     pub fn enter_form(&mut self) {
@@ -1453,9 +1463,7 @@ impl App {
     }
 
     fn save_server(&mut self, form: &Form, server: ProfileItem) -> Result<()> {
-        let front = form.changed("via").filter(|query| !query.is_empty());
-        let front = front.map(storage::find_server).transpose();
-        let front = front.context("Connect through")?;
+        let (via, exit) = chain_ids(form, &server.id)?;
         let change = |server: &mut ProfileItem| {
             form.apply(server)?;
             server.check()?;
@@ -1467,20 +1475,14 @@ impl App {
                     server.label()
                 );
             }
-            if let Some(front) = front {
-                let usable = front.id != server.id && front.config_type != ConfigType::Group;
-                ensure!(
-                    usable,
-                    "'{}' cannot be used as a front server",
-                    front.label()
-                );
-                server.via = Some(front.id);
-            }
+            server.via = via.or(server.via.take());
+            server.exit = exit.or(server.exit.take());
             server.updated_at = chrono::Utc::now().timestamp();
             Ok(server.label())
         };
         let id = server.id.clone();
         let is_group = server.config_type == ConfigType::Group;
+        let has_new_chain = form.changed("via").or(form.changed("exit")).is_some();
         let label = if form.is_new {
             let mut server = server;
             let label = change(&mut server)?;
@@ -1495,11 +1497,8 @@ impl App {
         }
         self.reload()?;
         let connected = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
-        if connected == Some(&id) && !is_group {
-            self.ask(
-                Question::Reconnect,
-                "Saved. It is used after a reconnect. Reconnect now? y yes, any other key later",
-            );
+        if connected == Some(&id) && (!is_group || has_new_chain) {
+            self.ask_to_reconnect();
         } else {
             self.notify(format!("Saved '{}'", label));
         }
@@ -1507,15 +1506,16 @@ impl App {
     }
 
     fn save_subscription(&mut self, form: &Form, mut sub: SubItem) -> Result<()> {
-        form.apply(&mut sub)?;
-        let url = url::Url::parse(&sub.url).context("Invalid URL")?;
-        if !matches!(url.scheme(), "http" | "https") {
-            bail!("The URL must start with http:// or https://");
-        }
-        if let Some(filter) = &sub.filter {
-            regex::Regex::new(filter).context("Invalid filter")?;
-        }
+        let (via, exit) = chain_ids(form, &sub.id)?;
+        let apply = |sub: &mut SubItem| {
+            form.apply(sub)?;
+            sub.via = via.clone().or(sub.via.take());
+            sub.exit = exit.clone().or(sub.exit.take());
+            sub.check()
+        };
+        apply(&mut sub)?;
         if sub.remarks.is_empty() {
+            let url = url::Url::parse(&sub.url)?;
             sub.remarks = url.host_str().unwrap_or("Unnamed").to_string();
         }
         if form.is_new {
@@ -1523,7 +1523,7 @@ impl App {
         } else {
             let mut result = Ok(());
             storage::modify_subscription(&sub.id, |s| {
-                result = form.apply(s);
+                result = apply(s);
                 s.remarks = sub.remarks.clone();
             })?;
             result?;
@@ -1532,11 +1532,25 @@ impl App {
             self.show_group(None);
         }
         self.reload()?;
-        self.notify(format!("Saved '{}'", sub.remarks));
+        let connected = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
+        let connected = connected.and_then(|id| self.server(id));
+        let is_ours = connected.is_some_and(|s| s.subscription_id.as_ref() == Some(&sub.id));
+        if is_ours && form.changed("via").or(form.changed("exit")).is_some() {
+            self.ask_to_reconnect();
+        } else {
+            self.notify(format!("Saved '{}'", sub.remarks));
+        }
         if form.is_new {
             self.update_subs(vec![sub], Route::Direct);
         }
         Ok(())
+    }
+
+    fn ask_to_reconnect(&mut self) {
+        self.ask(
+            Question::Reconnect,
+            "Saved. It is used after a reconnect. Reconnect now? y yes, any other key later",
+        );
     }
 
     pub fn delete_selected(&mut self) {
@@ -1608,7 +1622,7 @@ impl App {
             .iter()
             .map(|&i| self.servers[i].id.as_str())
             .collect();
-        let mut dead = speed_test::dead_servers(&self.servers, &in_use);
+        let mut dead = speed_test::dead_servers(&self.servers, &self.subscriptions, &in_use);
         dead.retain(|s| shown.contains(s.id.as_str()));
         if dead.is_empty() {
             self.notify("No shown server failed its last test. P tests them");
@@ -1646,6 +1660,27 @@ impl App {
         if let Some(label) = self.check(result) {
             self.reload_or_report();
             self.notify(format!("Core: {}", label));
+        }
+    }
+
+    /// Changes the place of the selected subscription in the list and in the group row.
+    pub fn move_sub(&mut self, step: isize) {
+        let Some(id) = self.selected_sub().map(|s| s.id.clone()) else {
+            return;
+        };
+        let result = storage::modify_subscriptions(|subs| {
+            let from = subs.iter().position(|s| s.id == id);
+            let from = from.context("The subscription no longer exists")?;
+            let to = from.saturating_add_signed(step).min(subs.len() - 1);
+            subs.swap(from, to);
+            Ok(())
+        });
+        if self.check(result).is_some() {
+            self.reload_or_report();
+            let is_moved = |row: &TreeRow| {
+                row.server.is_none() && self.subscriptions.get(row.sub).is_some_and(|s| s.id == id)
+            };
+            self.sub_cursor.selected = self.sub_tree.iter().position(is_moved).unwrap_or(0);
         }
     }
 
@@ -1799,7 +1834,13 @@ impl App {
         let mut missing = Vec::new();
         if real {
             let absent = core_updater::absent_cores(&self.config);
-            missing = core_updater::missing_cores(&absent, &servers, &self.servers, &self.config);
+            missing = core_updater::missing_cores(
+                &absent,
+                &servers,
+                &self.servers,
+                &self.subscriptions,
+                &self.config,
+            );
         }
         let servers = self.put_off(servers, missing, fastest);
         if !servers.is_empty() {
@@ -1917,6 +1958,7 @@ impl App {
         self.testing_real = real;
         self.status = None;
         let config = self.config.clone();
+        let subs = self.subscriptions.clone();
         let quick = fastest.is_some();
         self.stop_test = Arc::default();
         let stop = self.stop_test.clone();
@@ -1931,7 +1973,7 @@ impl App {
                     let _ = tx.send(Msg::Notice(Err(e)));
                 }
             } else {
-                speed_test::tcp_ping_all(&servers, 3, 3000, report);
+                speed_test::tcp_ping_all(&servers, &subs, 3, 3000, report);
             }
             let _ = tx.send(Msg::LatencyDone);
         });
@@ -2453,6 +2495,16 @@ fn raw_config(text: &str) -> Option<(CoreType, serde_json::Value)> {
     }
     let is_xray = json["protocol"].is_string() || json["outbounds"].is_array();
     (is_xray && config_parser::parse(text).is_err()).then_some((CoreType::Xray, json))
+}
+
+/// Ids of the servers that were typed into the chain fields of a form.
+fn chain_ids(form: &Form, of: &str) -> Result<(Option<String>, Option<String>)> {
+    let id = |path, label| {
+        let query = form.changed(path).filter(|query| !query.is_empty());
+        let id = query.map(|query| storage::find_chain_server(query, of));
+        id.transpose().context(label)
+    };
+    Ok((id("via", "Connect through")?, id("exit", "Exit server")?))
 }
 
 #[cfg(test)]

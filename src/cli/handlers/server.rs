@@ -154,12 +154,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 bail!("The id of a server cannot be changed");
             }
             let profile = find(&server)?;
-            if field == "via" && !value.is_empty() {
-                let front = find(&value)?;
-                if front.id == profile.id || front.config_type == ConfigType::Group {
-                    bail!("'{}' cannot be used as a front server", front.label());
-                }
-                value = front.id;
+            if matches!(field.as_str(), "via" | "exit") && !value.is_empty() {
+                value = storage::find_chain_server(&value, &profile.id)?;
             }
             if field == "members" {
                 let names = value.split(',').map(str::trim).filter(|m| !m.is_empty());
@@ -302,7 +298,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     // The user may have connected or edited a server during the test
     let stored = storage::load_servers()?;
     let in_use = servers_in_use()?;
-    let mut dead = speed_test::dead_servers(&stored, &in_use);
+    let mut dead = speed_test::dead_servers(&stored, &storage::load_subscriptions()?, &in_use);
     dead.retain(|s| failed.contains_key(&s.id));
     let report = |removed: usize| {
         let as_json = |s: &&ProfileItem| {

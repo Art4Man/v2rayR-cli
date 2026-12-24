@@ -174,6 +174,9 @@ pub fn print_server_detail(server: &ProfileItem, usage: &traffic::Usage) {
     if let Some(ref via) = server.via {
         say!("Via:         {}", via);
     }
+    if let Some(ref exit) = server.exit {
+        say!("Exit:        {}", exit);
+    }
     if !server.members.is_empty() {
         say!("Members:     {}", server.members.len());
     }

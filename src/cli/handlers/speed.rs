@@ -56,7 +56,8 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                 process::stoppable(speed_test::real_delay_all(&servers, &config, false, report))
                     .await?;
             } else {
-                speed_test::tcp_ping_all(&servers, count, timeout, report);
+                let subs = storage::load_subscriptions()?;
+                speed_test::tcp_ping_all(&servers, &subs, count, timeout, report);
                 if !servers.iter().all(speed_test::supports_tcp_ping) {
                     say!("UDP servers do not answer TCP pings, test them with --real");
                 }

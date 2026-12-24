@@ -147,6 +147,8 @@ pub fn all(app: &App) -> Vec<Action> {
             "Edit",
             &format!("v2rayr sub set {id} <field> <value>"),
         );
+        add(&section, key('K'), "Move up", "");
+        add(&section, key('J'), "Move down", "");
         add(
             &section,
             key('x'),

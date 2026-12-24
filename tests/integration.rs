@@ -1008,3 +1008,49 @@ fn test_import_from_stdin() {
     }
     cleanup(&home);
 }
+
+#[test]
+fn test_subscription_with_several_addresses_headers_and_a_chain() {
+    use std::io::{Read, Write};
+    let home = create_test_home();
+    let first = serve_subscription(&["trojan://p@h:1#One\n", "trojan://p@h:1#One\n"]);
+    ok(&home, &["sub", "add", &first, "--remarks", "s"]);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = format!("http://{}/two", listener.local_addr().unwrap());
+    ok(&home, &["sub", "set", "s", "more_urls", &second]);
+    fails(&home, &["sub", "set", "s", "headers", "X-HWID: 7"]);
+    ok(&home, &["sub", "set", "s", "headers", r#"{"X-HWID": "7"}"#]);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        let length = stream.read(&mut request).unwrap();
+        let body = "trojan://p@h:1#One\ntrojan://p@h:2#Two\n";
+        let length_header = format!("Content-Length: {}", body.len());
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\n{length_header}\r\nConnection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+        String::from_utf8_lossy(&request[..length]).to_lowercase()
+    });
+    let updated = ok(&home, &["sub", "update"]);
+    assert!(updated.contains("2 servers"), "{updated}");
+    let request = server.join().unwrap();
+    assert!(request.contains("x-hwid: 7"), "{request}");
+
+    // One address is gone now, which must not cost its servers
+    let error = fails(&home, &["sub", "update"]);
+    assert!(error.contains("Address"), "{error}");
+    let servers = ok(&home, &["server", "list", "--output", "plain"]);
+    assert!(servers.contains("Two"), "{servers}");
+
+    ok(&home, &["import", "trojan://p@front.example:3#Front"]);
+    ok(&home, &["sub", "set", "s", "via", "Front"]);
+    let config = ok(&home, &["server", "config", "Two"]);
+    assert!(config.contains("dialerProxy") && config.contains("front.example"));
+    ok(&home, &["server", "rm", "Front"]);
+    let error = fails(&home, &["server", "config", "Two"]);
+    assert!(error.contains("no longer exists"), "{error}");
+    cleanup(&home);
+}

@@ -329,6 +329,8 @@ fn cores_accept_every_protocol_and_transport() {
     env.ok(&["server", "set", "1", "via", "3"]);
     env.ok(&["server", "set", "14", "via", "3"]);
     env.ok(&["server", "set", "17", "via", "20"]);
+    env.ok(&["server", "set", "14", "exit", "2"]);
+    env.ok(&["server", "set", "17", "exit", "22"]);
     env.ok(&["server", "set", "5", "mux_enabled", "true"]);
     env.ok(&["server", "set", "15", "mux_enabled", "true"]);
     for server in ["xray-group", "singbox-group", "1", "14", "17", "5", "15"] {
@@ -726,6 +728,21 @@ fn traffic_flows_through_real_servers() {
     env.ok(&["server", "set", "vmess", "via", "ss"]);
     env.ok(&["server", "set", "anytls", "via", "hy2"]);
     env.ok(&["server", "set", "hy2-pinned", "via", "ss"]);
+    for (group, member, via, exit) in [
+        ("three", "ws", "ss", "reality"),
+        ("three-singbox", "tuic", "hy2", "ws"),
+    ] {
+        env.ok(&["server", "group", group, "--members", member]);
+        env.ok(&["server", "set", group, "via", via]);
+        env.ok(&["server", "set", group, "exit", exit]);
+        let config = env.ok(&["server", "config", group]);
+        assert!(config.contains("front-front-proxy"), "{config}");
+    }
+    // Every hop counts: with a dead one behind it, a good server does not work
+    env.ok(&["server", "set", "ws", "exit", "broken"]);
+    let result = text(&env.run(&["speed", "ping", "ws", "--real", "--output", "json"]));
+    assert!(result.contains("\"delay_ms\": null"), "{result}");
+    env.ok(&["server", "set", "ws", "exit", ""]);
     for server in [
         "reality",
         "vmess",
@@ -733,6 +750,8 @@ fn traffic_flows_through_real_servers() {
         "hy2",
         "hy2-pinned",
         "anytls",
+        "three",
+        "three-singbox",
         "fastest-singbox",
     ] {
         env.ok(&["connect", server]);

@@ -7,7 +7,7 @@ use crate::services::speed_test::{Failure, TestResult};
 use crate::utils::fail::Fail;
 use crate::utils::paths;
 use crate::utils::text::short_id;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -193,6 +193,15 @@ pub fn modify_server<R>(id: &str, change: impl FnOnce(&mut ProfileItem) -> Resul
         existing.test_failed = false;
         change(existing)
     })
+}
+
+/// Id of a server that may be in the chain of the server, group or subscription `of`.
+pub fn find_chain_server(query: &str, of: &str) -> Result<String> {
+    let server = find_server(query)?;
+    if server.id == of || server.config_type == ConfigType::Group {
+        bail!("'{}' cannot be used in this chain", server.label());
+    }
+    Ok(server.id)
 }
 
 // --- Subscriptions ---

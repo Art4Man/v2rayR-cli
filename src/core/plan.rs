@@ -2,14 +2,25 @@ use crate::core::manager;
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::models::routing::{RoutingRule, RoutingRuleset, SERVER};
+use crate::models::subscription::SubItem;
 use crate::services::{app_logger, storage};
 use anyhow::{bail, Context, Result};
 
-/// One proxy server, optionally dialed through another one.
+/// One proxy server, optionally dialed through another one, and optionally with a last
+/// server that is dialed through it.
 #[derive(Debug, Clone)]
 pub struct Node {
     pub profile: ProfileItem,
     pub via: Option<ProfileItem>,
+    pub exit: Option<ProfileItem>,
+}
+
+impl Node {
+    /// From the server that talks to the sites to the one this computer talks to.
+    pub fn hops(&self) -> impl Iterator<Item = &ProfileItem> {
+        let hops = [self.exit.as_ref(), Some(&self.profile), self.via.as_ref()];
+        hops.into_iter().flatten()
+    }
 }
 
 /// Everything a config generator needs, with storage lookups already done.
@@ -122,24 +133,20 @@ impl Plan {
 
 pub fn build(profile: &ProfileItem, config: &AppConfig) -> Result<Plan> {
     let route = active_route(config)?;
-    let needs_others = profile.config_type == ConfigType::Group
-        || profile.via.is_some()
-        || !route.server_ids().is_empty();
-    let servers = match needs_others {
-        true => storage::load_servers()?,
-        false => Vec::new(),
-    };
-    with_route(profile, &servers, config.core.default_core, route)
+    let servers = storage::load_servers()?;
+    let subs = storage::load_subscriptions()?;
+    with_route(profile, &servers, &subs, config.core.default_core, route)
 }
 
 fn with_route(
     profile: &ProfileItem,
     servers: &[ProfileItem],
+    subs: &[SubItem],
     default_core: CoreType,
     mut route: Route,
 ) -> Result<Plan> {
-    let default_core = preferred_core(profile, servers, default_core, &route);
-    let (core, nodes) = resolve(profile, servers, default_core)?;
+    let default_core = preferred_core(profile, servers, subs, default_core, &route);
+    let (core, nodes) = resolve(profile, servers, subs, default_core)?;
     let mut targets = Vec::new();
     let mut warnings = Vec::new();
     let ids: Vec<String> = route.server_ids().into_iter().map(String::from).collect();
@@ -149,7 +156,7 @@ fn with_route(
         if id != profile.id {
             let nodes = found
                 .context("the server no longer exists")
-                .and_then(|server| target_nodes(server, servers, core));
+                .and_then(|server| target_nodes(server, servers, subs, core));
             match nodes {
                 Ok(nodes) => {
                     targets.push(Target { tag, nodes });
@@ -180,6 +187,7 @@ fn with_route(
 pub fn preferred_core(
     profile: &ProfileItem,
     servers: &[ProfileItem],
+    subs: &[SubItem],
     default_core: CoreType,
     route: &Route,
 ) -> CoreType {
@@ -192,12 +200,12 @@ pub fn preferred_core(
         _ => CoreType::Singbox,
     };
     let unusable = |default: &CoreType| {
-        let Ok((core, _)) = resolve(profile, servers, *default) else {
+        let Ok((core, _)) = resolve(profile, servers, subs, *default) else {
             return usize::MAX;
         };
         let targets = servers.iter().filter(|s| ids.contains(&s.id.as_str()));
         targets
-            .filter(|s| s.id != profile.id && target_nodes(s, servers, core).is_err())
+            .filter(|s| s.id != profile.id && target_nodes(s, servers, subs, core).is_err())
             .count()
     };
     let best = [default_core, other].into_iter().min_by_key(unusable);
@@ -207,6 +215,7 @@ pub fn preferred_core(
 fn target_nodes(
     server: &ProfileItem,
     servers: &[ProfileItem],
+    subs: &[SubItem],
     core: CoreType,
 ) -> Result<Vec<Node>> {
     let mut server = server.clone();
@@ -214,7 +223,7 @@ fn target_nodes(
         // Leaves out the members that need the other core
         server.core_override = Some(core);
     }
-    let (needed, nodes) = resolve(&server, servers, core)?;
+    let (needed, nodes) = resolve(&server, servers, subs, core)?;
     if needed != core {
         bail!("it needs {} and the connection uses {}", needed, core);
     }
@@ -264,17 +273,18 @@ pub fn group_members<'a>(group: &ProfileItem, servers: &'a [ProfileItem]) -> Vec
 pub fn resolve(
     profile: &ProfileItem,
     servers: &[ProfileItem],
+    subs: &[SubItem],
     default_core: CoreType,
 ) -> Result<(CoreType, Vec<Node>)> {
     if profile.config_type != ConfigType::Group {
-        let node = make_node(profile, servers)?;
+        let node = make_node(profile, None, servers, subs)?;
         let core = node_core(&node, default_core)?;
         return Ok((core, vec![node]));
     }
 
     let mut candidates = Vec::new();
     for member in group_members(profile, servers) {
-        let node = make_node(member, servers)?;
+        let node = make_node(member, Some(profile), servers, subs)?;
         let as_xray = node_core(&node, CoreType::Xray);
         let as_singbox = node_core(&node, CoreType::Singbox);
         if let (Ok(a), Ok(b)) = (as_xray, as_singbox) {
@@ -316,42 +326,69 @@ pub fn resolve(
     Ok((core, nodes))
 }
 
-fn make_node(profile: &ProfileItem, servers: &[ProfileItem]) -> Result<Node> {
-    let via = match &profile.via {
-        None => None,
-        Some(id) => {
-            let front = servers.iter().find(|s| &s.id == id).with_context(|| {
-                format!("Front server of '{}' no longer exists", profile.label())
-            })?;
-            if front.id == profile.id || front.config_type == ConfigType::Group {
-                bail!("'{}' cannot be used as a front server", front.label());
-            }
-            Some(front.clone())
+/// Ids of the servers before and after `profile`: its own setting, or else the one of the
+/// group it is used in, or else the one of its subscription.
+pub fn chain<'a>(
+    profile: &'a ProfileItem,
+    group: Option<&'a ProfileItem>,
+    subs: &'a [SubItem],
+) -> (Option<&'a String>, Option<&'a String>) {
+    let sub_id = profile.subscription_id.as_ref();
+    let sub = subs.iter().find(|s| Some(&s.id) == sub_id);
+    // The chain servers may be members or in the subscription themselves
+    let other = |id: &&String| **id != profile.id;
+    let via = profile.via.as_ref();
+    let via = via.or_else(|| group?.via.as_ref());
+    let exit = profile.exit.as_ref();
+    let exit = exit.or_else(|| group?.exit.as_ref());
+    (
+        via.or_else(|| sub?.via.as_ref()).filter(other),
+        exit.or_else(|| sub?.exit.as_ref()).filter(other),
+    )
+}
+
+fn make_node(
+    profile: &ProfileItem,
+    group: Option<&ProfileItem>,
+    servers: &[ProfileItem],
+    subs: &[SubItem],
+) -> Result<Node> {
+    let find = |id: Option<&String>, what: &str| -> Result<Option<ProfileItem>> {
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let server = servers.iter().find(|s| s.id == *id).with_context(|| {
+            format!(
+                "The {} server of '{}' no longer exists. Choose another one where it was set: \
+                 the server, its group or its subscription",
+                what,
+                profile.label()
+            )
+        })?;
+        if server.config_type == ConfigType::Group {
+            bail!("The group '{}' cannot be part of a chain", server.label());
         }
+        Ok(Some(server.clone()))
     };
+    let (via, exit) = chain(profile, group, subs);
     Ok(Node {
         profile: profile.clone(),
-        via,
+        via: find(via, "front")?,
+        exit: find(exit, "exit")?,
     })
 }
 
 fn node_core(node: &Node, default_core: CoreType) -> Result<CoreType> {
-    let core = node.profile.effective_core(default_core);
-    let Some(via) = &node.via else {
-        return Ok(core);
-    };
-    if via.effective_core(core) == core {
-        return Ok(core);
-    }
-    let core = via.effective_core(default_core);
-    if node.profile.effective_core(core) == core {
-        return Ok(core);
-    }
-    bail!(
-        "'{}' and its front server '{}' need different cores",
-        node.profile.label(),
-        via.label()
-    )
+    let runs = |core: &CoreType| node.hops().all(|h| h.effective_core(*core) == *core);
+    let wanted = [Some(&node.profile), node.via.as_ref(), node.exit.as_ref()];
+    let mut wanted = wanted
+        .into_iter()
+        .flatten()
+        .map(|hop| hop.effective_core(default_core));
+    wanted.find(runs).with_context(|| {
+        let names: Vec<String> = node.hops().map(|h| format!("'{}'", h.label())).collect();
+        format!("The chain {} needs different cores", names.join(", "))
+    })
 }
 
 #[cfg(test)]
@@ -375,7 +412,7 @@ mod tests {
         ];
         let mut group = server(ConfigType::Group);
         group.members = servers.iter().map(|s| s.id.clone()).collect();
-        let (core, nodes) = resolve(&group, &servers, CoreType::Xray).unwrap();
+        let (core, nodes) = resolve(&group, &servers, &[], CoreType::Xray).unwrap();
         assert_eq!(core, CoreType::Singbox);
         assert_eq!(nodes.len(), 3);
     }
@@ -396,7 +433,7 @@ mod tests {
                 last: last.to_string(),
                 domain_strategy: "AsIs".to_string(),
             };
-            with_route(&connected, &servers, CoreType::Xray, route).unwrap()
+            with_route(&connected, &servers, &[], CoreType::Xray, route).unwrap()
         };
 
         let one = plan(vec![to(&hysteria), to(&hysteria)], "direct");
@@ -422,9 +459,49 @@ mod tests {
         let mut exit = server(ConfigType::VLESS);
         exit.via = Some(front.id.clone());
         let servers = vec![front, exit.clone()];
-        let (core, _) = resolve(&exit, &servers, CoreType::Xray).unwrap();
+        let (core, _) = resolve(&exit, &servers, &[], CoreType::Xray).unwrap();
         assert_eq!(core, CoreType::Singbox);
         exit.network = Network::Xhttp;
-        assert!(resolve(&exit, &servers, CoreType::Xray).is_err());
+        assert!(resolve(&exit, &servers, &[], CoreType::Xray).is_err());
+    }
+
+    #[test]
+    fn the_closest_setting_decides_the_chain() {
+        let named = |name: &str| {
+            let mut s = server(ConfigType::VLESS);
+            s.id = name.into();
+            s.subscription_id = Some("sub".into());
+            s
+        };
+        let mut own = named("own");
+        own.via = Some("b".into());
+        let mut servers = vec![named("a"), named("b"), named("c"), named("plain"), own];
+        let mut sub = SubItem::new("https://s".into(), "s".into());
+        sub.id = "sub".into();
+        sub.via = Some("a".into());
+        sub.exit = Some("c".into());
+        let subs = [sub];
+        let hops = |profile: &ProfileItem, servers: &[ProfileItem]| -> Vec<String> {
+            let (_, nodes) = resolve(profile, servers, &subs, CoreType::Xray).unwrap();
+            let ids = |n: &Node| n.hops().map(|h| h.id.clone()).collect::<Vec<_>>().join("<");
+            nodes.iter().map(ids).collect()
+        };
+        // The chain servers are in the subscription themselves and must not dial themselves
+        for (index, expected) in ["c<a", "c<b<a", "c<a", "c<plain<a", "c<own<b"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(hops(&servers[index], &servers), [expected]);
+        }
+
+        let mut group = server(ConfigType::Group);
+        group.members = vec!["plain".into(), "own".into()];
+        group.via = Some("c".into());
+        group.exit = Some("a".into());
+        assert_eq!(hops(&group, &servers), ["a<plain<c", "a<own<b"]);
+
+        // Never quietly without the hop the user asked for
+        servers.remove(0);
+        assert!(resolve(&servers[2], &servers, &subs, CoreType::Xray).is_err());
     }
 }

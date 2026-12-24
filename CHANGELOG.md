@@ -9,6 +9,9 @@
 - A route remembers the address its rules came from. `u` in the list of routes or `routing update` loads them again, and `--url` or "Update address" in its settings sets the address.
 - Rules can be imported into a route you have: `Ctrl+V` in its rules, or `routing import --into <name>`, with `--append` to keep its own rules.
 - The list of routes can be put in order: `J` and `K`, or `routing move`.
+- A chain for a whole subscription or group: `via` is a server before all of its servers, `exit` one behind them. Single servers can have an `exit` too.
+- Subscriptions can have several addresses, HTTP headers of their own, and a note.
+- `J` and `K` move a subscription in the terminal app.
 
 ### Changed
 

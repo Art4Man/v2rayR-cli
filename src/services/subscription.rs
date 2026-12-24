@@ -42,15 +42,30 @@ async fn fetch_subscription(
 ) -> Result<(Vec<ProfileItem>, Option<Usage>)> {
     let configured = storage::load_config()?.inbound.socks_port;
     let attempts = route.attempts(manager::socks_port(), configured);
-    let (content, usage) = download(sub, &attempts).await?;
-    let servers = parse_subscription_content(&content, &sub.id, sub.filter.as_deref())?;
+    let (mut contents, mut usage) = (Vec::new(), None);
+    let several = !sub.more_urls.is_empty();
+    // One missing part fails the update, or its servers would be removed
+    for (i, url) in sub.addresses().enumerate() {
+        let answer = download(sub, url, &attempts).await;
+        let (content, told) = match answer {
+            Err(e) if several => return Err(e.context(format!("Address {}", i + 1))),
+            answer => answer?,
+        };
+        contents.push(content);
+        usage = usage.or(told);
+    }
+    let servers = parse_subscription_content(&contents, &sub.id, sub.filter.as_deref())?;
     Ok((servers, usage))
 }
 
-async fn download(sub: &SubItem, attempts: &[Option<u16>]) -> Result<(String, Option<Usage>)> {
+async fn download(
+    sub: &SubItem,
+    url: &str,
+    attempts: &[Option<u16>],
+) -> Result<(String, Option<Usage>)> {
     let mut reasons = Vec::new();
     for proxy_port in attempts {
-        match request(sub, *proxy_port).await {
+        match request(sub, url, *proxy_port).await {
             Ok(answer) => return Ok(answer),
             Err(e) => {
                 let way = match proxy_port {
@@ -64,14 +79,16 @@ async fn download(sub: &SubItem, attempts: &[Option<u16>]) -> Result<(String, Op
     bail!("Failed to fetch the subscription {}", reasons.join("; "))
 }
 
-async fn request(sub: &SubItem, proxy_port: Option<u16>) -> Result<(String, Option<Usage>)> {
-    let mut request = http::client(proxy_port)?
+async fn request(
+    sub: &SubItem,
+    url: &str,
+    proxy_port: Option<u16>,
+) -> Result<(String, Option<Usage>)> {
+    let request = http::client(proxy_port)?
         .timeout(Duration::from_secs(60))
         .build()?
-        .get(&sub.url);
-    if let Some(agent) = sub.user_agent.as_deref().filter(|a| !a.is_empty()) {
-        request = request.header(reqwest::header::USER_AGENT, agent);
-    }
+        .get(url)
+        .headers(sub.request_headers()?);
     let answer = async {
         let response = request.send().await?.error_for_status()?;
         let usage = response.headers().get("subscription-userinfo");
@@ -84,9 +101,10 @@ async fn request(sub: &SubItem, proxy_port: Option<u16>) -> Result<(String, Opti
         .map_err(|e: reqwest::Error| e.without_url().into())
 }
 
-/// Parse subscription content: share links (plain or base64) or a JSON config.
-pub fn parse_subscription_content(
-    content: &str,
+/// Parse what the addresses of a subscription returned: share links (plain or base64) or a
+/// JSON config each. A server that several of them offer is only taken once.
+fn parse_subscription_content(
+    contents: &[String],
     subscription_id: &str,
     filter: Option<&str>,
 ) -> Result<Vec<ProfileItem>> {
@@ -95,7 +113,19 @@ pub fn parse_subscription_content(
         .map(regex::Regex::new)
         .transpose()
         .context("Invalid filter regex")?;
-    let (mut profiles, _) = config_parser::parse(content)?;
+    let mut profiles: Vec<ProfileItem> = Vec::new();
+    for (i, content) in contents.iter().enumerate() {
+        let (mut more, _) = match config_parser::parse(content) {
+            Err(e) if contents.len() > 1 => return Err(e.context(format!("Address {}", i + 1))),
+            parsed => parsed?,
+        };
+        let known = &profiles;
+        more.retain(|new| {
+            let same = |p: &ProfileItem| p.remarks == new.remarks && p.same_endpoint(new);
+            !known.iter().any(same)
+        });
+        profiles.extend(more);
+    }
     let found = profiles.len();
     profiles.retain(|p| filter.as_ref().is_none_or(|re| re.is_match(&p.remarks)));
     if profiles.is_empty() {
@@ -288,6 +318,7 @@ fn merge(servers: &mut Vec<ProfileItem>, mut fetched: Vec<ProfileItem>, sub_id: 
         new.id = std::mem::take(&mut previous.id);
         new.core_override = previous.core_override;
         new.via = previous.via.take();
+        new.exit = previous.exit.take();
         new.mux_enabled |= previous.mux_enabled;
         new.mux_concurrency = new.mux_concurrency.or(previous.mux_concurrency);
         new.created_at = previous.created_at;
@@ -459,8 +490,8 @@ mod tests {
 
         let sub = SubItem::new(format!("http://{address}/secret"), "s".into());
         let routes = [Some(closed), None];
-        assert_eq!(download(&sub, &routes).await.unwrap().0, "body");
-        let error = format!("{:#}", download(&sub, &routes).await.unwrap_err());
+        assert_eq!(download(&sub, &sub.url, &routes).await.unwrap().0, "body");
+        let error = format!("{:#}", download(&sub, &sub.url, &routes).await.unwrap_err());
         assert!(error.contains("through the proxy: "), "{error}");
         assert!(error.contains("directly: "), "{error}");
         assert!(error.contains("403"), "{error}");
@@ -469,9 +500,18 @@ mod tests {
 
     #[test]
     fn rejects_pages_without_servers() {
-        assert!(parse_subscription_content("<html>blocked</html>", "s", None).is_err());
-        assert!(parse_subscription_content("trojan://p@h:1#US", "s", Some("DE")).is_err());
-        let ok = parse_subscription_content("trojan://p@h:1#DE", "s", Some("DE")).unwrap();
+        let parse = |contents: &[&str], filter| {
+            let contents: Vec<String> = contents.iter().map(|c| c.to_string()).collect();
+            parse_subscription_content(&contents, "s", filter)
+        };
+        assert!(parse(&["<html>blocked</html>"], None).is_err());
+        assert!(parse(&["trojan://p@h:1#US"], Some("DE")).is_err());
+        let ok = parse(&["trojan://p@h:1#DE"], Some("DE")).unwrap();
         assert_eq!(ok[0].subscription_id.as_deref(), Some("s"));
+
+        let both = ["trojan://p@h:1#DE", "trojan://p@h:1#DE\ntrojan://p@i:1#DE"];
+        assert_eq!(parse(&both, None).unwrap().len(), 2);
+        let error = parse(&[both[0], "<html>"], None).unwrap_err();
+        assert!(format!("{error:#}").starts_with("Address 2"), "{error:#}");
     }
 }
