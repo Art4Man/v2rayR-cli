@@ -42,7 +42,7 @@ Errors have the same form everywhere:
 | Code | Meaning | `error.code` |
 |---|---|---|
 | 0 | Works | |
-| 1 | Any other error | `error`, `fetch_failed` |
+| 1 | Any other error | `error`, `fetch_failed`, `in_use` (disconnect before removing it), `already_exists` |
 | 2 | Wrong command line | |
 | 3 | Not connected | `not_connected`, `restarting` |
 | 4 | No traffic gets through | `no_traffic`, `no_answer` |

@@ -6,6 +6,7 @@ use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
 use crate::services::{config_parser, speed_test, storage};
+use crate::utils::fail::Fail;
 use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
 use anyhow::{bail, Result};
@@ -136,6 +137,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 .iter()
                 .map(|q| find(q))
                 .collect::<Result<Vec<ProfileItem>>>()?;
+            refuse_in_use(&found)?;
             let ids: Vec<String> = found.iter().map(|s| s.id.clone()).collect();
             storage::remove_servers(&ids)?;
             for server in found {
@@ -330,6 +332,22 @@ fn servers_in_use() -> Result<Vec<String>> {
     let connected = SessionInfo::load().map(|s| s.server_id);
     let active = storage::load_config()?.general.active_server_id;
     Ok(connected.into_iter().chain(active).collect())
+}
+
+/// The connection would go on, but could never be made again.
+pub fn refuse_in_use(servers: &[ProfileItem]) -> Result<()> {
+    manager::cleanup_after_crash();
+    let used = SessionInfo::load().map(|s| s.server_id);
+    match servers.iter().find(|s| Some(&s.id) == used.as_ref()) {
+        Some(server) => Err(Fail::new(
+            "in_use",
+            1,
+            format!("'{}' is connected, so nothing was removed", server.label()),
+            "v2rayr disconnect",
+        )
+        .into()),
+        None => Ok(()),
+    }
 }
 
 async fn confirm(question: &str) -> Result<bool> {

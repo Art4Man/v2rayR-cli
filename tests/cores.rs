@@ -729,6 +729,10 @@ fn traffic_flows_through_real_servers() {
         }
     }
 
+    let refused = env.run(&["server", "rm", "ws", "fastest-singbox"]);
+    assert!(text(&refused).contains("is connected"), "{refused:?}");
+    assert!(servers(&env).iter().any(|s| s["remarks"] == "ws"));
+
     let connected = env.ok(&["connect", "--fastest"]);
     assert!(connected.contains("The server works"), "{connected}");
     assert!(!connected.contains("'broken'"), "{connected}");

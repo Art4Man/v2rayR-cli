@@ -1,4 +1,5 @@
 use crate::cli::app::SubCommands;
+use crate::cli::handlers::server::refuse_in_use;
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::subscription::SubItem;
@@ -61,6 +62,9 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
 
         SubCommands::Rm { sub: query } => {
             let sub = storage::find_subscription(&query)?;
+            let mut servers = storage::load_servers()?;
+            servers.retain(|s| s.subscription_id.as_ref() == Some(&sub.id));
+            refuse_in_use(&servers)?;
             storage::remove_subscription(&sub.id)?;
             say!("Subscription removed: {} (and its servers)", sub.remarks);
         }
