@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `server prune` says which servers it could not test the second time, and why. They are kept.
+
 ## 0.5.0 - 2026-12-25
 
 ### Added
