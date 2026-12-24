@@ -90,7 +90,6 @@ pub const ADVANCED: &[(&str, &[Setting])] = &[
         setting("Core log level", "core.log_level", LOG_LEVELS, "How much Xray and sing-box write to their log."),
         setting("Xray path", "core.xray_path", NO_CHOICE, "Your own Xray program. Empty: the one from the Updates tab."),
         setting("sing-box path", "core.singbox_path", NO_CHOICE, "Your own sing-box program. Empty: the one from the Updates tab."),
-        setting("Count traffic", "core.enable_stats_api", BOOL, "Needed for the speed at the top right."),
         setting("Stats port", "core.stats_api_port", NO_CHOICE, "Local port the traffic counters are read from."),
     ]),
     ("DNS", &[

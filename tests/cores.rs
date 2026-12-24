@@ -274,7 +274,6 @@ fn cores_accept_every_protocol_and_transport() {
         ("inbound.allow_lan", "true"),
         ("inbound.lan_password", "secret"),
         ("inbound.dest_override", "http,tls,quic,fakedns"),
-        ("core.enable_stats_api", "true"),
         ("dns.remote_dns", "tls://1.1.1.1"),
         ("dns.direct_dns", "https://dns.alidns.com/dns-query"),
         ("dns.bootstrap_dns", "223.5.5.5"),

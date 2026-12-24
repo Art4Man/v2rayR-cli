@@ -13,6 +13,11 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
             output::print_json(&config);
         }
 
+        // Scripts written for 0.2 may still set it
+        ConfigCommands::Set { key, .. } if key == "core.enable_stats_api" => {
+            say!("{} is no longer needed: traffic is always counted", key);
+        }
+
         ConfigCommands::Set { key, value } => {
             let path = match key.as_str() {
                 "routing.mode" => "routing.routing_mode",

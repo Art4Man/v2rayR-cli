@@ -46,7 +46,6 @@ A running connection keeps the settings it was started with until you reconnect.
 | `core.log_level` | `warning` | **Core log level.** How much Xray and sing-box write to their log. Values: `debug`, `info`, `warning`, `error`, `none`. |
 | `core.xray_path` | none | **Xray path.** Your own Xray program. Empty: the one from the Updates tab. |
 | `core.singbox_path` | none | **sing-box path.** Your own sing-box program. Empty: the one from the Updates tab. |
-| `core.enable_stats_api` | `false` | **Count traffic.** Needed for the speed at the top right. Values: `false`, `true`. |
 | `core.stats_api_port` | `10085` | **Stats port.** Local port the traffic counters are read from. |
 
 ## DNS

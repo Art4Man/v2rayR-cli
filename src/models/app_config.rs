@@ -64,9 +64,7 @@ impl AppConfig {
         }
         let mut ports = vec![self.inbound.socks_port, self.inbound.http_port];
         ports.extend(self.inbound.lan_login_port());
-        if self.core.enable_stats_api {
-            ports.push(self.core.stats_api_port);
-        }
+        ports.push(self.core.stats_api_port);
         for (i, port) in ports.iter().enumerate() {
             if *port == 0 || ports[..i].contains(port) {
                 anyhow::bail!("The SOCKS, HTTP, LAN and stats ports must be different and not 0");
@@ -141,7 +139,8 @@ pub struct CoreConfig {
     pub singbox_path: Option<String>,
     #[serde(default = "default_log_level")]
     pub log_level: String,
-    #[serde(default)]
+    /// Not a setting: `manager::connect` turns it on when the port is free
+    #[serde(skip)]
     pub enable_stats_api: bool,
     #[serde(default = "default_stats_port")]
     pub stats_api_port: u16,

@@ -277,6 +277,13 @@ fn test_server_add_and_remove() {
 fn test_config_set_and_reset() {
     let home = create_test_home();
 
+    // The traffic counter listens there
+    let clash = run_with_home(&home, &["config", "set", "inbound.socks_port", "10085"]);
+    assert!(!clash.status.success());
+    // Was a setting in 0.2
+    let old = run_with_home(&home, &["config", "set", "core.enable_stats_api", "true"]);
+    assert!(old.status.success());
+
     let set_output = run_with_home(&home, &["config", "set", "inbound.socks_port", "1080"]);
     assert!(set_output.status.success());
 
