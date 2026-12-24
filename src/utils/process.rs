@@ -49,6 +49,11 @@ fn parse_pid_file(content: &str) -> Option<(String, u32, String)> {
 pub fn running(pid_file: &Path) -> Option<Running> {
     let content = std::fs::read_to_string(pid_file).ok()?;
     if let Some((label, pid, expected)) = parse_pid_file(&content) {
+        // Anything but an exact match is left to the slower check
+        #[cfg(any(target_os = "macos", windows))]
+        if kernel_name_of(pid).as_ref() == Some(&expected) {
+            return Some(Running { label, pid });
+        }
         if name_of(pid).is_some_and(|actual| same_name(&actual, &expected)) {
             return Some(Running { label, pid });
         }
@@ -81,6 +86,32 @@ fn name_of(pid: u32) -> Option<String> {
     field("Name:")
 }
 
+/// The name macOS keeps for a live process. Costs one system call, `ps` a whole process.
+#[cfg(target_os = "macos")]
+fn kernel_name_of(pid: u32) -> Option<String> {
+    #[repr(C)]
+    struct ShortInfo {
+        ids: [u32; 4],
+        name: [u8; 16],
+        rest: [u32; 8],
+    }
+    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    let size = std::mem::size_of::<ShortInfo>() as i32;
+    let mut info = ShortInfo {
+        ids: [0; 4],
+        name: [0; 16],
+        rest: [0; 8],
+    };
+    let pointer = std::ptr::from_mut(&mut info).cast();
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: the kernel writes at most `size` bytes, and any bytes are a valid ShortInfo
+    if unsafe { libc::proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, pointer, size) } != size {
+        return None;
+    }
+    let name = info.name.split(|byte| *byte == 0).next()?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
 #[cfg(all(unix, not(target_os = "linux")))]
 fn name_of(pid: u32) -> Option<String> {
     let out = Command::new("ps")
@@ -93,6 +124,36 @@ fn name_of(pid: u32) -> Option<String> {
         return None;
     }
     Some(path.trim().rsplit('/').next()?.to_string())
+}
+
+/// File name of a live process, without starting `tasklist`. `None` if it may not be looked at.
+#[cfg(windows)]
+fn kernel_name_of(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let (mut path, mut length, mut exit_code) = ([0u16; 1024], 1024, 0);
+    // SAFETY: the handle is checked and closed once, `length` is the size of `path`
+    let is_alive = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let is_alive = GetExitCodeProcess(process, &mut exit_code) != 0
+            && exit_code == STILL_ACTIVE as u32
+            && QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                path.as_mut_ptr(),
+                &mut length,
+            ) != 0;
+        CloseHandle(process);
+        is_alive
+    };
+    let path = String::from_utf16_lossy(&path[..length as usize]);
+    Some(path.rsplit('\\').next()?.to_string()).filter(|_| is_alive)
 }
 
 #[cfg(windows)]
@@ -273,5 +334,32 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         write_pid_file(&file, "xray", std::process::id(), &me).unwrap();
         assert_eq!(running(&file).unwrap().pid, std::process::id());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_kernel_knows_names_of_live_processes_only() {
+        let mut child = Command::new("ping")
+            .args(["-n", "9", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let name = kernel_name_of(child.id()).unwrap();
+        assert!(name.eq_ignore_ascii_case("ping.exe"), "{}", name);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // `child` still holds the handle, so the ended process can be looked at
+        assert_eq!(kernel_name_of(child.id()), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_kernel_knows_names_of_live_processes_only() {
+        let mut child = Command::new("/bin/sleep").arg("9").spawn().unwrap();
+        assert_eq!(kernel_name_of(child.id()).as_deref(), Some("sleep"));
+        child.kill().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(kernel_name_of(child.id()), None, "a zombie");
+        child.wait().unwrap();
     }
 }
