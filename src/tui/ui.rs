@@ -601,6 +601,9 @@ fn delay(app: &App, server: &ProfileItem) -> (String, Color) {
         return ("failed".to_string(), Color::Red);
     }
     let Some(ms) = server.latency else {
+        if let Some(ms) = app.port_pings.get(&server.id) {
+            return (format!("port {} ms", ms), Color::DarkGray);
+        }
         return match server.config_type {
             ConfigType::Group => ("group".to_string(), Color::DarkGray),
             _ => ("not tested".to_string(), Color::DarkGray),

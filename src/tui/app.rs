@@ -287,7 +287,11 @@ pub struct App {
     traffic_generation: Arc<AtomicU64>,
     /// Test results that are not a number: running, timeout, or an error
     pub test_notes: HashMap<String, String>,
+    /// Servers whose port answered, for those without a real delay
+    pub port_pings: HashMap<String, u32>,
     testing: Option<Vec<(String, TestResult)>>,
+    /// Whether the running test uses the servers, not only their ports
+    testing_real: bool,
     testing_total: usize,
     /// Whether download speeds are being measured
     measuring: bool,
@@ -450,7 +454,9 @@ impl App {
             traffic: Traffic::default(),
             traffic_generation: Arc::default(),
             test_notes: HashMap::new(),
+            port_pings: HashMap::new(),
             testing: None,
+            testing_real: false,
             testing_total: 0,
             measuring: false,
             stop_test: Arc::default(),
@@ -1632,6 +1638,7 @@ impl App {
         }
         self.testing = Some(Vec::with_capacity(servers.len()));
         self.testing_total = servers.len();
+        self.testing_real = real;
         self.status = None;
         let config = self.config.clone();
         let quick = self.connect_fastest.is_some();
@@ -1728,7 +1735,9 @@ impl App {
         match &result {
             Ok(ms) => {
                 self.test_notes.remove(&id);
-                if let Some(&index) = self.server_index.get(&id) {
+                if !self.testing_real {
+                    self.port_pings.insert(id.clone(), *ms);
+                } else if let Some(&index) = self.server_index.get(&id) {
                     self.servers[index].latency = Some(*ms);
                 }
             }
@@ -1744,7 +1753,7 @@ impl App {
     fn handle_latency_done(&mut self) {
         let results = self.testing.take().unwrap_or_default();
         self.test_notes.retain(|_, note| note != "...");
-        let saved = storage::save_latencies(&results);
+        let saved = storage::save_latencies(&results, self.testing_real);
         if self.check(saved).is_some() {
             self.reload_or_report();
         }
@@ -1761,6 +1770,9 @@ impl App {
             [(id, result)] => {
                 let name = self.server(id).map(ProfileItem::label).unwrap_or_default();
                 let text = match result {
+                    Ok(ms) if !self.testing_real => {
+                        format!("the port answers in {} ms. p tests the server", ms)
+                    }
                     Ok(ms) => format!("works, {} ms", ms),
                     Err(e) => e.to_string(),
                 };
@@ -1768,7 +1780,14 @@ impl App {
             }
             _ => {
                 let ok = results.iter().filter(|r| r.1.is_ok()).count();
-                self.notify(format!("{} of {} servers answered", ok, results.len()));
+                self.notify(match self.testing_real {
+                    true => format!("{} of {} servers answered", ok, results.len()),
+                    false => format!(
+                        "{} of {} ports answered. P tests the servers",
+                        ok,
+                        results.len()
+                    ),
+                });
             }
         }
     }

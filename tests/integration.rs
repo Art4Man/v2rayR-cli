@@ -766,6 +766,11 @@ fn test_failed_servers_and_sorting() {
     assert!(list().lines().next().unwrap().contains("Alive"));
     assert!(run(&["server", "sort", "default"]).status.code() == Some(2));
 
+    // An open port says nothing about the delay of the server
+    run(&["server", "set", "Alive", "latency", "987"]);
+    run(&["speed", "ping"]);
+    assert!(list().contains("987ms"), "{}", list());
+
     // An edit may have repaired it
     run(&["server", "set", "dead", "port", "1"]);
     assert!(!list().contains("failed"), "{}", list());

@@ -60,9 +60,10 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
                 if !servers.iter().all(speed_test::supports_tcp_ping) {
                     say!("UDP servers do not answer TCP pings, test them with --real");
                 }
+                say!("Only the ports were tested, so these times are not kept. --real tests the servers");
             }
             let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
-            storage::save_latencies(&results)?;
+            storage::save_latencies(&results, real)?;
             let as_json = |(id, result): &(String, TestResult)| {
                 let name = servers.iter().find(|s| s.id == *id).map(|s| s.label());
                 let error = result.as_ref().err().map(ToString::to_string);

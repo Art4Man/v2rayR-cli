@@ -48,7 +48,7 @@ v2rayr speed ping --all --real             # only test, do not connect
 | Test | Command | What it tells you |
 |---|---|---|
 | Real delay | `speed ping --real` | A page opened through the server. The one that counts |
-| TCP ping | `speed ping` | The port answers. The server may still not work |
+| TCP ping | `speed ping` | The port answers. The server may still not work, so the time is shown but not kept |
 | Download | `speed test <server>` | Speed in MB/s |
 
 > [!WARNING]

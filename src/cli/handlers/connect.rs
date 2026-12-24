@@ -530,7 +530,7 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
     let results = process::stoppable(speed_test::real_delays(&servers, &config, true)).await?;
     let fastest = speed_test::fastest(&results);
     let reason = results.iter().find_map(|(_, r)| r.as_ref().err().cloned());
-    storage::save_latencies(&speed_test::by_id(&servers, results))?;
+    storage::save_latencies(&speed_test::by_id(&servers, results), true)?;
     let Some((delay, index)) = fastest else {
         if monitor::is_offline() {
             let message = "This computer has no internet. Nothing was changed";

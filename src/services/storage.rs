@@ -109,8 +109,9 @@ pub fn dedupe_servers(keep_id: Option<&str>) -> Result<Vec<String>> {
 }
 
 /// Stores the results of one test. When nobody answered, this computer is probably offline
-/// and the servers are not called dead.
-pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
+/// and the servers are not called dead. Without `real` only ports were tested: a closed one
+/// is a failure, but an open one says nothing about the delay of the server.
+pub fn save_latencies(results: &[(String, TestResult)], real: bool) -> Result<()> {
     let online = results.iter().any(|(_, result)| result.is_ok());
     if !online && monitor::is_offline() {
         return Ok(());
@@ -121,6 +122,7 @@ pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
     modify_servers(|servers| {
         for server in servers.iter_mut() {
             match results.get(server.id.as_str()) {
+                Some(Ok(_)) if !real => {}
                 Some(Ok(ms)) => {
                     server.latency = Some(*ms);
                     server.tested_at = now;

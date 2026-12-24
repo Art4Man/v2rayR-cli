@@ -262,7 +262,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         }
     }
     let tested = results.len();
-    storage::save_latencies(&speed_test::by_id(&servers, results))?;
+    storage::save_latencies(&speed_test::by_id(&servers, results), true)?;
 
     if !untested.is_empty() {
         say!("Not tested, so they are kept:");
