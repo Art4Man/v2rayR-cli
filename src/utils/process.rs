@@ -153,7 +153,8 @@ fn kernel_name_of(pid: u32) -> Option<String> {
         is_alive
     };
     let path = String::from_utf16_lossy(&path[..length as usize]);
-    Some(path.rsplit('\\').next()?.to_string()).filter(|_| is_alive)
+    let name = path.rsplit('\\').next()?;
+    is_alive.then(|| name.to_string())
 }
 
 #[cfg(windows)]
