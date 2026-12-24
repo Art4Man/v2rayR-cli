@@ -135,7 +135,31 @@ pub fn build(profile: &ProfileItem, config: &AppConfig) -> Result<Plan> {
     let route = active_route(config)?;
     let servers = storage::load_servers()?;
     let subs = storage::load_subscriptions()?;
-    with_route(profile, &servers, &subs, config.core.default_core, route)
+    let default_core = default_core(config, &route);
+    let mut plan = with_route(profile, &servers, &subs, default_core, route)?;
+    if misses_programs(config, &plan.route) && plan.core == CoreType::Xray {
+        plan.warnings.push(
+            "On Linux, Xray misses rules for programs now and then, and this connection cannot \
+             use sing-box. TUN mode does not have this problem"
+                .to_string(),
+        );
+    }
+    Ok(plan)
+}
+
+/// Xray on Linux looks for the program by the local port only, so an old connection with the
+/// same port hides it. In TUN mode it is not Xray that applies these rules.
+fn misses_programs(config: &AppConfig, route: &Route) -> bool {
+    let has_programs = route.for_routing().any(|r| r.process.is_some());
+    cfg!(target_os = "linux") && !config.general.tun_mode && has_programs
+}
+
+/// The core for servers that do not ask for a certain one.
+pub fn default_core(config: &AppConfig, route: &Route) -> CoreType {
+    match misses_programs(config, route) {
+        true => CoreType::Singbox,
+        false => config.core.default_core,
+    }
 }
 
 fn with_route(
@@ -438,6 +462,22 @@ mod tests {
 
         let one = plan(vec![to(&hysteria), to(&hysteria)], "direct");
         assert_eq!((one.core, one.targets.len()), (CoreType::Singbox, 1));
+
+        // The chain of its subscription counts there too
+        let mut sub = SubItem::new("https://s".into(), "s".into());
+        sub.via = Some(hysteria.id.clone());
+        let mut member = server(ConfigType::VLESS);
+        member.subscription_id = Some(sub.id.clone());
+        let servers = [connected.clone(), hysteria.clone(), member.clone()];
+        let route = Route {
+            rules: vec![to(&member)],
+            last: "proxy".to_string(),
+            domain_strategy: "AsIs".to_string(),
+        };
+        let chained = with_route(&connected, &servers, &[sub], CoreType::Xray, route).unwrap();
+        assert_eq!(chained.core, CoreType::Singbox);
+        let front = chained.targets[0].nodes[0].via.as_ref();
+        assert_eq!(front.map(|s| &s.id), Some(&hysteria.id));
         assert_eq!(one.targets[0].tag, one.route.rules[0].outbound_tag);
         assert!(one.warnings.is_empty());
 

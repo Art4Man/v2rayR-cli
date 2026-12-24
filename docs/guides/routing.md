@@ -114,6 +114,8 @@ In the terminal interface, leave **Send to** on `proxy` and type the name into *
 
 > [!NOTE]
 > In TUN mode, the tunnel applies the rules to the programs you name, because only it sees which program sends what. Addresses in your own network always stay direct there, and what a program sends directly, or is blocked from sending, does not show up in `v2rayr logs`.
+>
+> On Linux, routes with such rules use sing-box where the server allows it, because Xray misses a program now and then. If the server needs Xray, `connect` warns about it. TUN mode does not have this problem.
 
 ### Domain patterns
 

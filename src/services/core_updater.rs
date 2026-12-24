@@ -341,15 +341,22 @@ pub fn missing_for_connection(
     config: &AppConfig,
     route: Option<&plan::Route>,
 ) -> Vec<Missing> {
-    let default_core = config.core.default_core;
+    let configured = config.core.default_core;
     let mut config = config.clone();
+    let mut for_programs = false;
     if let Some(route) = route {
-        config.core.default_core = plan::preferred_core(server, stored, subs, default_core, route);
+        let default_core = plan::default_core(&config, route);
+        let core = plan::preferred_core(server, stored, subs, default_core, route);
+        for_programs = core == default_core;
+        config.core.default_core = core;
     }
     let mut missing = missing_cores(absent, std::slice::from_ref(server), stored, subs, &config);
-    if config.core.default_core != default_core {
+    if config.core.default_core != configured {
         for m in &mut missing {
-            m.reason = format!("a server in the route needs {}", m.core);
+            m.reason = match for_programs {
+                true => "rules for programs need sing-box on Linux".to_string(),
+                false => format!("a server in the route needs {}", m.core),
+            };
         }
     }
     let has_singbox = missing.iter().any(|m| m.core == CoreType::Singbox);
