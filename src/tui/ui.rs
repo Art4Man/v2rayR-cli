@@ -954,7 +954,11 @@ fn draw_form(f: &mut Frame, form: &Form, area: Rect, title: &str) {
 fn form_line<'a>(form: &Form, field: &'a Field, active: bool, width: usize) -> Line<'a> {
     let value = if active && !field.choices.is_empty() {
         let shown = if field.value.is_empty() {
-            "automatic"
+            if field.path == "use_for" {
+                "both"
+            } else {
+                "automatic"
+            }
         } else {
             &field.value
         };

@@ -43,7 +43,7 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     }
     let strategy = plan.route.domain_strategy.as_str();
     let mut resolve = strategy == "IPOnDemand";
-    for rule in &plan.route.rules {
+    for rule in plan.route.for_routing() {
         if resolve && rule.ip.is_some() {
             rules.push(json!({ "action": "resolve" }));
             resolve = false;
@@ -52,8 +52,7 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     }
     let mut with_ip = plan
         .route
-        .rules
-        .iter()
+        .for_routing()
         .filter(|r| r.ip.is_some())
         .peekable();
     if strategy == "IPIfNonMatch" && with_ip.peek().is_some() {
@@ -184,7 +183,8 @@ pub fn generate_tun(
         json!({ "type": "direct", "tag": "direct" }),
     ];
     if !config.inbound.tunnel_ports.is_empty() {
-        rules.extend(program_rules(&plan.route.rules, &mut rule_sets)?);
+        let route: Vec<RoutingRule> = plan.route.for_routing().cloned().collect();
+        rules.extend(program_rules(&route, &mut rule_sets)?);
     }
     for (tag, port) in &config.inbound.tunnel_ports {
         outbounds.push(json!({
@@ -358,27 +358,25 @@ fn build_dns(plan: &Plan, config: &AppConfig, rule_sets: &mut RuleSets) -> Resul
     if !domains.is_empty() {
         rules.push(json!({ "domain": domains, "server": "direct-dns" }));
     }
-    for rule in plan
-        .route
-        .rules
-        .iter()
-        .filter(|r| r.outbound_tag == "direct")
-    {
-        if let Some(domains) = &rule.domain {
-            let mut matcher = domain_matcher(domains, rule_sets)?;
-            matcher["server"] = json!("direct-dns");
-            rules.push(matcher);
-        }
-    }
-
     let proxied = config.routing.routing_mode != RoutingMode::Direct;
-    let last = if proxied && !config.dns.remote_dns.trim().is_empty() {
-        let mut remote = dns_server("remote-dns", &config.dns.remote_dns)?;
+    let remote = config.dns.remote_dns.trim();
+    let has_remote = proxied && !remote.is_empty();
+    if has_remote {
+        let mut remote = dns_server("remote-dns", remote)?;
         remote["detour"] = json!("proxy");
         servers.push(remote);
-        "remote-dns"
-    } else {
-        "direct-dns"
+    }
+    for (domains, is_direct) in plan.route.for_dns() {
+        let mut matcher = domain_matcher(domains, rule_sets)?;
+        matcher["server"] = match is_direct || !has_remote {
+            true => json!("direct-dns"),
+            false => json!("remote-dns"),
+        };
+        rules.push(matcher);
+    }
+    let last = match has_remote && plan.route.last != "direct" {
+        true => "remote-dns",
+        false => "direct-dns",
     };
 
     let strategy = match config.dns.query_strategy.as_str() {

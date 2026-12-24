@@ -657,6 +657,7 @@ v2rayr routing rule-add [OPTIONS] --outbound <OUTBOUND>
 | `--network <NETWORK>` | Network filter (tcp, udp, tcp,udp) |
 | `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash |
 | `--inbound <INBOUND>` | Ports the traffic comes in at (comma-separated): socks, http, lan |
+| `--use-for <USE_FOR>` | Use the rule only for: routing, or dns (where its domains are looked up) |
 | `--at <AT>` | Index of the new rule (default: at the end). The first matching rule wins |
 | `--ruleset <RULESET>` | Ruleset ID or name (default: the active one) |
 
@@ -680,6 +681,7 @@ v2rayr routing rule-edit [OPTIONS] <INDEX>
 | `--network <NETWORK>` | Network filter (tcp, udp, tcp,udp) |
 | `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash |
 | `--inbound <INBOUND>` | Ports the traffic comes in at (comma-separated): socks, http, lan |
+| `--use-for <USE_FOR>` | Use the rule only for: routing, or dns (where its domains are looked up) |
 | `--ruleset <RULESET>` | Ruleset ID or name (default: the active one) |
 
 ### v2rayr routing rule-move

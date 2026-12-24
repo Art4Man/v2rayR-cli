@@ -59,6 +59,17 @@ pub struct Route {
 }
 
 impl Route {
+    /// The rules that connections follow.
+    pub fn for_routing(&self) -> impl Iterator<Item = &RoutingRule> {
+        self.rules.iter().filter(|r| r.is_for_routing())
+    }
+
+    /// Sites with their own DNS server, and whether that is the direct one.
+    pub fn for_dns(&self) -> impl Iterator<Item = (&Vec<String>, bool)> {
+        let rules = self.rules.iter().filter(|r| r.is_for_dns());
+        rules.filter_map(|r| Some((r.domain.as_ref()?, r.outbound_tag == "direct")))
+    }
+
     fn outbounds(&mut self) -> impl Iterator<Item = &mut String> {
         let rules = self.rules.iter_mut().map(|r| &mut r.outbound_tag);
         rules.chain(std::iter::once(&mut self.last))
@@ -66,7 +77,8 @@ impl Route {
 
     /// Ids of the servers that rules send traffic to.
     fn server_ids(&self) -> Vec<&str> {
-        let tags = self.rules.iter().map(|r| &r.outbound_tag);
+        let rules = self.rules.iter().filter(|r| r.is_for_routing());
+        let tags = rules.map(|r| &r.outbound_tag);
         let tags = tags.chain(std::iter::once(&self.last));
         let mut ids: Vec<&str> = tags.filter_map(|tag| tag.strip_prefix(SERVER)).collect();
         ids.sort();

@@ -235,7 +235,7 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
             table.set_content_arrangement(ContentArrangement::Dynamic);
             table.set_header(vec![
                 "#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Program",
-                "Inbound", "Enabled", "Name",
+                "Inbound", "Only for", "Enabled", "Name",
             ]);
 
             for (i, rule) in ruleset.rules.iter().enumerate() {
@@ -269,6 +269,7 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
                         .as_ref()
                         .map(|i| i.join(", "))
                         .unwrap_or_else(|| "-".to_string()),
+                    rule.use_for.as_deref().unwrap_or("-"),
                     if rule.enabled { "yes" } else { "no" },
                     rule.remarks.as_deref().unwrap_or("-"),
                 ]);

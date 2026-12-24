@@ -1,6 +1,6 @@
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
-use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS, SERVER};
+use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS, RULE_USES, SERVER};
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
 use crate::services::routing;
@@ -104,6 +104,7 @@ const RULE: &[Row] = &[
     ("", "Network (tcp, udp)", "network", NO_CHOICE),
     ("", "Programs", "process", NO_CHOICE),
     ("", "In: socks, http, lan", "inbound", NO_CHOICE),
+    ("", "Routing or DNS", "use_for", RULE_USES),
 ];
 
 fn server_rows(config_type: &ConfigType) -> Vec<Row> {

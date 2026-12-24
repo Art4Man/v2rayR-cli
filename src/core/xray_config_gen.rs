@@ -4,6 +4,7 @@ use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::utils::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     let mut proxies = Vec::new();
@@ -123,33 +124,48 @@ fn push_node(
     Ok(())
 }
 
+/// Requests of the core's own resolver are connections too. Those to the direct server have a
+/// tag of their own.
+const DIRECT_DNS: &str = "dns-direct";
+const REMOTE_DNS: &str = "dns-remote";
+
 fn build_dns(plan: &Plan, config: &AppConfig) -> Value {
+    let direct = |address: &str| json!({ "address": address, "tag": DIRECT_DNS });
+    let dns = &config.dns;
     let mut servers = Vec::new();
-    let direct_domains: Vec<&String> = plan
-        .route
-        .rules
-        .iter()
-        .filter(|r| r.outbound_tag == "direct")
-        .filter_map(|r| r.domain.as_ref())
-        .flatten()
-        .collect();
-    if !config.dns.direct_dns.is_empty() && !direct_domains.is_empty() {
+    let mut seen = HashSet::new();
+    let (mut by_direct, mut by_remote) = (Vec::new(), Vec::new());
+    for (domains, is_direct) in plan.route.for_dns() {
+        // As in routing, the first rule with a site decides
+        let new = domains.iter().filter(|d| seen.insert(d.as_str()));
+        match is_direct {
+            true => by_direct.extend(new),
+            false => by_remote.extend(new),
+        }
+    }
+    if !dns.remote_dns.is_empty() && !by_remote.is_empty() {
         servers.push(json!({
-            "address": config.dns.direct_dns,
-            "domains": direct_domains,
-            "skipFallback": true
+            "address": dns.remote_dns, "domains": by_remote, "skipFallback": true
         }));
     }
-    if !config.dns.remote_dns.is_empty() {
-        servers.push(json!(config.dns.remote_dns));
+    if !dns.direct_dns.is_empty() && !by_direct.is_empty() {
+        let mut server = direct(&dns.direct_dns);
+        server["domains"] = json!(by_direct);
+        server["skipFallback"] = json!(true);
+        servers.push(server);
     }
-    if let Some(bootstrap) = config.dns.bootstrap_dns.as_ref().filter(|b| !b.is_empty()) {
-        servers.push(json!(bootstrap));
+    if !dns.direct_dns.is_empty() && plan.route.last == "direct" {
+        servers.push(direct(&dns.direct_dns));
+    } else if !dns.remote_dns.is_empty() {
+        servers.push(json!(dns.remote_dns));
+    }
+    if let Some(bootstrap) = dns.bootstrap_dns.as_ref().filter(|b| !b.is_empty()) {
+        servers.push(direct(bootstrap));
     }
     if servers.is_empty() {
         servers.push(json!("1.1.1.1"));
     }
-    json!({ "servers": servers, "queryStrategy": config.dns.query_strategy })
+    json!({ "servers": servers, "queryStrategy": dns.query_strategy, "tag": REMOTE_DNS })
 }
 
 fn build_inbounds(config: &AppConfig) -> Value {
@@ -227,8 +243,7 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
 
     let mut rules: Vec<Value> = plan
         .route
-        .rules
-        .iter()
+        .for_routing()
         .map(|r| {
             let mut rule = json!({});
             if let Some(v) = &r.domain {
@@ -261,6 +276,15 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
             rule
         })
         .collect();
+    let remote = match config.routing.routing_mode {
+        RoutingMode::Direct => "direct",
+        _ => "proxy",
+    };
+    for (tag, outbound) in [(DIRECT_DNS, "direct"), (REMOTE_DNS, remote)] {
+        let mut rule = json!({ "inboundTag": [tag] });
+        send_to(&mut rule, outbound);
+        rules.insert(0, rule);
+    }
     for tag in config.inbound.tunnel_ports.keys() {
         let mut rule = json!({ "inboundTag": [format!("tunnel-{}", tag)] });
         send_to(&mut rule, plan.tag_or_proxy(tag));

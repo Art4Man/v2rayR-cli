@@ -180,7 +180,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
 /// The core cannot see which program sent what comes out of the tunnel, so the tunnel applies
 /// the rules for programs. These ports take what they send to a server, past all other rules.
 pub fn add_tunnel_ports(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> {
-    if plan.route.rules.iter().any(|r| r.process.is_some()) {
+    if plan.route.for_routing().any(|r| r.process.is_some()) {
         let inbound = &config.inbound;
         let taken = [
             inbound.http_port,

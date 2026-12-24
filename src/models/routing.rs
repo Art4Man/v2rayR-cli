@@ -6,6 +6,8 @@ use std::net::IpAddr;
 pub const OUTBOUNDS: &[&str] = &["proxy", "direct", "block"];
 /// A certain server or group instead of the connected one: this and its id
 pub const SERVER: &str = "server-";
+/// What a rule is for. Empty is both.
+pub const RULE_USES: &[&str] = &["", "routing", "dns"];
 /// The ports where connections come in: SOCKS, HTTP, and the one for other devices.
 const INBOUNDS: &[&str] = &["socks", "http", "lan"];
 /// What the cores can recognise. They accept any word here, but others never match.
@@ -59,6 +61,9 @@ pub struct RoutingRule {
     pub process: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<Vec<String>>,
+    /// `routing` or `dns` when the rule is only for one of them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_for: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -79,8 +84,19 @@ impl RoutingRule {
             network: None,
             process: None,
             inbound: None,
+            use_for: None,
             enabled: true,
         }
+    }
+
+    /// Whether connections follow the rule.
+    pub fn is_for_routing(&self) -> bool {
+        self.use_for.as_deref() != Some("dns")
+    }
+
+    /// Whether the rule decides where the names of its sites are looked up.
+    pub fn is_for_dns(&self) -> bool {
+        self.use_for.as_deref() != Some("routing") && self.outbound_tag != "block"
     }
 
     pub fn has_condition(&self) -> bool {
@@ -109,6 +125,7 @@ impl RoutingRule {
             text("net", &self.network),
             list("program", &self.process),
             list("from", &self.inbound),
+            text("only", &self.use_for),
         ]
         .into_iter()
         .flatten()
@@ -123,6 +140,25 @@ impl RoutingRule {
             self.has_condition(),
             "A rule needs at least one of domain, IP, port, protocol, network, program or inbound"
         );
+        match self.use_for.as_deref() {
+            None | Some("routing") => {}
+            Some("dns") => {
+                let others = Self {
+                    domain: None,
+                    ..self.clone()
+                };
+                ensure!(
+                    self.domain.is_some() && !others.has_condition(),
+                    "A rule for DNS needs domains, and no other condition"
+                );
+                ensure!(self.outbound_tag != "block", "A rule for DNS cannot block");
+            }
+            Some(other) => bail!(
+                "Invalid use '{}'. Valid: {}, or nothing for both",
+                other,
+                RULE_USES[1..].join(", ")
+            ),
+        }
         let lists = [
             ("domain", &self.domain),
             ("IP", &self.ip),

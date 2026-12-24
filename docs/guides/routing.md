@@ -109,6 +109,7 @@ In the terminal interface, leave **Send to** on `proxy` and type the name into *
 | `--protocol` | Protocols found by sniffing | `http,tls,quic,bittorrent` |
 | `--network` | `tcp`, `udp` | `udp` |
 | `--process` | Programs on this computer: name, full path, or a folder with `/` at the end. Upper and lower case count | `curl,/usr/bin/ssh` |
+| `--use-for` | `dns` or `routing`, if the rule is not for both. See [DNS](#dns) | `dns` |
 | `--inbound` | The port the traffic comes in at: `socks`, `http`, or `lan` for other devices that log in | `lan` |
 
 > [!NOTE]
@@ -146,7 +147,7 @@ v2rayr routing import --clipboard --name "From v2rayN"
 ```
 
 - Name, domain strategy, the outbound for everything else, and all conditions are taken over.
-- Rules that need something v2rayr does not have are imported but turned off, and listed. That is a rule only for DNS, and inbounds other than `socks`.
+- Rules that need something v2rayr does not have are imported but turned off, and listed. That is inbounds other than `socks`, for example.
 - A server as outbound is found by its name, so import your servers first.
 - Left out are the separate domain strategy for sing-box, a rule file for sing-box, the icon, and the address for updating the rules. `routing import <address>` loads such a list once.
 - Up to version 8.0.4, v2rayN applies a rule with both sites and addresses when *either* matches. Such a rule becomes two rules, so that it keeps its effect.
@@ -155,7 +156,17 @@ v2rayr routing import --clipboard --name "From v2rayN"
 
 ## DNS
 
-Names of sites that go directly are looked up by `dns.direct_dns`, all others by `dns.remote_dns`. Choosing a regional ruleset also sets the direct DNS server, unless you entered your own before:
+Names of sites that go directly are looked up by `dns.direct_dns`, all others by `dns.remote_dns`. What no rule matches follows the last word of the route.
+
+A rule only for DNS changes the lookup and not the way of the connection. It has domains and no other condition:
+
+```sh
+v2rayr routing rule-add --ruleset Work --outbound direct --domain domain:example.com --use-for dns
+```
+
+A rule with `--use-for routing` does the opposite: the names of its sites are looked up as if it did not exist.
+
+Choosing a regional ruleset also sets the direct DNS server, unless you entered your own before:
 
 | Ruleset | Direct DNS | Reason |
 |---|---|---|

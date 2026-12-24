@@ -465,8 +465,23 @@ fn parse_rule(value: &Value, servers: &[ProfileItem]) -> Result<(RoutingRule, Ve
                 rule.inbound = Some(vec!["socks".to_string(), "http".to_string()]);
                 true
             }
-            // 0 and 1 are for routing, 2 is only for DNS
-            "ruletype" => matches!(text.as_deref(), Some("0" | "1" | "ALL" | "Routing")),
+            "usefor" => {
+                rule.use_for = text;
+                rule.use_for.is_some()
+            }
+            "ruletype" => {
+                let uses = [
+                    ("0", "ALL", None),
+                    ("1", "Routing", Some("routing")),
+                    ("2", "DNS", Some("dns")),
+                ];
+                let text = text.as_deref().unwrap_or_default();
+                let found = uses
+                    .iter()
+                    .find(|(number, name, _)| [number, name].contains(&&text));
+                rule.use_for = found.and_then(|(_, _, value)| value.map(str::to_string));
+                found.is_some()
+            }
             _ => false,
         };
         if !known {
@@ -527,10 +542,11 @@ mod tests {
         let rules = &import.ruleset.rules;
         let enabled: Vec<bool> = rules.iter().map(|r| r.enabled).collect();
         let expected = [
-            true, true, false, false, false, false, false, false, false, true, true,
+            true, true, false, false, false, false, true, false, false, true, true,
         ];
         assert_eq!(enabled, expected);
-        assert_eq!(import.warnings.len(), 6, "{:?}", import.warnings);
+        assert_eq!(rules[6].use_for.as_deref(), Some("dns"));
+        assert_eq!(import.warnings.len(), 5, "{:?}", import.warnings);
         assert_eq!(rules[0].remarks.as_deref(), Some("udp443"));
         assert_eq!(rules[1].domain, Some(vec!["regexp:^a{1,2}$".to_string()]));
         assert_eq!(rules[2].remarks, None);

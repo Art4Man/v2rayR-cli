@@ -243,6 +243,7 @@ fn set_fields(rule: &mut RoutingRule, new: &RuleFields) -> Result<()> {
         ("network", &new.network),
         ("process", &new.process),
         ("inbound", &new.inbound),
+        ("use_for", &new.use_for),
     ] {
         if let Some(value) = value {
             fields::set(rule, path, value.trim())?;

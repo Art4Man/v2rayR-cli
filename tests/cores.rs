@@ -354,6 +354,8 @@ fn cores_accept_rulesets() {
         {"outboundTag": "direct", "ip": ["223.5.5.5", "2400:3200::1", "224.0.0.0/3", "geoip:private"]},
         {"outboundTag": "direct", "domain": ["#note", "geosite:private", "regexp:^a{1<COMMA>2}\\.b$"]},
         {"outboundTag": "block", "ip": ["!0.0.0.0/1", "!geoip:ir", "5.5.5.5"], "port": "81"},
+        {"outboundTag": "direct", "domain": ["domain:lookup.test"], "ruleType": 2},
+        {"outboundTag": "proxy", "domain": ["domain:route.test"], "ruleType": 1},
         {"outboundTag": "direct", "domain": ["geosite:no-such-list"]},
         {"outboundTag": "direct", "process": ["xray/"]},
         {"outboundTag": "direct", "process": ["curl", "/usr/bin/ssh", "/opt/a b/"], "inboundTag": ["socks"]},
@@ -1351,4 +1353,72 @@ fn rules_can_name_a_server() {
     let connected = text(&env.run(&["connect", "one"]));
     assert!(connected.contains("no longer exists"), "{connected}");
     assert!(get_through_http_proxy(http).ends_with("origin"));
+}
+
+/// Rules only for DNS choose the resolver, and those only for routing leave it alone.
+#[test]
+#[ignore = "needs the cores"]
+fn names_are_looked_up_where_the_rules_say() {
+    let mut env = Env::new();
+    let [fast, _] = start_fast_and_slow(&mut env);
+    let http = free_port();
+    env.ok(&[
+        "config",
+        "set",
+        "inbound.socks_port",
+        &free_port().to_string(),
+    ]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    env.ok(&[
+        "config",
+        "set",
+        "core.stats_api_port",
+        &free_port().to_string(),
+    ]);
+    env.ok(&["config", "set", "ping.http_ping_timeout_secs", "1"]);
+    import(&env, [(fast, "one".to_string())].into_iter());
+
+    // Never answers, being asked is enough. Whatever reaches the remote one went to the server.
+    let resolver = TcpListener::bind("127.0.0.1:0").unwrap();
+    resolver.set_nonblocking(true).unwrap();
+    let address = format!("tcp://{}", resolver.local_addr().unwrap());
+    env.ok(&["config", "set", "dns.direct_dns", &address]);
+    env.ok(&["config", "set", "dns.remote_dns", "tcp://192.0.2.1"]);
+
+    env.ok(&[
+        "routing",
+        "create",
+        "Mine",
+        "--domain-strategy",
+        "IPOnDemand",
+    ]);
+    env.ok(&["routing", "set", "Mine"]);
+    let add = ["routing", "rule-add", "--outbound", "direct"];
+    // First, so that every name is looked up
+    env.ok(&[&add[..], &["--ip", "198.51.100.1"]].concat());
+    env.ok(&[
+        &add[..],
+        &["--domain", "full:probe.test", "--use-for", "dns"],
+    ]
+    .concat());
+    for core in ["xray", "singbox"] {
+        env.ok(&["config", "set", "core.default_core", core]);
+        for (use_for, last, asked) in [
+            ("dns", "proxy", true),
+            ("routing", "proxy", false),
+            ("routing", "direct", true),
+        ] {
+            env.ok(&["routing", "rule-edit", "1", "--use-for", use_for]);
+            env.ok(&["routing", "edit", "Mine", "--final", last]);
+            // Only DNS is interesting, so nothing may go past the lookup
+            env.run(&["connect", "one"]);
+            while resolver.accept().is_ok() {}
+            let mut client = TcpStream::connect(("127.0.0.1", http)).unwrap();
+            client
+                .write_all(b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n")
+                .unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(resolver.accept().is_ok(), asked, "{core} {use_for} {last}");
+        }
+    }
 }

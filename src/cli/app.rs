@@ -722,6 +722,10 @@ pub struct RuleFields {
     /// Ports the traffic comes in at (comma-separated): socks, http, lan
     #[arg(long)]
     pub inbound: Option<String>,
+
+    /// Use the rule only for: routing, or dns (where its domains are looked up)
+    #[arg(long)]
+    pub use_for: Option<String>,
 }
 
 #[derive(Subcommand)]
