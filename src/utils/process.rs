@@ -192,8 +192,10 @@ pub async fn stop_requested() {
 /// have to be ended here when this program is stopped.
 pub async fn stoppable<T>(work: impl std::future::Future<Output = T>) -> T {
     tokio::select! {
-        result = work => result,
+        // First, so that the signal is watched before any core runs
+        biased;
         _ = stop_requested() => std::process::exit(130),
+        result = work => result,
     }
 }
 

@@ -247,7 +247,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     }
     let config = storage::load_config()?;
     say!("Testing {} servers...", servers.len());
-    let results = speed_test::real_delays(&servers, &config).await?;
+    let results = speed_test::real_delays(&servers, &config, false).await?;
     let fastest = speed_test::fastest(&results);
     let (mut failed, mut untested) = (HashMap::new(), Vec::new());
     for (index, result) in &results {
@@ -286,7 +286,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         );
         return Ok(());
     }
-    let again = speed_test::real_delays(&servers[index..=index], &config).await?;
+    let again = speed_test::real_delays(&servers[index..=index], &config, false).await?;
     if speed_test::fastest(&again).is_none() {
         bail!("The network went down during the test, so no server is removed");
     }

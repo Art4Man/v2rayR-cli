@@ -1,19 +1,36 @@
 use crate::core::plan::{self, Plan};
 use crate::core::{manager, singbox_config_gen, xray_config_gen};
-use crate::models::app_config::AppConfig;
-use crate::models::profile::{ConfigType, CoreType, ProfileItem};
+use crate::models::app_config::{AppConfig, PingConfig};
+use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem};
 use crate::services::storage;
 use crate::utils::{http, paths};
 use anyhow::{Context, Result};
+use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::{watch, Semaphore};
 
 const DEFAULT_TEST_URL: &str = "https://speed.cloudflare.com/__down?bytes=25000000";
 const PARALLEL_TESTS: usize = 32;
+const PARALLEL_PINGS: usize = 128;
+/// A real test that takes longer than this while others answer quickly waits for a dead server,
+/// so the next one starts. It keeps its own full timeout. On a slow line nothing is released,
+/// because more tests at once would make working servers look dead.
+const BUSY: Duration = Duration::from_secs(5);
+/// A TCP connection takes one round trip, and one second more if a packet is lost.
+const REACHABLE: Duration = Duration::from_millis(1000);
 /// Servers tested by one core process.
 const PROBE_BATCH: usize = 100;
+/// Core processes that test at the same time.
+const PARALLEL_BATCHES: usize = 2;
+
+/// Time a server gets to prove that it is faster than one that has answered already.
+const GRACE: Duration = Duration::from_millis(1500);
 
 /// Why a test gave no delay. Only `NoAnswer` says something about the server.
 #[derive(Debug, Clone)]
@@ -21,6 +38,8 @@ pub enum Failure {
     NoAnswer(String),
     /// For example because the core is missing
     NotTested(String),
+    /// Another one was faster, so nobody waited for this one
+    TooSlow,
 }
 
 impl Failure {
@@ -35,8 +54,10 @@ impl Failure {
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::NoAnswer(reason) | Self::NotTested(reason)) = self;
-        f.write_str(reason)
+        f.write_str(match self {
+            Self::NoAnswer(reason) | Self::NotTested(reason) => reason,
+            Self::TooSlow => "slower",
+        })
     }
 }
 
@@ -75,7 +96,7 @@ pub fn supports_tcp_ping(server: &ProfileItem) -> bool {
     !matches!(
         server.config_type,
         ConfigType::Group | ConfigType::Hysteria2 | ConfigType::Tuic | ConfigType::WireGuard
-    )
+    ) && !matches!(server.network, Network::Kcp | Network::Quic)
 }
 
 /// Pings many servers at once. `on_result` gets the index into `servers`.
@@ -87,7 +108,7 @@ pub fn tcp_ping_all(
 ) {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for _ in 0..PARALLEL_TESTS.min(servers.len()) {
+        for _ in 0..PARALLEL_PINGS.min(servers.len()) {
             scope.spawn(|| loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 let Some(server) = servers.get(index) else {
@@ -113,12 +134,15 @@ pub fn tcp_ping_all(
 
 /// Measures the delay of a real HTTP request through each server, which also proves that
 /// credentials and transport work. Runs separate core processes, so the current connection
-/// is not touched.
+/// is not touched. With `quick` the others only get a moment once one server has answered,
+/// which is enough to find the fastest.
 pub async fn real_delay_all(
     servers: &[ProfileItem],
     config: &AppConfig,
+    quick: bool,
     on_result: impl Fn(usize, TestResult),
 ) -> Result<()> {
+    allow_many_connections();
     let stored = storage::load_servers()?;
     let mut xray = Vec::new();
     let mut singbox = Vec::new();
@@ -130,23 +154,132 @@ pub async fn real_delay_all(
         }
     }
 
+    let mut batches = Vec::new();
     for (core, tests) in [(CoreType::Xray, xray), (CoreType::Singbox, singbox)] {
-        let mut batches: Vec<Vec<(usize, Plan)>> =
-            tests.chunks(PROBE_BATCH).map(<[_]>::to_vec).collect();
-        while let Some(mut batch) = batches.pop() {
-            match probe_batch(core, &batch, config, &on_result).await {
-                Ok(()) => {}
-                // One server the core rejects must not spoil the others: narrow it down
-                Err(_) if batch.len() > 1 => {
-                    let rest = batch.split_off(batch.len() / 2);
-                    batches.push(rest);
-                    batches.push(batch);
+        let tests = tests.chunks(PROBE_BATCH);
+        batches.extend(tests.map(|batch| (core, batch.to_vec())));
+    }
+    let run = Run {
+        quick,
+        slots: Semaphore::new(PARALLEL_TESTS),
+        answered: watch::Sender::new(None),
+        ports: Default::default(),
+    };
+    futures_util::stream::iter(batches)
+        .for_each_concurrent(PARALLEL_BATCHES, |(core, batch)| {
+            probe_batches(core, batch, config, &run, &on_result)
+        })
+        .await;
+    Ok(())
+}
+
+/// What the batches of one test run share.
+struct Run {
+    quick: bool,
+    slots: Semaphore,
+    /// How long the latest successful test took
+    answered: watch::Sender<Option<Duration>>,
+    /// Ports of the cores that run now. Two cores can listen on the same one without an error, and a
+    /// test would then reach the wrong server.
+    ports: RefCell<HashSet<u16>>,
+}
+
+impl Run {
+    /// The slots keep a slow line from being shared by too many tests. A server without even a
+    /// TCP answer takes nothing from the line, so its test goes on without a slot.
+    async fn test(&self, node: &plan::Node, port: u16, config: &PingConfig) -> TestResult {
+        let mut slot = self.slots.acquire().await.ok();
+        let started = tokio::time::Instant::now();
+        let mut test = pin!(delay_through(
+            port,
+            config.effective_url(),
+            config.http_ping_timeout_secs
+        ));
+        let mut unreachable = pin!(async {
+            let host = node.profile.address.trim_matches(['[', ']']);
+            let connect = tokio::net::TcpStream::connect((host, node.profile.port));
+            !matches!(tokio::time::timeout(REACHABLE, connect).await, Ok(Ok(_)))
+        });
+        let mut checkable = node.via.is_none() && supports_tcp_ping(&node.profile);
+        let mut answered = self.answered.subscribe();
+        let mut too_slow = pin!(async {
+            let first = answered.wait_for(Option::is_some).await.map(|t| *t);
+            let first = first.ok().flatten().unwrap_or_default();
+            tokio::time::sleep_until(started + GRACE.max(first * 2)).await;
+        });
+        let mut busy = pin!(tokio::time::sleep_until(started + BUSY));
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut test => {
+                    if result.is_ok() {
+                        self.answered.send_replace(Some(started.elapsed()));
+                    }
+                    return result.map_err(|e| Failure::NoAnswer(format!("{:#}", e)));
                 }
-                Err(e) => on_result(batch[0].0, Err(Failure::not_tested(e))),
+                _ = &mut too_slow, if self.quick => return Err(Failure::TooSlow),
+                dead = &mut unreachable, if checkable => {
+                    checkable = false;
+                    if dead {
+                        slot = None;
+                    }
+                }
+                _ = &mut busy, if slot.is_some() && !busy.is_elapsed() => {
+                    if self.answered.borrow().is_some_and(|needed| needed < BUSY / 4) {
+                        slot = None;
+                    }
+                }
             }
         }
     }
-    Ok(())
+}
+
+/// macOS allows a program 256 open files unless it asks for more.
+fn allow_many_connections() {
+    #[cfg(unix)]
+    // SAFETY: both calls only access the struct, which outlives them
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max.min(4096).max(limit.rlim_cur);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
+async fn probe_batches(
+    core: CoreType,
+    batch: Vec<(usize, Plan)>,
+    config: &AppConfig,
+    run: &Run,
+    on_result: &impl Fn(usize, TestResult),
+) {
+    let mut batches = vec![batch];
+    while let Some(mut batch) = batches.pop() {
+        let ports = match free_ports(batch.len(), &mut run.ports.borrow_mut()) {
+            Ok(ports) => ports,
+            Err(e) => {
+                let reason = format!("{:#}", e);
+                for (index, _) in batch {
+                    on_result(index, Err(Failure::NotTested(reason.clone())));
+                }
+                continue;
+            }
+        };
+        let result = probe_batch(core, &batch, &ports, config, run, on_result).await;
+        // The core has ended. A long list would run out of ports otherwise
+        run.ports.borrow_mut().retain(|port| !ports.contains(port));
+        match result {
+            Ok(()) => {}
+            // One server the core rejects must not spoil the others: narrow it down
+            Err(_) if batch.len() > 1 => {
+                let rest = batch.split_off(batch.len() / 2);
+                batches.push(rest);
+                batches.push(batch);
+            }
+            Err(e) => on_result(batch[0].0, Err(Failure::not_tested(e))),
+        }
+    }
 }
 
 fn probe_plan(server: &ProfileItem, stored: &[ProfileItem], config: &AppConfig) -> Result<Plan> {
@@ -182,29 +315,31 @@ fn probe_config(
 async fn probe_batch(
     core: CoreType,
     batch: &[(usize, Plan)],
+    ports: &[u16],
     config: &AppConfig,
+    run: &Run,
     on_result: &impl Fn(usize, TestResult),
 ) -> Result<()> {
-    let ports = free_ports(batch.len())?;
     let plans: Vec<(Plan, u16)> = batch
         .iter()
-        .zip(&ports)
+        .zip(ports)
         .map(|((_, plan), port)| (plan.clone(), *port))
         .collect();
-    let mut probe = Probe::start(core, &plans, config)?;
+    let mut probe = Probe::start(core, &plans, config).await?;
 
-    let (url, timeout) = (
-        config.ping.effective_url(),
-        config.ping.http_ping_timeout_secs,
-    );
-    let mut results = futures_util::stream::iter(batch.iter().zip(ports))
-        .map(|((index, _), port)| async move { (*index, delay_through(port, url, timeout).await) })
-        .buffer_unordered(PARALLEL_TESTS);
-    while let Some((index, result)) = results.next().await {
-        let result = result.map_err(|e| match probe.child.try_wait() {
-            Ok(None) => Failure::NoAnswer(format!("{:#}", e)),
-            _ => Failure::NotTested(format!("{} stopped during the test", core)),
-        });
+    let mut results: FuturesUnordered<_> = batch
+        .iter()
+        .zip(ports)
+        .map(|((index, plan), port)| async move {
+            (*index, run.test(&plan.nodes[0], *port, &config.ping).await)
+        })
+        .collect();
+    while let Some((index, mut result)) = results.next().await {
+        let no_answer = result.as_ref().is_err_and(Failure::is_no_answer);
+        if no_answer && !matches!(probe.child.try_wait(), Ok(None)) {
+            let reason = format!("{} stopped during the test", core);
+            result = Err(Failure::NotTested(reason));
+        }
         on_result(index, result);
     }
     Ok(())
@@ -214,9 +349,10 @@ async fn probe_batch(
 pub async fn real_delays(
     servers: &[ProfileItem],
     config: &AppConfig,
+    quick: bool,
 ) -> Result<Vec<(usize, TestResult)>> {
-    let results = std::cell::RefCell::new(Vec::with_capacity(servers.len()));
-    real_delay_all(servers, config, |index, result| {
+    let results = RefCell::new(Vec::with_capacity(servers.len()));
+    real_delay_all(servers, config, quick, |index, result| {
         results.borrow_mut().push((index, result));
     })
     .await?;
@@ -262,7 +398,7 @@ struct Probe {
 }
 
 impl Probe {
-    fn start(core: CoreType, plans: &[(Plan, u16)], config: &AppConfig) -> Result<Self> {
+    async fn start(core: CoreType, plans: &[(Plan, u16)], config: &AppConfig) -> Result<Self> {
         let binary = manager::find_binary(core, config)?;
         let name = format!("probe-{}", uuid::Uuid::new_v4().simple());
         let config_path = paths::config_dir().join(format!("{}.json", name));
@@ -280,7 +416,11 @@ impl Probe {
             files: [config_path, log],
         };
         let last_port = plans.last().map(|p| p.1);
-        manager::wait_for_port(&mut probe.child, last_port, &probe.files[1])?;
+        // Not a blocking wait: other tests are running, and Ctrl+C has to end this core too
+        let started = Instant::now();
+        while !manager::is_ready(&mut probe.child, last_port, &probe.files[1], started)? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         Ok(probe)
     }
 }
@@ -295,15 +435,20 @@ impl Drop for Probe {
     }
 }
 
-fn free_ports(count: usize) -> Result<Vec<u16>> {
-    let listeners = (0..count)
-        .map(|_| TcpListener::bind(("127.0.0.1", 0)))
-        .collect::<std::io::Result<Vec<_>>>()
-        .context("No free local ports")?;
-    listeners
-        .iter()
-        .map(|l| Ok(l.local_addr()?.port()))
-        .collect()
+/// Free local ports that are not in `used` yet, and adds them to it.
+fn free_ports(count: usize, used: &mut HashSet<u16>) -> Result<Vec<u16>> {
+    // All stay open until the end, or the system would offer the same port again
+    let mut listeners = Vec::new();
+    let mut ports = Vec::new();
+    while ports.len() < count {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).context("No free local ports")?;
+        let port = listener.local_addr()?.port();
+        listeners.push(listener);
+        if used.insert(port) {
+            ports.push(port);
+        }
+    }
+    Ok(ports)
 }
 
 /// The second request reuses the connection, so the better of the two is the plain round trip.
@@ -369,9 +514,9 @@ pub async fn server_speed(
     test_url: Option<&str>,
 ) -> Result<f64> {
     let plan = probe_plan(server, &storage::load_servers()?, config)?;
-    let port = free_ports(1)?[0];
+    let port = free_ports(1, &mut HashSet::new())?[0];
     let core = plan.core;
-    let _probe = Probe::start(core, &[(plan, port)], config)?;
+    let _probe = Probe::start(core, &[(plan, port)], config).await?;
     download_speed_test(port, test_url).await
 }
 
@@ -428,5 +573,15 @@ mod tests {
         let found = dead_servers(&servers, &["active".to_string()]);
         let names: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(names, ["dead", "chained"]);
+    }
+
+    #[test]
+    fn no_port_is_handed_out_twice() {
+        let mut used = HashSet::new();
+        let mut all = free_ports(100, &mut used).unwrap();
+        // Released by now, so the system is free to offer the same ones
+        all.extend(free_ports(100, &mut used).unwrap());
+        assert_eq!(used.len(), 200);
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), 200);
     }
 }

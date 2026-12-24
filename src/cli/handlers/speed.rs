@@ -53,7 +53,8 @@ pub async fn handle(cmd: SpeedCommands) -> Result<()> {
 
             if real {
                 let config = storage::load_config()?;
-                process::stoppable(speed_test::real_delay_all(&servers, &config, report)).await?;
+                process::stoppable(speed_test::real_delay_all(&servers, &config, false, report))
+                    .await?;
             } else {
                 speed_test::tcp_ping_all(&servers, count, timeout, report);
                 if !servers.iter().all(speed_test::supports_tcp_ping) {

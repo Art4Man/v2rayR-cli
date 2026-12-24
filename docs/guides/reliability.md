@@ -5,7 +5,7 @@ A connection keeps running after you close the terminal. A small background proc
 ## What the monitor does
 
 - Opens a test page through the server every 30 seconds.
-- Reports a problem only after three failed tests in a row, because a single one often fails.
+- Tests again at once when a test fails. Reports a problem only when the server has not answered for 15 seconds, because a single test often fails.
 - Tells your network and the server apart: when this computer is offline, nothing is changed.
 - Restarts the core when it crashes. If that fails, it clears the system proxy and tells you.
 - Runs the automatic updates you turned on.

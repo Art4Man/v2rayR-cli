@@ -120,6 +120,8 @@ pub fn save_latencies(results: &[(String, TestResult)]) -> Result<()> {
                     server.tested_at = now;
                     server.test_failed |= online;
                 }
+                // The old delay would sort it before the server that won
+                Some(Err(Failure::TooSlow)) => server.latency = None,
                 Some(Err(Failure::NotTested(_))) | None => {}
             }
         }

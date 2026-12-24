@@ -27,11 +27,19 @@ pub async fn check(session: &SessionInfo, ping: &PingConfig) -> Result<Option<u3
 }
 
 const TICK: Duration = Duration::from_secs(3);
+/// Between the checks that decide whether a server is down
+const PAUSE: Duration = Duration::from_secs(1);
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// Used while the server does not answer
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// Longest wait for the old server before it is replaced
+const RECHECK: u64 = 3;
 /// A single failed request is common, for example right after the computer wakes up.
-const FAILURES_UNTIL_DOWN: u32 = 3;
+const FAILURES_UNTIL_DOWN: u32 = 4;
+/// A server that refuses connections fails at once, so counting alone is not enough.
+const FAILING_UNTIL_DOWN: Duration = Duration::from_secs(15);
+/// Percent of the timeout that each check gets until then
+const PATIENCE: [u64; 4] = [50, 50, 80, 100];
 const RESTART_DELAYS: [u64; 3] = [0, 2, 10];
 /// A core that ran this long is not considered to be crashing in a loop.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
@@ -146,12 +154,19 @@ enum Change {
 struct Tracker {
     up: Option<bool>,
     failures: u32,
+    failing_since: Option<Instant>,
 }
 
 impl Tracker {
-    fn record(&mut self, answered: bool) -> Option<Change> {
+    fn timeout_secs(&self, configured: u64) -> u64 {
+        let step = (self.failures as usize).min(PATIENCE.len() - 1);
+        (configured * PATIENCE[step]).div_ceil(100)
+    }
+
+    fn record(&mut self, answered: bool, now: Instant) -> Option<Change> {
         if answered {
             self.failures = 0;
+            self.failing_since = None;
             return match self.up.replace(true) {
                 None => Some(Change::Works),
                 Some(false) => Some(Change::Back),
@@ -159,7 +174,9 @@ impl Tracker {
             };
         }
         self.failures += 1;
-        if self.failures < FAILURES_UNTIL_DOWN || self.up == Some(false) {
+        let since = *self.failing_since.get_or_insert(now);
+        let lasting = self.failures >= FAILURES_UNTIL_DOWN && now - since >= FAILING_UNTIL_DOWN;
+        if !lasting || self.up == Some(false) {
             return None;
         }
         self.up = Some(false);
@@ -235,9 +252,10 @@ async fn watch() -> Result<()> {
         }
         if Instant::now() >= next_check {
             conn_log::trim();
-            let ping = storage::load_config().unwrap_or_default().ping;
+            let mut ping = storage::load_config().unwrap_or_default().ping;
+            ping.http_ping_timeout_secs = tracker.timeout_secs(ping.http_ping_timeout_secs);
             if let Some(result) = check(&session, &ping).await.transpose() {
-                let change = tracker.record(result.is_ok());
+                let change = tracker.record(result.is_ok(), Instant::now());
                 // Whether a new connection works at all should be known within seconds
                 let first = tracker.up.is_none() && tracker.failures > 1;
                 if tracker.failures == 0 || tracker.up == Some(false) || first {
@@ -261,7 +279,7 @@ async fn watch() -> Result<()> {
                         started = Instant::now();
                         tracker = Tracker {
                             up: Some(true),
-                            failures: 0,
+                            ..Tracker::default()
                         };
                     }
                     Ok(None) => {}
@@ -273,11 +291,12 @@ async fn watch() -> Result<()> {
             next_check = Instant::now()
                 + match tracker.failures {
                     0 => CHECK_INTERVAL,
-                    _ if tracker.up.is_none() => TICK,
+                    _ if tracker.up != Some(false) => Duration::ZERO,
                     _ => RETRY_INTERVAL,
                 };
         }
-        tokio::time::sleep(TICK).await;
+        let deciding = tracker.failures > 0 && tracker.up != Some(false);
+        tokio::time::sleep(if deciding { PAUSE } else { TICK }).await;
     }
 }
 
@@ -305,7 +324,7 @@ impl Search {
         servers.truncate(CANDIDATES);
         self.tested = start + servers.len();
 
-        let results = speed_test::real_delays(&servers, &session.config).await?;
+        let results = speed_test::real_delays(&servers, &session.config, true).await?;
         self.pause = (self.pause * 2).clamp(SEARCH_PAUSE, MAX_SEARCH_PAUSE);
         self.next = Some(Instant::now() + self.pause);
 
@@ -313,7 +332,9 @@ impl Search {
             return Ok(None);
         };
         // The whole network may have been down and is back now
-        if check(session, &config.ping).await.is_ok() {
+        let mut ping = config.ping;
+        ping.http_ping_timeout_secs = ping.http_ping_timeout_secs.min(RECHECK);
+        if check(session, &ping).await.is_ok() {
             return Ok(None);
         }
         let new = manager::switch_server(session, &servers[index])
@@ -442,15 +463,26 @@ mod tests {
     #[test]
     fn only_lasting_changes_are_announced() {
         let mut tracker = Tracker::default();
-        let mut record = |answers: &[bool]| -> Vec<Option<Change>> {
-            answers.iter().map(|a| tracker.record(*a)).collect()
+        let mut now = Instant::now();
+        let mut record = |seconds: u64, answers: &[bool]| -> Vec<Option<Change>> {
+            let mut record = |answered: &bool| {
+                now += Duration::from_secs(seconds);
+                tracker.record(*answered, now)
+            };
+            answers.iter().map(&mut record).collect()
         };
-        assert_eq!(record(&[true, true]), [Some(Change::Works), None]);
-        assert_eq!(record(&[false, false, true]), [None, None, None]);
+        assert_eq!(record(5, &[true, true]), [Some(Change::Works), None]);
         assert_eq!(
-            record(&[false, false, false, false]),
-            [None, None, Some(Change::Down), None]
+            record(5, &[false, false, false, true]),
+            [None, None, None, None]
         );
-        assert_eq!(record(&[true, true]), [Some(Change::Back), None]);
+        assert_eq!(
+            record(5, &[false, false, false, false, false]),
+            [None, None, None, Some(Change::Down), None]
+        );
+        assert_eq!(record(5, &[true, true]), [Some(Change::Back), None]);
+        // Refused at once: the time counts, not the number
+        assert_eq!(record(1, &[false; 15]), [const { None::<Change> }; 15]);
+        assert_eq!(record(1, &[false]), [Some(Change::Down)]);
     }
 }

@@ -960,9 +960,10 @@ impl App {
     pub fn connect_fastest(&mut self) {
         if !self.is_testing() {
             let marked = self.tab == Tab::Servers && !self.marked.is_empty();
+            self.connect_fastest = Some(self.started_at());
             self.test_servers(!marked, true);
-            if self.testing.is_some() {
-                self.connect_fastest = Some(self.started_at());
+            if self.testing.is_none() {
+                self.connect_fastest = None;
             }
         } else {
             self.notify("A test is already running");
@@ -1623,6 +1624,7 @@ impl App {
         self.testing_total = servers.len();
         self.status = None;
         let config = self.config.clone();
+        let quick = self.connect_fastest.is_some();
         self.stop_test = Arc::default();
         let stop = self.stop_test.clone();
         let thread = self.spawn(move |tx| {
@@ -1638,7 +1640,7 @@ impl App {
                 if let Err(e) = block_on(install) {
                     let _ = tx.send(Msg::Notice(Err(e)));
                 }
-                let test = speed_test::real_delay_all(&servers, &config, report);
+                let test = speed_test::real_delay_all(&servers, &config, quick, report);
                 if let Err(e) = block_on(until_stopped(&stop, test)) {
                     let _ = tx.send(Msg::Notice(Err(e)));
                 }

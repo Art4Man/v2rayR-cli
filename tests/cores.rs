@@ -10,6 +10,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const UUID: &str = "a1b2c3d4-e5f6-7890-abcd-ef0123456789";
@@ -405,23 +407,28 @@ fn base64(data: &[u8]) -> String {
 
 /// Answers every HTTP request with a fixed body.
 fn start_origin() -> u16 {
+    start_slow_origin(Duration::ZERO)
+}
+
+fn start_slow_origin(delay: Duration) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || answer(stream));
+            std::thread::spawn(move || answer(stream, delay));
         }
     });
     port
 }
 
-fn answer(mut stream: TcpStream) {
+fn answer(mut stream: TcpStream, delay: Duration) {
     let mut request = Vec::new();
     let mut buffer = [0; 1024];
     while let Ok(n @ 1..) = stream.read(&mut buffer) {
         request.extend_from_slice(&buffer[..n]);
         if request.ends_with(b"\r\n\r\n") {
             request.clear();
+            std::thread::sleep(delay);
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\norigin");
         }
     }
@@ -834,4 +841,204 @@ fn traffic_flows_through_real_servers() {
     assert!(!output.status.success());
     assert!(text(&output).contains("already used"), "{}", text(&output));
     drop(blocker);
+}
+
+/// Passes connections on to `target` until `silent` is set. Then it accepts and says nothing.
+fn start_relay(target: u16, silent: Arc<AtomicBool>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for client in listener.incoming().flatten() {
+            if silent.load(Ordering::Relaxed) {
+                held.push(client);
+                continue;
+            }
+            let server = TcpStream::connect(("127.0.0.1", target)).unwrap();
+            for (mut from, mut to) in [
+                (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                (server, client),
+            ] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        }
+    });
+    port
+}
+
+/// One Xray server with a fast and a slow entrance. Returns their ports.
+fn start_fast_and_slow(env: &mut Env) -> [u16; 2] {
+    let ports = [free_port(), free_port()];
+    let origins = [
+        start_origin(),
+        start_slow_origin(Duration::from_millis(400)),
+    ];
+    let entrance = |i: usize| {
+        json!({"tag": format!("in{i}"), "listen": "127.0.0.1", "port": ports[i], "protocol": "vless",
+               "settings": {"clients": [{"id": UUID}], "decryption": "none"}})
+    };
+    let exit = |i: usize| {
+        json!({"tag": format!("out{i}"), "protocol": "freedom", "settings": {
+            "redirect": format!("127.0.0.1:{}", origins[i]), "firewall": [{"action": "allow"}]}})
+    };
+    let rule =
+        |i: usize| json!({"inboundTag": [format!("in{i}")], "outboundTag": format!("out{i}")});
+    let config = json!({
+        "log": {"loglevel": "warning"},
+        "inbounds": [entrance(0), entrance(1)],
+        "outbounds": [exit(0), exit(1)],
+        "routing": {"rules": [rule(0), rule(1)]}
+    });
+    env.start_server("xray", config, &ports);
+    env.ok(&["config", "set", "ping.http_ping_url", "custom"]);
+    let url = "http://probe.test/";
+    env.ok(&["config", "set", "ping.http_ping_custom_url", url]);
+    env.ok(&["config", "set", "ping.http_ping_timeout_secs", "5"]);
+    ports
+}
+
+fn import(env: &Env, servers: impl Iterator<Item = (u16, String)>) {
+    // The import skips servers that only differ in their name
+    let link = |(port, name)| format!("vless://{UUID}@127.0.0.1:{port}?sni={name}#{name}\n");
+    let file = env.file("links.txt");
+    std::fs::write(&file, servers.map(link).collect::<String>()).unwrap();
+    env.ok(&["import", "--file", path_str(&file)]);
+}
+
+fn servers(env: &Env) -> Vec<Value> {
+    serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap()
+}
+
+/// Config files and processes of server tests that have not been cleaned up.
+fn leftovers(env: &Env) -> Vec<String> {
+    let files = std::fs::read_dir(env.dir.path()).unwrap().flatten();
+    let mut found: Vec<String> = files
+        .map(|f| f.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("probe-"))
+        .collect();
+    if cfg!(unix) {
+        let output = Command::new("ps").args(["-axww", "-o", "command"]).output();
+        let probe = format!("{}/probe-", env.dir.path().display());
+        let list = String::from_utf8_lossy(&output.unwrap().stdout).into_owned();
+        found.extend(list.lines().filter(|l| l.contains(&probe)).map(Into::into));
+    }
+    found
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn many_servers_get_their_own_results() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let refused = free_port();
+    let kinds = [("fast", fast), ("slow", slow), ("dead", refused)];
+    // More than one batch, so that two cores test at the same time
+    let mixed = (0..240).map(|i| (kinds[i % 3].1, format!("{}-{i}", kinds[i % 3].0)));
+    import(&env, mixed);
+    // The core does not start with this one, so its batch is split until it is alone
+    let rejected = format!(
+        "vless://{UUID}@127.0.0.1:{fast}?security=reality&sni=h.com&pbk=wrong&sid=01&fp=chrome#rejected"
+    );
+    env.ok(&["import", &rejected]);
+    assert_eq!(servers(&env).len(), 241);
+
+    for round in 0..3 {
+        env.ok(&["speed", "ping", "--real"]);
+        for server in servers(&env) {
+            let name = server["remarks"].as_str().unwrap();
+            let delay = server["latency"].as_u64();
+            let is_right = match name.split('-').next().unwrap() {
+                // A test that reached the wrong server would show here
+                "slow" => delay.is_some_and(|d| d >= 400),
+                "fast" => delay.is_some(),
+                _ => delay.is_none(),
+            };
+            assert!(is_right, "round {round}, {name}: {delay:?}");
+        }
+        assert_eq!(leftovers(&env), Vec::<String>::new());
+    }
+    let average = |kind: &str| {
+        let list = servers(&env);
+        let delays = list.iter().filter(|s| {
+            let name = s["remarks"].as_str().unwrap();
+            name.starts_with(kind)
+        });
+        let delays: Vec<u64> = delays.filter_map(|s| s["latency"].as_u64()).collect();
+        delays.iter().sum::<u64>() / delays.len() as u64
+    };
+    assert!(average("fast") + 200 < average("slow"));
+
+    env.ok(&["server", "prune", "--yes"]);
+    let left = servers(&env);
+    let is_dead = |s: &&Value| s["remarks"].as_str().unwrap().starts_with("dead");
+    // The active server always stays
+    assert!(left.iter().filter(is_dead).count() <= 1);
+    assert!(left.len() >= 161, "{}", left.len());
+
+    #[cfg(unix)]
+    for millis in [20, 60, 120, 200, 300, 450, 700, 1000] {
+        let mut test = Command::new(env!("CARGO_BIN_EXE_v2rayr"))
+            .args(["speed", "ping", "--real"])
+            .env("V2RAYR_CONFIG_DIR", env.dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(millis));
+        let pid = test.id().to_string();
+        let _ = Command::new("kill").args(["-s", "INT", &pid]).status();
+        test.wait().unwrap();
+        let left = leftovers(&env);
+        assert!(left.is_empty(), "stopped after {millis} ms: {left:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn silent_servers_cost_little_time() {
+    let mut env = Env::new();
+    let [fast, _] = start_fast_and_slow(&mut env);
+    let (socks, http) = (free_port().to_string(), free_port());
+    env.ok(&["config", "set", "inbound.socks_port", &socks]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    let stats = free_port().to_string();
+    env.ok(&["config", "set", "core.stats_api_port", &stats]);
+
+    let is_silent = Arc::new(AtomicBool::new(false));
+    let relay = start_relay(fast, is_silent.clone());
+    let silent = start_relay(fast, Arc::new(AtomicBool::new(true)));
+    import(&env, [(relay, "first".to_string())].into_iter());
+    env.ok(&["speed", "ping", "--real"]);
+    import(&env, (0..60).map(|i| (silent, format!("silent-{i}"))));
+    import(&env, [(fast, "second".to_string())].into_iter());
+
+    let started = Instant::now();
+    env.ok(&["connect", "--fastest"]);
+    let needed = started.elapsed();
+    assert!(needed < Duration::from_secs(15), "{needed:?}");
+
+    env.ok(&["config", "set", "general.auto_switch", "true"]);
+    env.ok(&["connect", "first"]);
+    let state = |env: &Env| -> Value {
+        serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap()
+    };
+    assert_eq!(state(&env)["server"], "first");
+    let started = Instant::now();
+    while env.file("health.json").metadata().is_err() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never tested");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    is_silent.store(true, Ordering::Relaxed);
+    let died = Instant::now();
+    while state(&env)["server"] == "first" {
+        assert!(died.elapsed() < Duration::from_secs(100), "not switched");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    // One lost answer must not be enough
+    assert!(died.elapsed() > Duration::from_secs(10));
+    assert_eq!(state(&env)["server"], "second");
+    assert!(get_through_http_proxy(http).ends_with("origin"));
 }
