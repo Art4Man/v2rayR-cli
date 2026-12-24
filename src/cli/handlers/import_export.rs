@@ -45,7 +45,7 @@ pub fn handle_import(mut uris: Vec<String>, clipboard: bool, file: Option<String
                 imported.push(json!({ "id": profile.id, "name": profile.label() }));
             }
             for error in &result.errors {
-                eprintln!("  ! {}", error);
+                eprintln!("  ! {}", output::clean(error));
             }
             duplicates += result.duplicates.len();
             errors.extend(result.errors);

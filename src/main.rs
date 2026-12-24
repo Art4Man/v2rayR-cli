@@ -56,7 +56,7 @@ async fn main() -> ExitCode {
             "matches": fail.map(|f| &f.matches).filter(|m| !m.is_empty()),
         }}));
     } else {
-        eprintln!("Error: {}", message);
+        eprintln!("Error: {}", output::clean(&message));
         if !hint.is_empty() {
             eprintln!("Try: {}", hint);
         }

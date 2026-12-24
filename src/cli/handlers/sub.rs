@@ -123,7 +123,8 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                     Ok(count) => say!("Updated '{}': {} servers", sub.remarks, count),
                     Err(e) => {
                         failed += 1;
-                        eprintln!("Failed to update '{}': {:#}", sub.remarks, e);
+                        let text = format!("Failed to update '{}': {:#}", sub.remarks, e);
+                        eprintln!("{}", output::clean(&text));
                     }
                 }
             }

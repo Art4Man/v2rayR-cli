@@ -28,14 +28,24 @@ pub fn mark_done() {
     PRINTED.store(true, Ordering::Relaxed);
 }
 
+/// Names and addresses come from strangers and must not control the terminal.
+pub fn clean(text: &str) -> String {
+    text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "")
+}
+
+pub fn line(text: &str) {
+    match is_json() {
+        true => eprintln!("{}", clean(text)),
+        false => println!("{}", clean(text)),
+    }
+}
+
 /// `println!` for people. Goes to stderr when stdout is for a program.
 #[macro_export]
 macro_rules! say {
+    () => { $crate::say!("") };
     ($($text:tt)*) => {
-        match $crate::cli::output::is_json() {
-            true => eprintln!($($text)*),
-            false => println!($($text)*),
-        }
+        $crate::cli::output::line(&format!($($text)*))
     };
 }
 
@@ -86,7 +96,7 @@ pub fn print_servers(
         }
         OutputFormat::Plain => {
             for (_, s) in servers {
-                println!(
+                say!(
                     "{}\t{}\t{}:{}\t{}\t{}\t{}\t{}",
                     short_id(&s.id),
                     s.label(),
@@ -119,7 +129,7 @@ pub fn print_servers(
                     speed(s),
                 ]);
             }
-            println!("{table}");
+            say!("{table}");
         }
     }
 }
@@ -133,52 +143,52 @@ pub fn print_json<T: serde::Serialize + ?Sized>(value: &T) {
 }
 
 pub fn print_server_detail(server: &ProfileItem) {
-    println!("ID:          {}", server.id);
-    println!("Remarks:     {}", server.label());
-    println!("Protocol:    {}", server.config_type);
-    println!("Address:     {}:{}", server.address, server.port);
-    println!("Network:     {}", server.network);
-    println!("TLS:         {}", server.stream_security);
+    say!("ID:          {}", server.id);
+    say!("Remarks:     {}", server.label());
+    say!("Protocol:    {}", server.config_type);
+    say!("Address:     {}:{}", server.address, server.port);
+    say!("Network:     {}", server.network);
+    say!("TLS:         {}", server.stream_security);
     if let Some(ref sni) = server.sni {
-        println!("SNI:         {}", sni);
+        say!("SNI:         {}", sni);
     }
     if let Some(ref path) = server.path {
-        println!("Path:        {}", path);
+        say!("Path:        {}", path);
     }
     if let Some(ref host) = server.host {
-        println!("Host:        {}", host);
+        say!("Host:        {}", host);
     }
     if let Some(ref alpn) = server.alpn {
-        println!("ALPN:        {}", alpn);
+        say!("ALPN:        {}", alpn);
     }
     if let Some(ref fp) = server.fingerprint {
-        println!("Fingerprint: {}", fp);
+        say!("Fingerprint: {}", fp);
     }
     if let Some(ref flow) = server.flow {
-        println!("Flow:        {}", flow);
+        say!("Flow:        {}", flow);
     }
     if let Some(core) = server.core_override {
-        println!("Core:        {}", core);
+        say!("Core:        {}", core);
     }
     if let Some(ref via) = server.via {
-        println!("Via:         {}", via);
+        say!("Via:         {}", via);
     }
     if !server.members.is_empty() {
-        println!("Members:     {}", server.members.len());
+        say!("Members:     {}", server.members.len());
     }
     if let Some(ref sub) = server.member_sub {
-        println!("Members:     all servers of subscription {}", sub);
+        say!("Members:     all servers of subscription {}", sub);
     }
     if let Some(latency) = server.latency {
-        println!("Latency:     {}ms", latency);
+        say!("Latency:     {}ms", latency);
     } else if server.test_failed {
-        println!("Latency:     the last test failed");
+        say!("Latency:     the last test failed");
     }
     if let Some(speed) = server.speed {
-        println!("Speed:       {:.2} MB/s", speed);
+        say!("Speed:       {:.2} MB/s", speed);
     }
     if let Some(ref sub_id) = server.subscription_id {
-        println!("Subscription: {}", sub_id);
+        say!("Subscription: {}", sub_id);
     }
 }
 
@@ -188,7 +198,7 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
             print_json(ruleset);
         }
         OutputFormat::Plain => {
-            println!(
+            say!(
                 "{}\t{}\t{} rules",
                 ruleset.id,
                 ruleset.remarks,
@@ -197,7 +207,7 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
             for (i, rule) in ruleset.rules.iter().enumerate() {
                 let status = if rule.enabled { "" } else { " [disabled]" };
                 let name = rule.remarks.as_ref();
-                println!(
+                say!(
                     "  [{}] {} -> {}{}{}",
                     i,
                     rule.summary(),
@@ -208,8 +218,8 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
             }
         }
         OutputFormat::Table => {
-            println!("Ruleset: {} ({})", ruleset.remarks, ruleset.id);
-            println!();
+            say!("Ruleset: {} ({})", ruleset.remarks, ruleset.id);
+            say!();
 
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
@@ -243,7 +253,7 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
                 ]);
             }
 
-            println!("{table}");
+            say!("{table}");
         }
     }
 }
@@ -256,7 +266,7 @@ pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, form
         OutputFormat::Plain => {
             for r in rulesets {
                 let marker = if r.id == active_id { " *" } else { "" };
-                println!("{}\t{}\t{} rules{}", r.id, r.remarks, r.rules.len(), marker);
+                say!("{}\t{}\t{} rules{}", r.id, r.remarks, r.rules.len(), marker);
             }
         }
         OutputFormat::Table => {
@@ -277,7 +287,7 @@ pub fn print_routing_rulesets(rulesets: &[RoutingRuleset], active_id: &str, form
                 ]);
             }
 
-            println!("{table}");
+            say!("{table}");
         }
     }
 }
@@ -290,7 +300,7 @@ pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
         }
         OutputFormat::Plain => {
             for s in subs {
-                println!(
+                say!(
                     "{}\t{}\t{}\t{}\t{}",
                     short_id(&s.id),
                     s.remarks,
@@ -324,7 +334,7 @@ pub fn print_subscriptions(subs: &[SubItem], format: &OutputFormat) {
                 ]);
             }
 
-            println!("{table}");
+            say!("{table}");
         }
     }
 }

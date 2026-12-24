@@ -863,6 +863,26 @@ fn test_a_system_proxy_that_cannot_be_changed() {
     cleanup(&home);
 }
 
+#[test]
+fn test_names_cannot_control_the_terminal() {
+    let home = create_test_home();
+    let link = "trojan://p@192.0.2.1:443?sni=%1B%5B2J#Ber%1B%5B31m%0Alin%07";
+    let mut shown = ok(&home, &["import", link]);
+    for args in [
+        &["server", "list"][..],
+        &["server", "list", "--output", "plain"],
+        &["server", "show", "1"],
+        &["server", "select", "1"],
+        &["server", "rm", "1"],
+    ] {
+        shown += &ok(&home, args);
+    }
+    let is_bad = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+    assert!(!shown.contains(is_bad), "{shown:?}");
+    assert_eq!(shown.matches("Ber[31mlin").count(), 6, "{shown:?}");
+    cleanup(&home);
+}
+
 fn json_error(home: &str, args: &[&str], exit: i32) -> serde_json::Value {
     let output = run_with_home(home, &[args, &["--output", "json"]].concat());
     assert_eq!(output.status.code(), Some(exit), "{args:?}: {output:?}");

@@ -379,11 +379,11 @@ impl ProfileItem {
 
     /// Returns a display label: remarks if set, otherwise address:port.
     pub fn label(&self) -> String {
-        if self.remarks.is_empty() {
-            format!("{}:{}", self.address, self.port)
-        } else {
-            self.remarks.clone()
-        }
+        let label = match self.remarks.as_str() {
+            "" => format!("{}:{}", self.address, self.port),
+            remarks => remarks.to_string(),
+        };
+        label.replace(char::is_control, "")
     }
 
     /// Refuses a server that no core could connect to.

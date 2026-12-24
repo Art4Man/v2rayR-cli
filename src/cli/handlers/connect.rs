@@ -488,7 +488,7 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
         say!("  TUN:   on");
     }
     for warning in session.warnings {
-        eprintln!("Warning: {}", warning);
+        eprintln!("Warning: {}", output::clean(&warning));
     }
     if let Some(info) = info {
         let started = Instant::now();
