@@ -64,7 +64,10 @@ tempfile = "3"
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
-lto = "thin"
+# A quarter less to download, for one more minute of building
+lto = "fat"
+codegen-units = 1
+strip = true
 
 [lints.clippy]
 # The large enums are built a few times per run, boxing them buys nothing
