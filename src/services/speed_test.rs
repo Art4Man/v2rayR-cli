@@ -415,11 +415,13 @@ impl Probe {
             child,
             files: [config_path, log],
         };
-        let last_port = plans.last().map(|p| p.1);
         // Not a blocking wait: other tests are running, and Ctrl+C has to end this core too
         let started = Instant::now();
-        while !manager::is_ready(&mut probe.child, last_port, &probe.files[1], started)? {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        // Xray opens its ports in random order, so one that is open says nothing about the others
+        for (_, port) in plans {
+            while !manager::is_ready(&mut probe.child, Some(*port), &probe.files[1], started)? {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
         Ok(probe)
     }

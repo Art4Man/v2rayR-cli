@@ -933,7 +933,8 @@ fn leftovers(env: &Env) -> Vec<String> {
 fn many_servers_get_their_own_results() {
     let mut env = Env::new();
     let [fast, slow] = start_fast_and_slow(&mut env);
-    let refused = free_port();
+    // Not a free port, the tests could get that one
+    let refused = 1;
     let kinds = [("fast", fast), ("slow", slow), ("dead", refused)];
     // More than one batch, so that two cores test at the same time
     let mixed = (0..240).map(|i| (kinds[i % 3].1, format!("{}-{i}", kinds[i % 3].0)));
@@ -945,8 +946,8 @@ fn many_servers_get_their_own_results() {
     env.ok(&["import", &rejected]);
     assert_eq!(servers(&env).len(), 241);
 
-    for round in 0..3 {
-        env.ok(&["speed", "ping", "--real"]);
+    for round in 0..5 {
+        let output = env.ok(&["speed", "ping", "--real"]);
         for server in servers(&env) {
             let name = server["remarks"].as_str().unwrap();
             let delay = server["latency"].as_u64();
@@ -956,7 +957,8 @@ fn many_servers_get_their_own_results() {
                 "fast" => delay.is_some(),
                 _ => delay.is_none(),
             };
-            assert!(is_right, "round {round}, {name}: {delay:?}");
+            let line = output.lines().find(|l| l.contains(name));
+            assert!(is_right, "round {round}, {name}: {delay:?}, {line:?}");
         }
         assert_eq!(leftovers(&env), Vec::<String>::new());
     }

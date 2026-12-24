@@ -22,6 +22,7 @@ Measured on a Mac with simulated servers, most of them dead:
 ### Fixed
 
 - Stopping a server test with Ctrl+C could leave a core process and a file with server data behind.
+- A server test could start before the core was ready, so a working server looked dead.
 - Servers that use mKCP or QUIC are no longer pinged over TCP, which made working ones look dead.
 - The SOCKS, HTTP and LAN ports can no longer be set to the port of the traffic counter.
 - A short outage right after waking up is no longer reported as a dead server.
