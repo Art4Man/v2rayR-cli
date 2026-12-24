@@ -199,7 +199,7 @@ enum Action {
 
 enum Msg {
     Connected(ProfileItem, Result<manager::Session>),
-    Disconnected(Result<bool>),
+    Disconnected(Result<(bool, Option<String>)>),
     Alive(Alive),
     Traffic(u64, (u64, u64)),
     Latency(String, TestResult),
@@ -1133,13 +1133,20 @@ impl App {
         }
     }
 
-    pub fn toggle_system_proxy(&mut self) {
-        let wanted = !self.config.general.system_proxy_enabled;
-        if !self.modify_config(|c| c.general.system_proxy_enabled = wanted) {
-            return;
+    /// What is really set while connected, what will be set otherwise.
+    pub fn uses_system_proxy(&self) -> bool {
+        match self.connection {
+            Some(_) => system_proxy::is_active(),
+            None => self.config.general.system_proxy_enabled,
         }
+    }
+
+    pub fn toggle_system_proxy(&mut self) {
+        let wanted = !self.uses_system_proxy();
         if wanted && self.connection.is_none() {
-            self.notify("Browsers will use the connection as soon as you connect");
+            if self.modify_config(|c| c.general.system_proxy_enabled = true) {
+                self.notify("Browsers will use the connection as soon as you connect");
+            }
             return;
         }
         let ports = (
@@ -1148,11 +1155,7 @@ impl App {
         );
         self.info("Changing the system proxy...");
         self.spawn(move |tx| {
-            let result = match wanted {
-                true => system_proxy::enable(ports.0, ports.1),
-                false => system_proxy::disable_if_ours().map(|_| ()),
-            };
-            let result = result.map(|_| match wanted {
+            let result = system_proxy::switch(wanted, ports.0, ports.1).map(|_| match wanted {
                 true => "System proxy is on: browsers use the connection".to_string(),
                 false => "System proxy is off".to_string(),
             });
@@ -1988,11 +1991,14 @@ impl App {
             }
             Msg::Disconnected(result) => {
                 self.busy = None;
-                if self.check(result).is_some() {
+                if manager::get_running_core().is_none() {
                     self.monitored = false;
                     self.problem = None;
                     self.detach();
-                    self.status = None;
+                }
+                self.status = None;
+                if let Some((_, Some(warning))) = self.check(result) {
+                    self.error(format!("Disconnected. {}", warning));
                 }
             }
             Msg::Alive(now) => {
@@ -2049,6 +2055,7 @@ impl App {
             }
             Msg::Working(message) => self.info(message),
             Msg::Notice(result) => {
+                self.reload_changes();
                 if let Some(message) = self.check(result) {
                     self.notify(message);
                 }

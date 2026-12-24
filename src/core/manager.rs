@@ -265,13 +265,19 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
     Ok(new)
 }
 
-/// Undoes everything `connect` did. Returns false when nothing was running.
-pub fn disconnect() -> Result<bool> {
+/// Undoes everything `connect` did. Returns whether something was running, and a warning
+/// if the system proxy stayed as it was.
+pub fn disconnect() -> Result<(bool, Option<String>)> {
     let _lock = session::lock()?;
     let (stopped, proxy) = stop_everything()?;
     Problem::clear();
-    proxy?;
-    Ok(stopped)
+    let warning = proxy.err().map(|e| {
+        format!(
+            "The system proxy could not be cleared, browsers may need it turned off by hand: {:#}",
+            e
+        )
+    });
+    Ok((stopped, warning))
 }
 
 /// Returns whether a core was running, and the result of clearing the system proxy.
@@ -303,7 +309,7 @@ pub fn cleanup_after_crash() {
     }
     let nothing_left = || {
         let traces =
-            SessionInfo::load().is_some() || system_proxy::is_active() || tun::is_running();
+            SessionInfo::load().is_some() || system_proxy::left_traces() || tun::is_running();
         !traces || get_running_core().is_some()
     };
     if nothing_left() {

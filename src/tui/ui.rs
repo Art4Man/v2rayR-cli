@@ -294,9 +294,7 @@ fn second_line(app: &App, phase: Phase, width: usize) -> Line<'static> {
     };
     let users = match is_tun {
         true => "For all programs".to_string(),
-        false if app.config.general.system_proxy_enabled => {
-            "For browsers, not all programs".to_string()
-        }
+        false if app.uses_system_proxy() => "For browsers, not all programs".to_string(),
         false => format!("Only for apps set to port {}", config.inbound.socks_port),
     };
     let lan = config.inbound.lan_login_port().is_some() || config.inbound.is_open_to_lan();

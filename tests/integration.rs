@@ -827,6 +827,37 @@ fn test_unusable_and_repeated_entries_are_refused() {
     cleanup(&home);
 }
 
+/// Runs without a PATH, so the tools that change the system proxy cannot be found.
+#[test]
+#[cfg(unix)]
+fn test_a_system_proxy_that_cannot_be_changed() {
+    let home = create_test_home();
+    let config_dir = format!("{home}/v2rayr-cli-config");
+    let run = |args: &[&str]| {
+        Command::new(binary_path())
+            .args(args)
+            .env_clear()
+            .env("PATH", &home)
+            .env("HOME", &home)
+            .env("V2RAYR_CONFIG_DIR", &config_dir)
+            .output()
+            .unwrap()
+    };
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let marker = format!("{config_dir}/system_proxy.active");
+    for (text, active) in [("", true), ("unsure", false)] {
+        std::fs::write(&marker, text).unwrap();
+        let status = run(&["proxy", "status", "--output", "json"]);
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(status["system_proxy"], active, "{text}");
+        let output = run(&["disconnect"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("could not be cleared"));
+        assert!(std::path::Path::new(&marker).exists());
+    }
+    cleanup(&home);
+}
+
 fn json_error(home: &str, args: &[&str], exit: i32) -> serde_json::Value {
     let output = run_with_home(home, &[args, &["--output", "json"]].concat());
     assert_eq!(output.status.code(), Some(exit), "{args:?}: {output:?}");

@@ -47,7 +47,7 @@ pub async fn handle_connect(
 
     connect(&profile, &config).await?;
 
-    if set_system_proxy {
+    if set_system_proxy && system_proxy::is_active() {
         storage::modify_config(|c| {
             c.general.system_proxy_enabled = true;
             Ok(())
@@ -113,10 +113,14 @@ pub async fn handle_switch(server: String) -> Result<()> {
 }
 
 pub fn handle_disconnect() -> Result<()> {
-    if manager::disconnect()? {
+    let (stopped, warning) = manager::disconnect()?;
+    if stopped {
         say!("Disconnected");
     } else {
         say!("Not connected");
+    }
+    if let Some(warning) = warning {
+        eprintln!("Warning: {}", warning);
     }
     Ok(())
 }
@@ -409,19 +413,17 @@ pub fn handle_proxy(action: Toggle) -> Result<()> {
             return Ok(());
         }
     };
-    let config = storage::modify_config(|c| {
-        c.general.system_proxy_enabled = wanted;
-        Ok(c.clone())
-    })?;
-    if !wanted {
-        system_proxy::disable_if_ours()?;
-        say!("System proxy: off");
-    } else if manager::get_running_core().is_some() {
-        system_proxy::enable(config.inbound.socks_port, config.inbound.http_port)?;
-        say!("System proxy: on");
-    } else {
+    if wanted && manager::get_running_core().is_none() {
+        storage::modify_config(|c| {
+            c.general.system_proxy_enabled = true;
+            Ok(())
+        })?;
         say!("The system proxy will be set when you connect");
+        return Ok(());
     }
+    let ports = storage::load_config()?.inbound;
+    system_proxy::switch(wanted, ports.socks_port, ports.http_port)?;
+    say!("System proxy: {}", on_off(wanted));
     Ok(())
 }
 

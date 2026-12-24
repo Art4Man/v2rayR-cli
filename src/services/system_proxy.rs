@@ -1,20 +1,37 @@
+use crate::services::storage;
 use crate::utils::paths;
 use crate::utils::process::run;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Present while the system proxy points at us, so it can be undone even after a crash.
+/// Marker text while it is unknown whether the system proxy was really set.
+const UNSURE: &[u8] = b"unsure";
+
+/// Present while the system proxy may point at us, so it can be undone even after a crash.
 fn marker() -> PathBuf {
     paths::config_dir().join("system_proxy.active")
 }
 
 pub fn enable(socks_port: u16, http_port: u16) -> Result<()> {
-    paths::write_atomic(&marker(), b"")?;
-    let result = platform::enable(socks_port, http_port);
-    if result.is_err() {
+    paths::write_atomic(&marker(), UNSURE)?;
+    if let Err(e) = platform::enable(socks_port, http_port) {
         let _ = disable();
+        return Err(e);
     }
+    paths::write_atomic(&marker(), b"")
+}
+
+/// Changes it while connected, and remembers the choice for the next connection.
+pub fn switch(on: bool, socks_port: u16, http_port: u16) -> Result<()> {
+    let result = match on {
+        true => enable(socks_port, http_port),
+        false => disable_if_ours().map(|_| ()),
+    };
+    storage::modify_config(|c| {
+        c.general.system_proxy_enabled = on && result.is_ok();
+        Ok(())
+    })?;
     result
 }
 
@@ -29,12 +46,17 @@ pub fn disable() -> Result<()> {
 }
 
 pub fn is_active() -> bool {
+    std::fs::read(marker()).is_ok_and(|text| text != UNSURE)
+}
+
+/// Whether there may be something to clear.
+pub fn left_traces() -> bool {
     marker().exists()
 }
 
 /// Clears the system proxy only if this program set it.
 pub fn disable_if_ours() -> Result<bool> {
-    if !is_active() {
+    if !left_traces() {
         return Ok(false);
     }
     disable().map(|_| true)
