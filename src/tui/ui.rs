@@ -330,7 +330,11 @@ fn tabs_note(app: &App) -> (String, bool) {
             let shown = || app.visible.iter().map(|&i| &app.servers[i]);
             let work = shown().filter(|s| s.latency.is_some()).count();
             let has_failed = |s: &&ProfileItem| {
-                s.latency.is_none() && (s.test_failed || app.test_notes.contains_key(&s.id))
+                s.latency.is_none()
+                    && match app.test_notes.get(&s.id) {
+                        Some(note) => note != "...",
+                        None => s.test_failed,
+                    }
             };
             let failed = shown().filter(has_failed).count();
             let untested = app.visible.len() - work - failed;
