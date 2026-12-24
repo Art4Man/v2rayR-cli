@@ -1,3 +1,4 @@
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -383,6 +384,36 @@ impl ProfileItem {
         } else {
             self.remarks.clone()
         }
+    }
+
+    /// Refuses a server that no core could connect to.
+    pub fn check(&self) -> Result<()> {
+        if self.config_type == ConfigType::Group {
+            return Ok(());
+        }
+        ensure!(!self.address.trim().is_empty(), "The address is missing");
+        ensure!(self.port != 0, "The port must not be 0");
+        if self.raw_xray.is_some() || self.raw_singbox.is_some() {
+            return Ok(());
+        }
+        let (secret, name) = match self.config_type {
+            ConfigType::VMess | ConfigType::VLESS => (Some(&self.password), "ID (UUID)"),
+            ConfigType::Tuic => (self.uuid.as_ref(), "ID (UUID)"),
+            ConfigType::WireGuard => (Some(&self.password), "private key"),
+            ConfigType::Trojan | ConfigType::AnyTls => (Some(&self.password), "password"),
+            ConfigType::Shadowsocks
+                if !matches!(self.username.as_deref(), Some("none" | "plain")) =>
+            {
+                (Some(&self.password), "password")
+            }
+            _ => return Ok(()),
+        };
+        ensure!(
+            secret.is_some_and(|s| !s.is_empty()),
+            "The {} is missing",
+            name
+        );
+        Ok(())
     }
 
     /// Returns the effective core for this server: core_override if set,

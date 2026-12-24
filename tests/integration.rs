@@ -647,6 +647,7 @@ fn test_sub_add_fetches_servers() {
     assert!(stdout.contains("2 servers"), "{stdout}");
 
     // The server is gone now: the subscription is kept and the failure reported
+    let url = url + "/other";
     let output = run_with_home(&home, &["sub", "add", &url, "--remarks", "down"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("could not be fetched"));
@@ -791,6 +792,38 @@ fn test_app_log_keeps_failed_commands() {
     let json = ok(&home, &["logs", "--app", "--output", "json"]);
     let events: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
     assert_eq!(events.len(), 1, "{json}");
+    cleanup(&home);
+}
+
+#[test]
+fn test_unusable_and_repeated_entries_are_refused() {
+    let home = create_test_home();
+    let no_id = ["server", "add", "vless", "--address", "h", "--port", "443"];
+    assert!(fails(&home, &no_id).contains("ID (UUID) is missing"));
+
+    ok(
+        &home,
+        &[
+            "import",
+            "trojan://p@192.0.2.1:443#a",
+            "trojan://p@192.0.2.2:443#b",
+        ],
+    );
+    let group = ["server", "group", "Team", "--members", "a,b"];
+    ok(&home, &group);
+    assert!(fails(&home, &group).contains("already a group 'Team'"));
+
+    let url = serve_subscription(&["trojan://p@192.0.2.3:443#c"]);
+    ok(&home, &["sub", "add", &url, "--remarks", "Work"]);
+    let error = json_error(&home, &["sub", "add", &url], 1);
+    assert_eq!(error["code"], "already_exists");
+    assert!(error["message"].as_str().unwrap().contains("'Work'"));
+    assert_eq!(
+        ok(&home, &["sub", "list", "--output", "plain"])
+            .lines()
+            .count(),
+        1
+    );
     cleanup(&home);
 }
 

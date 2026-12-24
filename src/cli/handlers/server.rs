@@ -124,6 +124,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 _ => StreamSecurity::None,
             };
 
+            profile.check()?;
             let id = profile.id.clone();
             storage::add_servers(vec![profile])?;
             say!("Server added: {}", text::short_id(&id));

@@ -1279,10 +1279,7 @@ impl App {
         let front = front.context("Connect through")?;
         let change = |server: &mut ProfileItem| {
             form.apply(server)?;
-            if server.config_type != ConfigType::Group {
-                ensure!(!server.address.is_empty(), "Address is required");
-                ensure!(server.port != 0, "Port must not be 0");
-            }
+            server.check()?;
             if let Some(front) = front {
                 let usable = front.id != server.id && front.config_type != ConfigType::Group;
                 ensure!(
@@ -2134,7 +2131,7 @@ mod tests {
             Some(CoreType::Singbox)
         );
         assert_eq!(core(r#"{"protocol":"freedom"}"#), Some(CoreType::Xray));
-        let server = r#"{"protocol":"trojan","settings":{"address":"h","port":1}}"#;
+        let server = r#"{"protocol":"trojan","settings":{"address":"h","port":1,"password":"p"}}"#;
         assert_eq!(core(server), None);
         assert_eq!(core("vless://x"), None);
     }

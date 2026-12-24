@@ -1,12 +1,13 @@
 use crate::models::app_config::AppConfig;
-use crate::models::profile::ProfileItem;
+use crate::models::profile::{ConfigType, ProfileItem};
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::monitor;
 use crate::services::speed_test::{Failure, TestResult};
 use crate::utils::fail::Fail;
 use crate::utils::paths;
-use anyhow::{Context, Result};
+use crate::utils::text::short_id;
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -62,6 +63,16 @@ pub fn modify_servers<R>(change: impl FnOnce(&mut Vec<ProfileItem>) -> Result<R>
 
 pub fn add_servers(new: Vec<ProfileItem>) -> Result<()> {
     modify_servers(|servers| {
+        let groups = new.iter().filter(|s| s.config_type == ConfigType::Group);
+        for group in groups {
+            let same =
+                |s: &ProfileItem| s.config_type == ConfigType::Group && s.remarks == group.remarks;
+            ensure!(
+                !servers.iter().any(same),
+                "There is already a group '{}'",
+                group.label()
+            );
+        }
         servers.extend(new);
         Ok(())
     })
@@ -192,6 +203,11 @@ pub fn modify_subscription(id: &str, change: impl FnOnce(&mut SubItem)) -> Resul
 
 pub fn add_subscription(sub: SubItem) -> Result<()> {
     modify_subscriptions(|subs| {
+        if let Some(known) = subs.iter().find(|s| s.url.trim() == sub.url.trim()) {
+            let message = format!("This address is already there as '{}'", known.remarks);
+            let hint = format!("v2rayr sub update {}", short_id(&known.id));
+            return Err(Fail::new("already_exists", 1, message, &hint).into());
+        }
         subs.push(sub);
         Ok(())
     })

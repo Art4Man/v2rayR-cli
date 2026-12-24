@@ -61,7 +61,7 @@ pub fn parse(text: &str) -> Result<(Vec<ProfileItem>, Vec<String>)> {
     let mut profiles = Vec::new();
     let mut errors = Vec::new();
     for result in results {
-        match result {
+        match result.and_then(|profile| profile.check().map(|_| profile)) {
             Ok(profile) => profiles.push(profile),
             Err(e) => errors.push(format!("{:#}", e)),
         }
@@ -382,6 +382,25 @@ mod tests {
             let names: Vec<_> = names.iter().map(|s| s.remarks.as_str()).collect();
             assert_eq!(names, ["One", "Two"], "{end:?}");
         }
+    }
+
+    #[test]
+    fn links_without_an_id_a_host_or_a_port_are_refused() {
+        for link in [
+            "vless://@example.com:443#x",
+            "vless://id@:443#x",
+            "vless://id@example.com:0#x",
+            "trojan://@example.com:443#x",
+            "tuic://:p@example.com:443#x",
+        ] {
+            assert!(parse(link).is_err(), "{link}");
+        }
+        for link in ["hy2://@example.com:443", "socks://example.com:1080"] {
+            assert!(parse(link).is_ok(), "{link}");
+        }
+        let text = "vless://@h:1#Bad\ntrojan://p@h:1#Good";
+        let (servers, errors) = parse(text).unwrap();
+        assert_eq!((servers.len(), errors.len()), (1, 1));
     }
 
     #[test]
