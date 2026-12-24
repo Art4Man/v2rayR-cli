@@ -46,7 +46,7 @@ v2rayr has no telemetry. Apart from your own traffic, it makes these requests:
 
 | Request | When | Where |
 |---|---|---|
-| Test page | On connect, every 30 seconds while connected, and in server tests | `ping.http_ping_url`, Google by default, through the server |
+| Test page | On connect, every 30 seconds while you use the connection, every 2 minutes while you do not, and in server tests | `ping.http_ping_url`, Google by default, through the server |
 | Your address | `v2rayr ip`, or `i` | `api.ip.sb` |
 | Subscriptions | On update | The address of the subscription |
 | Cores, geo files, new versions | When you install or update them, or when automatic updates are on | GitHub |

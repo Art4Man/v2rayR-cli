@@ -1035,6 +1035,9 @@ fn silent_servers_cost_little_time() {
     let died = Instant::now();
     while state(&env)["server"] == "first" {
         assert!(died.elapsed() < Duration::from_secs(100), "not switched");
+        // Somebody opens a site, which makes the monitor look at once
+        let request = b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n";
+        let _ = TcpStream::connect(("127.0.0.1", http)).map(|mut s| s.write_all(request));
         std::thread::sleep(Duration::from_secs(1));
     }
     // One lost answer must not be enough

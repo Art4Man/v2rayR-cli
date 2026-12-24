@@ -489,6 +489,7 @@ impl App {
             self.detect_installed(component);
         }
         self.spawn(|tx| loop {
+            monitor::mark_watched();
             std::thread::sleep(LIVENESS_INTERVAL);
             if tx.send(Msg::Alive(Alive::look())).is_err() {
                 break;

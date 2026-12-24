@@ -10,9 +10,9 @@ use crate::services::{
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::net::UdpSocket;
+use std::net::{IpAddr, UdpSocket};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Sends a request through the connection. Returns the delay in ms, or `None` when a
 /// request would say nothing: in direct mode, or with a raw config of unknown ports.
@@ -29,7 +29,10 @@ pub async fn check(session: &SessionInfo, ping: &PingConfig) -> Result<Option<u3
 const TICK: Duration = Duration::from_secs(3);
 /// Between the checks that decide whether a server is down
 const PAUSE: Duration = Duration::from_secs(1);
+/// While sites are being opened or somebody looks at the state
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// While nothing uses the connection, because every check costs the user about 10 KB
+const IDLE_INTERVAL: Duration = Duration::from_secs(120);
 /// Used while the server does not answer
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// Longest wait for the old server before it is replaced
@@ -91,6 +94,28 @@ pub fn is_offline() -> bool {
         UdpSocket::bind(bind).is_ok_and(|socket| socket.connect(target).is_ok())
     };
     !routed("0.0.0.0:0", "1.1.1.1:53") && !routed("[::]:0", "[2606:4700:4700::1111]:53")
+}
+
+/// The address this computer uses for the internet. Asks the system only, like `is_offline`.
+fn local_address() -> Option<IpAddr> {
+    let address = |bind: &str, target: &str| {
+        let socket = UdpSocket::bind(bind).ok()?;
+        socket.connect(target).ok()?;
+        Some(socket.local_addr().ok()?.ip())
+    };
+    address("0.0.0.0:0", "1.1.1.1:53").or_else(|| address("[::]:0", "[2606:4700:4700::1111]:53"))
+}
+
+/// Called every few seconds by whatever shows the state, so that the state is fresh.
+pub fn mark_watched() {
+    let _ = std::fs::write(paths::watched_file(), "");
+}
+
+/// Changes with every connection the core accepts, also with those of the checks.
+fn last_visit() -> Option<SystemTime> {
+    std::fs::metadata(paths::access_log_file())
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// The latest trouble with the connection. Kept after it ended, and gone once one works.
@@ -228,6 +253,10 @@ async fn watch() -> Result<()> {
     let mut tracker = Tracker::default();
     let mut tun_up = session.tun;
     let mut next_check = Instant::now();
+    let mut last_check = next_check;
+    let mut visit = last_visit();
+    let mut address = local_address();
+    let mut last_tick = SystemTime::now();
     let mut started = Instant::now();
     let mut crashes = 0;
     let mut search = Search::default();
@@ -250,7 +279,20 @@ async fn watch() -> Result<()> {
                 "Traffic no longer goes through the proxy. Reconnect to turn it on again.",
             );
         }
-        if Instant::now() >= next_check {
+        // The clock for intervals stands still during sleep on some systems, this one does not
+        let slept = last_tick.elapsed().is_ok_and(|e| e > TICK * 4);
+        let moved = std::mem::replace(&mut address, local_address()) != address;
+        // Without the log of sites nobody knows whether the connection is used
+        let used = !session.config.logging.network_log_enabled
+            || last_visit() != visit
+            || !core_updater::is_older(&paths::watched_file(), TICK * 3);
+        if slept {
+            // What failed before says nothing about now, and Wi-Fi may need a moment
+            tracker.failures = 0;
+            tracker.failing_since = None;
+        }
+        let due = used && tracker.failures == 0 && last_check.elapsed() >= CHECK_INTERVAL;
+        if Instant::now() >= next_check || slept || moved || due {
             conn_log::trim();
             let mut ping = storage::load_config().unwrap_or_default().ping;
             ping.http_ping_timeout_secs = tracker.timeout_secs(ping.http_ping_timeout_secs);
@@ -290,12 +332,15 @@ async fn watch() -> Result<()> {
             }
             next_check = Instant::now()
                 + match tracker.failures {
-                    0 => CHECK_INTERVAL,
+                    0 => IDLE_INTERVAL,
                     _ if tracker.up != Some(false) => Duration::ZERO,
                     _ => RETRY_INTERVAL,
                 };
+            last_check = Instant::now();
+            visit = last_visit();
         }
         let deciding = tracker.failures > 0 && tracker.up != Some(false);
+        last_tick = SystemTime::now();
         tokio::time::sleep(if deciding { PAUSE } else { TICK }).await;
     }
 }

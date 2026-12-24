@@ -116,6 +116,11 @@ pub fn monitor_pid_file() -> PathBuf {
     config_dir().join("monitor.pid")
 }
 
+/// Modified every few seconds while something shows the state of the connection
+pub fn watched_file() -> PathBuf {
+    config_dir().join("watched")
+}
+
 /// Latest test result of the connection monitor
 pub fn health_file() -> PathBuf {
     config_dir().join("health.json")

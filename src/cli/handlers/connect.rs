@@ -74,6 +74,7 @@ pub async fn follow() -> Result<()> {
 
         if Instant::now() >= next_look {
             next_look = Instant::now() + Duration::from_secs(2);
+            monitor::mark_watched();
             if SessionInfo::load().is_none_or(|s| s.started_at != session.started_at) {
                 say!("The connection was ended or replaced by another command");
                 return Ok(());
@@ -331,6 +332,7 @@ pub async fn handle_watch() -> Result<()> {
     let mut last: Option<(Instant, (u64, u64))> = None;
     let mut stop = std::pin::pin!(tokio::signal::ctrl_c());
     loop {
+        monitor::mark_watched();
         manager::cleanup_after_crash();
         let running = manager::get_running_core();
         let info = running.and_then(|_| SessionInfo::load());
