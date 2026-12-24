@@ -8,6 +8,7 @@ use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
 use crate::say;
 use crate::services::autostart::Autostart;
+use crate::services::core_updater::Missing;
 use crate::services::monitor::{Health, Problem, State};
 use crate::services::{
     autostart, core_updater, monitor, speed_test, storage, subscription, system_proxy, traffic, tun,
@@ -483,8 +484,11 @@ pub fn handle_autostart(action: AutostartArg) -> Result<()> {
 }
 
 async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
-    if core_updater::install_missing(profile, config, print_progress).await? {
-        say!();
+    let absent = core_updater::absent_cores(config);
+    if !absent.is_empty() {
+        let stored = storage::load_servers()?;
+        let missing = core_updater::missing_for_connection(&absent, profile, &stored, config);
+        install_missing(missing).await?;
     }
     say!("Connecting to '{}'...", profile.label());
     let session = manager::connect(profile, config)?;
@@ -525,6 +529,22 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     Ok(())
 }
 
+/// Downloads all of them, also when one fails.
+async fn install_missing(missing: Vec<Missing>) -> Result<()> {
+    let mut result = Ok(());
+    for Missing { core, server, .. } in missing {
+        say!("{} is needed for '{}'", core, printable(&server));
+        match core_updater::install(core, None, print_progress).await {
+            Ok(_) => say!(),
+            Err(e) => {
+                let text = format!("{} is needed but could not be downloaded", core);
+                result = Err(e.context(text));
+            }
+        }
+    }
+    result
+}
+
 /// Tests all servers, or those of one subscription, and returns the id of the fastest.
 pub async fn find_fastest(sub: Option<String>) -> Result<String> {
     let mut servers = storage::load_servers()?;
@@ -537,10 +557,13 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
         bail!("There are no servers to test");
     }
     let config = storage::load_config()?;
-    match core_updater::install_missing_for_all(&servers, &config, print_progress).await {
-        Ok(true) => say!(),
-        Ok(false) => {}
-        Err(e) => eprintln!("Warning: {:#}", e),
+    let absent = core_updater::absent_cores(&config);
+    if !absent.is_empty() {
+        let stored = storage::load_servers()?;
+        let missing = core_updater::missing_cores(&absent, &servers, &stored, &config);
+        if let Err(e) = install_missing(missing).await {
+            eprintln!("Warning: {:#}", e);
+        }
     }
 
     let connection = || SessionInfo::load().map(|s| (s.server_id, s.started_at));

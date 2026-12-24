@@ -355,6 +355,9 @@ fn footer(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> 
         (None, Some(Status::Info(_))) if hidden_from_start => None,
         (None, Some(Status::Info(text))) => Some(line(text).yellow()),
         (None, None) if app.mode != Mode::Normal => None,
+        (None, None) if app.waiting_text().is_some() => {
+            app.waiting_text().map(|text| line(&text).yellow())
+        }
         (None, None) => match (phase, &app.problem) {
             (Phase::Disconnected, Some(problem)) => {
                 let text = format!("{} ({})", problem.message, ago(problem.at));

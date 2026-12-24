@@ -94,11 +94,12 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     ];
     let count = app.servers.len();
     let testing = app.test_progress();
+    let download = app.waiting_text();
     let step = match (app.start.is_running, count, testing, &app.busy) {
         (false, ..) => 0,
         (true, 0, ..) => 1,
         (true, _, _, Some(_)) => 4,
-        (true, _, Some((0, _)), None) => 2,
+        _ if download.is_some() => 2,
         (true, ..) => 3,
     };
     let steps = [
@@ -106,10 +107,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
             0 => "Get the servers".to_string(),
             n => format!("{} added", crate::tui::app::count_of(n, "server")),
         },
-        match &app.status {
-            Some(Status::Info(text)) if step == 2 && !text.is_empty() => text.clone(),
-            _ => "Download the core that makes the connection".to_string(),
-        },
+        download.unwrap_or_else(|| "Download the core that makes the connection".to_string()),
         match testing {
             Some((done, total)) if step == 3 => format!(
                 "Testing servers  {}  {} of {}",

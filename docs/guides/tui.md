@@ -65,6 +65,8 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 > [!TIP]
 > Trust `p` more than `Ctrl+R`. A port can answer although the server does not pass on any traffic.
 
+If a server needs a core that is not installed yet, `p` downloads it first. Other servers can be tested meanwhile.
+
 ### Subscriptions
 
 `g`, `n`, `v` and the keys for a server work here as well.

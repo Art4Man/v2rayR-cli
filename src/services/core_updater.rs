@@ -268,53 +268,78 @@ pub fn install_bundled() -> Result<()> {
     Ok(())
 }
 
-/// Downloads the cores this connection needs and does not find. A configured path is the
-/// user's own choice, so a wrong one stays an error. Returns whether anything was installed.
-pub async fn install_missing(
-    server: &ProfileItem,
-    config: &AppConfig,
-    on_progress: impl Fn(String),
-) -> Result<bool> {
-    let mut installed = false;
-    let mut needed = vec![plan::build(server, config)?.core];
-    if config.general.tun_mode {
-        needed.push(CoreType::Singbox);
-    }
-    for core in needed {
+/// A core that has to be downloaded before some servers can be used.
+#[derive(Debug, PartialEq)]
+pub struct Missing {
+    pub core: CoreType,
+    /// Name of the first server that needs it
+    pub server: String,
+    pub server_ids: Vec<String>,
+}
+
+/// The cores that are not installed. A configured path is the user's own choice, so a wrong
+/// one stays an error.
+pub fn absent_cores(config: &AppConfig) -> Vec<CoreType> {
+    let is_absent = |core: &CoreType| {
         let path = match core {
             CoreType::Singbox => &config.core.singbox_path,
             _ => &config.core.xray_path,
         };
-        let configured = path.as_deref().is_some_and(|p| !p.is_empty());
-        if !configured && manager::find_binary(core, config).is_err() {
-            install(core, None, &on_progress)
-                .await
-                .with_context(|| format!("{} is needed but could not be downloaded", core))?;
-            installed = true;
-        }
-    }
-    Ok(installed)
+        path.as_deref().is_none_or(str::is_empty) && manager::find_binary(*core, config).is_err()
+    };
+    let cores = [CoreType::Xray, CoreType::Singbox];
+    cores.into_iter().filter(is_absent).collect()
 }
 
-pub async fn install_missing_for_all(
+/// Which of the `absent` cores these servers need. `stored` holds the servers that chains and
+/// groups refer to.
+pub fn missing_cores(
+    absent: &[CoreType],
     servers: &[ProfileItem],
+    stored: &[ProfileItem],
     config: &AppConfig,
-    on_progress: impl Fn(String),
-) -> Result<bool> {
-    let mut installed = Ok(false);
-    for core in [CoreType::Xray, CoreType::Singbox] {
-        let on_core = |s: &&ProfileItem| {
-            s.via.is_none() && s.effective_core(config.core.default_core) == core
-        };
-        let Some(server) = servers.iter().find(on_core) else {
+) -> Vec<Missing> {
+    let mut missing: Vec<Missing> = Vec::new();
+    if absent.is_empty() {
+        return missing;
+    }
+    for server in servers {
+        // A server without a usable core fails later, with the reason
+        let Ok((core, _)) = plan::resolve(server, stored, config.core.default_core) else {
             continue;
         };
-        match install_missing(server, config, &on_progress).await {
-            Ok(new) => installed = installed.map(|old| old || new),
-            Err(e) => installed = Err(e),
+        if !absent.contains(&core) {
+            continue;
+        }
+        match missing.iter_mut().find(|m| m.core == core) {
+            Some(known) => known.server_ids.push(server.id.clone()),
+            None => missing.push(Missing {
+                core,
+                server: server.label(),
+                server_ids: vec![server.id.clone()],
+            }),
         }
     }
-    installed
+    missing
+}
+
+/// The same for connecting, where TUN needs sing-box beside the core of the server.
+pub fn missing_for_connection(
+    absent: &[CoreType],
+    server: &ProfileItem,
+    stored: &[ProfileItem],
+    config: &AppConfig,
+) -> Vec<Missing> {
+    let mut missing = missing_cores(absent, std::slice::from_ref(server), stored, config);
+    let has_singbox = missing.iter().any(|m| m.core == CoreType::Singbox);
+    if config.general.tun_mode && absent.contains(&CoreType::Singbox) && !has_singbox {
+        missing.push(Missing {
+            core: CoreType::Singbox,
+            server: server.label(),
+            server_ids: Vec::new(),
+        });
+    }
+    missing
 }
 
 /// Installs a core. `tag` is a release tag, `latest`, or `None` for the tested version.
@@ -473,6 +498,28 @@ pub fn is_older(path: &Path, age: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::profile::ConfigType;
+
+    #[test]
+    fn only_needed_cores_are_missing() {
+        let xray = ProfileItem::new(ConfigType::VMess, "example.com".into(), 443);
+        let singbox = ProfileItem::new(ConfigType::Tuic, "example.com".into(), 443);
+        let mut config = AppConfig::default();
+        config.general.tun_mode = true;
+        let absent = [CoreType::Singbox];
+        let test = |servers: &[ProfileItem]| missing_cores(&absent, servers, &[], &config);
+
+        assert_eq!(test(std::slice::from_ref(&xray)), []);
+        let missing = test(&[xray.clone(), singbox.clone()]);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].server_ids, vec![singbox.id.clone()]);
+        assert_eq!(missing_cores(&[], &[singbox], &[], &config), []);
+
+        let connect = missing_for_connection(&absent, &xray, &[], &config);
+        assert_eq!(connect[0].core, CoreType::Singbox);
+        config.general.tun_mode = false;
+        assert_eq!(missing_for_connection(&absent, &xray, &[], &config), []);
+    }
     use std::io::Write;
 
     #[test]

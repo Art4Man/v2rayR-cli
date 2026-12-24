@@ -4,6 +4,7 @@ use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::autostart::Autostart;
+use crate::services::core_updater::Missing;
 use crate::services::monitor::{self, Health, Problem};
 use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
@@ -147,6 +148,13 @@ impl Component {
             Self::Geo => None,
         }
     }
+
+    fn of(core: CoreType) -> Self {
+        match core {
+            CoreType::Singbox => Self::Singbox,
+            _ => Self::Xray,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -201,6 +209,20 @@ impl Traffic {
     }
 }
 
+/// Something that goes on when the downloads it needs are over.
+struct Waiting {
+    components: Vec<Component>,
+    /// Name of the server that needs them
+    server: String,
+    work: Work,
+}
+
+enum Work {
+    Connect(ProfileItem),
+    /// Tests these servers. The time is that of `connect_fastest`
+    Test(Vec<String>, Option<Option<i64>>),
+}
+
 /// Work that must not overlap: it changes the running core.
 enum Action {
     Connect(ProfileItem),
@@ -222,7 +244,6 @@ enum Msg {
     InstallDone(Component, Result<String>),
     SubUpdated(String, Result<usize>),
     SubsDone,
-    Working(String),
     Notice(Result<String>),
 }
 
@@ -328,6 +349,7 @@ pub struct App {
     pub components: [ComponentState; 3],
     /// The first one runs, the others wait. The flag takes the newest release
     installs: VecDeque<(Component, bool)>,
+    waiting: Vec<Waiting>,
     updating_subs: bool,
     sub_attempts: HashMap<String, Instant>,
     pub log: Log,
@@ -507,6 +529,7 @@ impl App {
             connect_fastest: None,
             components: Default::default(),
             installs: VecDeque::new(),
+            waiting: Vec::new(),
             updating_subs: false,
             sub_attempts: HashMap::new(),
             log: Log::default(),
@@ -956,9 +979,26 @@ impl App {
         }
     }
 
+    /// Takes back a connection that waits for a test or a download. Returns whether one did.
+    fn forget_choices(&mut self) -> bool {
+        let mut found = self.connect_fastest.take().is_some();
+        for waiting in &mut self.waiting {
+            if let Work::Test(_, fastest) = &mut waiting.work {
+                found |= fastest.take().is_some();
+            }
+        }
+        let is_connect = |w: &Waiting| matches!(w.work, Work::Connect(_));
+        if self.waiting.iter().any(is_connect) {
+            self.waiting.retain(|w| !is_connect(w));
+            self.busy = None;
+            found = true;
+        }
+        found
+    }
+
     fn connect_to(&mut self, server: ProfileItem) {
         // The latest choice counts, not that of a test still running
-        self.connect_fastest = None;
+        self.forget_choices();
         self.status = None;
         self.queued = Some(Action::Connect(server));
     }
@@ -1061,23 +1101,15 @@ impl App {
                 (true, _) => {}
             }
         }
-        if !self.is_testing() {
-            let marked = self.tab == Tab::Servers && !self.marked.is_empty();
-            self.connect_fastest = Some(self.started_at());
-            self.test_servers(!marked, true);
-            if self.testing.is_none() {
-                self.connect_fastest = None;
-            }
-        } else {
-            self.notify("A test is already running");
-        }
+        let marked = self.tab == Tab::Servers && !self.marked.is_empty();
+        self.begin_test(!marked, true, Some(self.started_at()));
     }
 
     pub fn disconnect(&mut self) {
-        let was_searching = self.connect_fastest.take().is_some();
+        let was_waiting = self.forget_choices();
         if self.connection.is_none() && !self.is_working() && !self.monitored {
-            match was_searching {
-                true => self.notify("Cancelled, the test only shows the delays now"),
+            match was_waiting {
+                true => self.notify("Cancelled, nothing will be connected"),
                 false => self.error("Not connected"),
             }
             return;
@@ -1134,16 +1166,17 @@ impl App {
         self.dirty = true;
         match action {
             Action::Connect(server) => {
-                let config = self.config.clone();
-                self.spawn(move |tx| {
-                    let progress = |message| {
-                        let _ = tx.send(Msg::Working(message));
-                    };
-                    let result =
-                        block_on(core_updater::install_missing(&server, &config, progress))
-                            .and_then(|_| manager::connect(&server, &config));
-                    let _ = tx.send(Msg::Connected(server, result));
-                });
+                let absent = core_updater::absent_cores(&self.config);
+                let missing = core_updater::missing_for_connection(
+                    &absent,
+                    &server,
+                    &self.servers,
+                    &self.config,
+                );
+                match missing.is_empty() {
+                    true => self.connect_now(server),
+                    false => self.wait_for(&missing, Work::Connect(server)),
+                }
             }
             Action::Disconnect => {
                 self.spawn(|tx| {
@@ -1151,6 +1184,14 @@ impl App {
                 });
             }
         }
+    }
+
+    fn connect_now(&mut self, server: ProfileItem) {
+        let config = self.config.clone();
+        self.spawn(move |tx| {
+            let result = manager::connect(&server, &config);
+            let _ = tx.send(Msg::Connected(server, result));
+        });
     }
 
     fn attach(&mut self, server_id: Option<String>, core: CoreType, pid: u32) {
@@ -1715,8 +1756,12 @@ impl App {
 
     /// Tests the chosen servers, or all visible ones (on a subscription: its servers).
     pub fn test_servers(&mut self, all: bool, real: bool) {
-        if self.is_testing() {
-            self.notify("A test is already running");
+        self.begin_test(all, real, None);
+    }
+
+    /// `fastest` is the start of the current connection if the fastest server replaces it.
+    fn begin_test(&mut self, all: bool, real: bool, fastest: Option<Option<i64>>) {
+        if self.is_test_running() {
             return;
         }
         let mut servers = match (all, self.tab) {
@@ -1737,16 +1782,130 @@ impl App {
             self.notify("No servers to test");
             return;
         }
+        let mut missing = Vec::new();
+        if real {
+            let absent = core_updater::absent_cores(&self.config);
+            missing = core_updater::missing_cores(&absent, &servers, &self.servers, &self.config);
+        }
+        let servers = self.put_off(servers, missing, fastest);
+        if !servers.is_empty() {
+            self.run_test(servers, real, fastest);
+        }
+    }
 
+    /// Lets the servers without a core wait for its download, and returns the others. The
+    /// fastest server can only be found when all are ready.
+    fn put_off(
+        &mut self,
+        mut servers: Vec<ProfileItem>,
+        missing: Vec<Missing>,
+        fastest: Option<Option<i64>>,
+    ) -> Vec<ProfileItem> {
+        if fastest.is_some() && !missing.is_empty() {
+            self.waiting
+                .retain(|w| !matches!(w.work, Work::Test(_, Some(_))));
+            self.forget_choices();
+            let ids = servers.iter().map(|s| s.id.clone()).collect();
+            self.wait_for(&missing, Work::Test(ids, fastest));
+            return Vec::new();
+        }
+        for core in missing {
+            servers.retain(|s| !core.server_ids.contains(&s.id));
+            let mut ids = core.server_ids.clone();
+            ids.retain(|id| !self.is_waiting(id));
+            match ids.is_empty() {
+                true => self.status = None,
+                false => self.wait_for(&[core], Work::Test(ids, None)),
+            }
+        }
+        servers
+    }
+
+    /// Whether the test of this server waits for a download.
+    fn is_waiting(&self, id: &String) -> bool {
+        let mut work = self.waiting.iter().map(|w| &w.work);
+        work.any(|w| matches!(w, Work::Test(ids, _) if ids.contains(id)))
+    }
+
+    fn wait_for(&mut self, missing: &[Missing], work: Work) {
+        if let Work::Test(ids, _) = &work {
+            for id in ids {
+                self.test_notes.insert(id.clone(), "...".to_string());
+            }
+        }
+        let components = missing.iter().map(|m| Component::of(m.core));
+        let components: Vec<Component> = components.collect();
+        for component in &components {
+            self.install(*component, false);
+        }
+        self.status = None;
+        self.waiting.push(Waiting {
+            components,
+            server: missing[0].server.clone(),
+            work,
+        });
+    }
+
+    /// The download that a connection or a test waits for.
+    pub fn waiting_text(&self) -> Option<String> {
+        let running = self.installs.front()?.0;
+        let waiting = self
+            .waiting
+            .iter()
+            .find(|w| w.components.contains(&running));
+        let waiting = waiting.or(self.waiting.first())?;
+        let progress = self.components[running as usize].progress.as_ref()?;
+        Some(format!(
+            "{}, for '{}'",
+            progress,
+            truncate(&waiting.server, 24)
+        ))
+    }
+
+    /// Goes on with everything whose downloads are over.
+    fn continue_waiting(&mut self) {
+        while !self.is_testing() {
+            let is_ready = |w: &Waiting| !w.components.iter().any(|c| self.is_installing(*c));
+            let Some(index) = self.waiting.iter().position(is_ready) else {
+                return;
+            };
+            let waiting = self.waiting.remove(index);
+            let absent = core_updater::absent_cores(&self.config);
+            let failed = waiting.components.iter().filter_map(|c| c.core());
+            let failed = failed.into_iter().any(|core| absent.contains(&core));
+            match waiting.work {
+                // The error of the download is on the screen
+                Work::Connect(_) if failed => {
+                    self.busy = None;
+                    self.close_start();
+                }
+                Work::Connect(server) => self.connect_now(server),
+                Work::Test(ids, fastest) => {
+                    let servers = ids.iter().filter_map(|id| self.server(id).cloned());
+                    let mut servers: Vec<ProfileItem> = servers.collect();
+                    if fastest.is_none() && failed {
+                        servers.clear();
+                        self.test_notes.retain(|id, _| !ids.contains(id));
+                    }
+                    if !servers.is_empty() {
+                        self.run_test(servers, true, fastest);
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_test(&mut self, servers: Vec<ProfileItem>, real: bool, fastest: Option<Option<i64>>) {
         for server in &servers {
             self.test_notes.insert(server.id.clone(), "...".to_string());
         }
+        self.connect_fastest = fastest;
         self.testing = Some(Vec::with_capacity(servers.len()));
         self.testing_total = servers.len();
         self.testing_real = real;
         self.status = None;
         let config = self.config.clone();
-        let quick = self.connect_fastest.is_some();
+        let quick = fastest.is_some();
         self.stop_test = Arc::default();
         let stop = self.stop_test.clone();
         let thread = self.spawn(move |tx| {
@@ -1755,13 +1914,6 @@ impl App {
                 let _ = tx.send(Msg::Latency(id, result));
             };
             if real {
-                let progress = |message| {
-                    let _ = tx.send(Msg::Working(message));
-                };
-                let install = core_updater::install_missing_for_all(&servers, &config, progress);
-                if let Err(e) = block_on(install) {
-                    let _ = tx.send(Msg::Notice(Err(e)));
-                }
                 let test = speed_test::real_delay_all(&servers, &config, quick, report);
                 if let Err(e) = block_on(until_stopped(&stop, test)) {
                     let _ = tx.send(Msg::Notice(Err(e)));
@@ -1791,6 +1943,19 @@ impl App {
         self.testing.is_some() || self.measuring
     }
 
+    /// Whether a new test has to wait, which is then said.
+    fn is_test_running(&mut self) -> bool {
+        if self.measuring {
+            self.notify("The download speed is being measured, b stops that");
+        } else if let Some((done, total)) = self.test_progress() {
+            self.notify(format!(
+                "{} of {} servers are tested, wait for the rest",
+                done, total
+            ));
+        }
+        self.is_testing()
+    }
+
     /// Measures the download speed of the chosen servers one by one, or ends that.
     pub fn measure_speed(&mut self) {
         if self.measuring {
@@ -1798,8 +1963,7 @@ impl App {
             self.notify("Speed test stopped");
             return;
         }
-        if self.is_testing() {
-            self.notify("A test is already running");
+        if self.is_test_running() {
             return;
         }
         let mut servers = self.chosen_servers();
@@ -1857,7 +2021,9 @@ impl App {
 
     fn handle_latency_done(&mut self) {
         let results = self.testing.take().unwrap_or_default();
-        self.test_notes.retain(|_, note| note != "...");
+        let mut notes = std::mem::take(&mut self.test_notes);
+        notes.retain(|id, note| note != "..." || self.is_waiting(id));
+        self.test_notes = notes;
         let saved = storage::save_latencies(&results, self.testing_real);
         if self.check(saved).is_some() {
             self.reload_or_report();
@@ -2187,13 +2353,17 @@ impl App {
                 }
             }
             Msg::Latency(id, result) => self.handle_latency(id, result),
-            Msg::LatencyDone => self.handle_latency_done(),
+            Msg::LatencyDone => {
+                self.handle_latency_done();
+                self.continue_waiting();
+            }
             Msg::Measuring(message) => self.info(message),
             Msg::MeasuringDone(result) => {
                 self.measuring = false;
                 self.turn_on(Column::Speed);
                 self.check(result);
                 self.reload_or_report();
+                self.continue_waiting();
             }
             Msg::Installed(component, version) => {
                 self.components[component as usize].installed = version;
@@ -2213,6 +2383,7 @@ impl App {
                 // Installing a core also fetches missing geo files
                 self.detect_installed(component);
                 self.detect_installed(Component::Geo);
+                self.continue_waiting();
             }
             Msg::SubUpdated(name, Ok(count)) => {
                 app_logger::info("sub_update", &format!("'{}': {} servers", name, count));
@@ -2224,7 +2395,6 @@ impl App {
                 self.reload_or_report();
                 self.continue_start();
             }
-            Msg::Working(message) => self.info(message),
             Msg::Notice(result) => {
                 self.reload_changes();
                 if let Some(message) = self.check(result) {
@@ -2316,6 +2486,42 @@ mod tests {
         let line: Vec<Component> = app.installs.iter().map(|i| i.0).collect();
         assert_eq!(line, [Component::Xray, Component::Singbox]);
         assert!(matches!(&app.status, Some(Status::Error(e)) if e.contains("no internet")));
+    }
+
+    #[test]
+    fn only_servers_without_a_core_wait_for_it() {
+        let mut app = App::empty(AppConfig::default());
+        app.installs.push_back((Component::Geo, false));
+        app.components[Component::Geo as usize].progress = Some("Downloading".to_string());
+        let servers = ["ready", "waits"].map(|name| {
+            let mut server = ProfileItem::new(ConfigType::VLESS, "h".into(), 1);
+            server.remarks = name.into();
+            server
+        });
+        let missing = || {
+            vec![Missing {
+                core: CoreType::Singbox,
+                server: "waits".into(),
+                server_ids: vec![servers[1].id.clone()],
+            }]
+        };
+        let ready = app.put_off(servers.to_vec(), missing(), None);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].remarks, "ready");
+        assert!(app.is_installing(Component::Singbox));
+        assert!(!app.is_testing() && app.waiting_text().is_some());
+
+        app.put_off(servers.to_vec(), missing(), None);
+        assert_eq!(app.waiting.len(), 1);
+
+        assert!(app.is_waiting(&servers[1].id) && !app.is_waiting(&servers[0].id));
+
+        assert!(app
+            .put_off(servers.to_vec(), missing(), Some(None))
+            .is_empty());
+        assert_eq!(app.installs.len(), 2);
+        assert!(app.forget_choices());
+        assert!(!app.forget_choices());
     }
 
     #[test]

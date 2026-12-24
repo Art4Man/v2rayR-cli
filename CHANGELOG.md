@@ -5,6 +5,7 @@
 ### Fixed
 
 - Updates tab: `i` during a download puts the next one in line, and it installs by itself. One that fails does not stop the rest.
+- Testing a server while a core is downloaded no longer says "A test is already running". Servers whose core is there are tested at once, the others when the download is over. The line below the list says what is downloaded, and for which server.
 
 ## 0.4.1 - 2026-12-24
 
