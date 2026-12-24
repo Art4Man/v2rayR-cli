@@ -87,6 +87,7 @@ const RULESET: &[Row] = &[
     ("", "Name", "remarks", NO_CHOICE),
     ("", "Everything else", "final_outbound", OUTBOUNDS),
     ("", "Domain strategy", "domain_strategy", ROUTE_STRATEGIES),
+    ("", "Update address", "url", NO_CHOICE),
 ];
 const ROUTE_STRATEGIES: Choices = &["", "AsIs", "IPIfNonMatch", "IPOnDemand"];
 
@@ -541,7 +542,7 @@ mod tests {
             fields::set(&mut sub, path, sample).unwrap();
         }
         for (_, _, path, choices) in RULESET {
-            let sample = choices.last().copied().unwrap_or("5");
+            let sample = choices.last().copied().unwrap_or("https://h");
             let mut route = RoutingRuleset::new("");
             fields::set(&mut route, path, sample).unwrap();
             route.validate().unwrap();

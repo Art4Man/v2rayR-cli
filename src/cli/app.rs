@@ -578,6 +578,20 @@ pub enum RoutingCommands {
         /// Name for a list of rules that has none
         #[arg(long)]
         name: Option<String>,
+
+        /// Replace the rules of this ruleset (ID or name) instead of making a new one
+        #[arg(long, conflicts_with = "name")]
+        into: Option<String>,
+
+        /// Keep the rules that are there and put the new ones behind them
+        #[arg(long, requires = "into")]
+        append: bool,
+    },
+
+    /// Replace the rules of a ruleset with the current ones from its address
+    Update {
+        /// Ruleset ID or name (default: the active one)
+        ruleset: Option<String>,
     },
 
     /// Export a ruleset as JSON
@@ -687,6 +701,10 @@ pub struct RulesetFields {
     /// Domain strategy of this ruleset, an empty value uses the general setting
     #[arg(long)]
     pub domain_strategy: Option<String>,
+
+    /// Address of the rules, for 'routing update'. An empty value removes it
+    #[arg(long)]
+    pub url: Option<String>,
 }
 
 #[derive(clap::Args)]

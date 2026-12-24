@@ -229,6 +229,9 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
             if let Some(strategy) = &ruleset.domain_strategy {
                 say!("Domain strategy: {}", strategy);
             }
+            if let Some(url) = &ruleset.url {
+                say!("Update address: {}", url);
+            }
             say!();
 
             let mut table = Table::new();

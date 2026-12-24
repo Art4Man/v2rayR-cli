@@ -75,6 +75,7 @@ pub enum Question {
     DeleteSub(String),
     DeleteGroup(String),
     DeleteRuleset(String),
+    UpdateRuleset(String),
     DeleteRule(usize),
     Reconnect,
     SystemProxy,
@@ -243,6 +244,7 @@ enum Msg {
     InstallDone(Component, Result<String>),
     SubUpdated(String, Result<usize>),
     SubsDone,
+    RulesetUpdated(Result<routing::Import>),
     Notice(Result<String>),
 }
 
@@ -621,6 +623,7 @@ impl App {
             Question::DeleteSub(id) => self.delete_sub(&id),
             Question::DeleteGroup(id) => self.delete_group(&id),
             Question::DeleteRuleset(id) => self.delete_ruleset(&id),
+            Question::UpdateRuleset(id) => self.update_ruleset(id),
             Question::DeleteRule(index) => self.delete_rule(index),
             Question::Reconnect => self.reconnect("Settings changed"),
             Question::SystemProxy => self.toggle_system_proxy(),
@@ -1326,6 +1329,13 @@ impl App {
         }
     }
 
+    fn update_ruleset(&mut self, id: String) {
+        self.info("Loading the rules...");
+        self.spawn(move |tx| {
+            let _ = tx.send(Msg::RulesetUpdated(block_on(routing::update(&id))));
+        });
+    }
+
     pub fn open_rulesets(&mut self) {
         let active = &self.config.routing.active_ruleset;
         let position = self.rulesets.iter().position(|r| r.id == *active);
@@ -1669,6 +1679,7 @@ impl App {
             .any(|scheme| text.trim().starts_with(scheme));
         let result = match self.tab {
             _ if self.mode == Mode::Rulesets => self.import_rulesets(text),
+            _ if self.mode == Mode::Rules => self.import_rules(text),
             _ if text.contains("outboundTag") && !text.contains("\"outbounds\"") => {
                 self.open_rulesets();
                 self.import_rulesets(text)
@@ -2402,6 +2413,7 @@ impl App {
                 self.reload_or_report();
                 self.continue_start();
             }
+            Msg::RulesetUpdated(result) => self.ruleset_updated(result),
             Msg::Notice(result) => {
                 self.reload_changes();
                 if let Some(message) = self.check(result) {

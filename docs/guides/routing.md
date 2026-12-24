@@ -149,10 +149,31 @@ v2rayr routing import --clipboard --name "From v2rayN"
 - Name, domain strategy, the outbound for everything else, and all conditions are taken over.
 - Rules that need something v2rayr does not have are imported but turned off, and listed. That is inbounds other than `socks`, for example.
 - A server as outbound is found by its name, so import your servers first.
-- Left out are the separate domain strategy for sing-box, a rule file for sing-box, the icon, and the address for updating the rules. `routing import <address>` loads such a list once.
+- Left out are the separate domain strategy for sing-box, a rule file for sing-box, and the icon.
 - Up to version 8.0.4, v2rayN applies a rule with both sites and addresses when *either* matches. Such a rule becomes two rules, so that it keeps its effect.
 
+- A rule without conditions decides for everything. It becomes what the route does with the rest, and rules after it are left out, because they were never used.
+
 `routing import` also reads a file or an address. `routing export` writes a ruleset as JSON.
+
+To load rules into a ruleset you have, in place of its own, or behind them with `--append`:
+
+```sh
+v2rayr routing import rules.json --into Work --append
+```
+
+In the terminal app, open the rules with `e` and press `Ctrl+V` to add rules from the clipboard.
+
+## Rules from an address
+
+A ruleset imported from an address remembers it. You can also enter one yourself, in the settings of the route (`R`, then `n`) or here:
+
+```sh
+v2rayr routing edit Work --url https://example.com/rules.json
+v2rayr routing update Work
+```
+
+`routing update`, or `u` in the list of routes, replaces all rules with the current ones from the address. The name stays, and so do the old rules when the download fails. It never happens by itself: whoever controls the address decides where your traffic goes.
 
 ## DNS
 

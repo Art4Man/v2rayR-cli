@@ -6,7 +6,7 @@ use crate::models::profile::ProfileItem;
 use crate::models::routing::{RoutingRule, RoutingRuleset, OUTBOUNDS, SERVER};
 use crate::services::storage;
 use crate::utils::{http, text::truncate};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -224,6 +224,8 @@ pub fn check_rule(rule: &RoutingRule) -> Result<()> {
 #[derive(Debug)]
 pub struct Import {
     pub ruleset: RoutingRuleset,
+    /// Whether it says what happens to traffic without a rule
+    has_final: bool,
     /// What could not be taken over
     pub warnings: Vec<String>,
 }
@@ -238,8 +240,12 @@ pub async fn download(url: &str) -> Result<String> {
 }
 
 /// Adds the rulesets in `text` under new ids. `name` is used where the text has none.
-pub fn import(text: &str, name: &str) -> Result<Vec<Import>> {
+/// `url` is where the text comes from.
+pub fn import(text: &str, name: &str, url: Option<&str>) -> Result<Vec<Import>> {
     let mut imports = parse(text, name, &storage::load_servers()?, check_rule)?;
+    if let ([import], Some(url)) = (&mut imports[..], url) {
+        import.ruleset.url = Some(url.to_string());
+    }
     storage::modify_routing_rulesets(|rulesets| {
         for Import { ruleset, .. } in &mut imports {
             let name = ruleset.remarks.clone();
@@ -254,6 +260,38 @@ pub fn import(text: &str, name: &str) -> Result<Vec<Import>> {
         Ok(())
     })?;
     Ok(imports)
+}
+
+/// Puts the rules in `text` into a ruleset, in place of its own or behind them.
+pub fn import_into(query: &str, text: &str, append: bool) -> Result<Import> {
+    let imports = parse(text, "", &storage::load_servers()?, check_rule)?;
+    let [mut import] = <[Import; 1]>::try_from(imports)
+        .map_err(|all| anyhow!("There are {} rulesets in it, not one", all.len()))?;
+    import.ruleset = modify(query, |ruleset| {
+        if !append {
+            ruleset.rules.clear();
+        }
+        ruleset.rules.append(&mut import.ruleset.rules);
+        if import.has_final {
+            ruleset.final_outbound = import.ruleset.final_outbound.clone();
+        }
+        Ok(ruleset.clone())
+    })?;
+    Ok(import)
+}
+
+/// Replaces the rules with those at the address of the ruleset.
+pub async fn update(query: &str) -> Result<Import> {
+    let ruleset = load(Some(query))?;
+    let url = ruleset
+        .url
+        .with_context(|| format!("'{}' has no update address", ruleset.remarks))?;
+    let text = download(&url).await;
+    import_into(
+        &ruleset.id,
+        &text.context("The rules were not downloaded")?,
+        false,
+    )
 }
 
 type Fields = std::collections::BTreeMap<String, Value>;
@@ -301,6 +339,7 @@ fn parse_ruleset(
     let mut fields = fields(value).context("Expected a ruleset or a list of rules")?;
     let mut text = |key: &str| Some(fields.remove(key)?.as_str()?.to_string());
     let (remarks, strategy) = (text("remarks"), text("domainstrategy"));
+    let url = text("url");
     let last = text("finaloutboundtag").or_else(|| text("finaloutbound"));
     let rules = match fields.remove("rules").or(fields.remove("ruleset")) {
         // v2rayN stores the list as text inside its routing settings
@@ -316,6 +355,7 @@ fn parse_ruleset(
         id: new_id(),
         ..RoutingRuleset::new(remarks.as_deref().unwrap_or(name))
     };
+    let mut has_final = last.is_some();
     if let Some(tag) = last {
         match outbound_by_name(&tag, servers) {
             Ok(tag) => ruleset.final_outbound = tag,
@@ -324,6 +364,10 @@ fn parse_ruleset(
                 tag, e
             )),
         }
+    }
+    ruleset.url = url;
+    if ruleset.validate().is_err() {
+        ruleset.url = None;
     }
     if let Some(strategy) = strategy {
         ruleset.domain_strategy = Some(strategy);
@@ -366,8 +410,25 @@ fn parse_ruleset(
         }
         parsed.push(rule);
     }
+    // Older lists of v2rayN end with a rule for everything
+    let last = parsed
+        .iter()
+        .position(|r| r.enabled && r.matches_everything());
+    if let Some(index) = last {
+        ruleset.final_outbound = parsed[index].outbound_tag.clone();
+        has_final = true;
+        let mut i = 0;
+        parsed.retain(|rule| {
+            i += 1;
+            i <= index || !rule.is_for_routing()
+        });
+    }
     ruleset.rules = parsed;
-    Ok(Import { ruleset, warnings })
+    Ok(Import {
+        ruleset,
+        has_final,
+        warnings,
+    })
 }
 
 fn split(rule: RoutingRule) -> [RoutingRule; 2] {
@@ -535,14 +596,15 @@ mod tests {
             {"outboundTag":"direct","domain":["domain:a.com"],"ruleType":2},
             {"outboundTag":"direct","domain":["#only a note"]},
             {"port":"1-99999"},
+            {"outboundTag":"direct","inboundTag":["socks"],"process":["curl"]},
             {"outboundtag":"direct","inboundTag":[],"process":null},
-            {"outboundTag":"direct","inboundTag":["socks"],"process":["curl"]}
+            {"outboundTag":"block","port":"1"}
         ]"##,
         );
         let rules = &import.ruleset.rules;
         let enabled: Vec<bool> = rules.iter().map(|r| r.enabled).collect();
         let expected = [
-            true, true, false, false, false, false, true, false, false, true, true,
+            true, true, false, false, false, false, true, false, false, true,
         ];
         assert_eq!(enabled, expected);
         assert_eq!(rules[6].use_for.as_deref(), Some("dns"));
@@ -552,9 +614,9 @@ mod tests {
         assert_eq!(rules[2].remarks, None);
         assert!(import.warnings[0].contains("xray/"));
         assert!(rules[3].remarks.as_ref().unwrap().contains("xray/"));
-        assert_eq!(rules[10].summary(), "program:curl from:socks,http");
-        assert_eq!(rules[9].outbound_tag, "direct");
-        assert_eq!(rules[9].network.as_deref(), Some("tcp,udp"));
+        assert_eq!(rules[9].summary(), "program:curl from:socks,http");
+        assert_eq!(rules.len(), 10);
+        assert_eq!(import.ruleset.final_outbound, "direct");
     }
 
     #[test]

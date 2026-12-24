@@ -570,6 +570,7 @@ v2rayr routing create [OPTIONS] <NAME>
 | `--copy-from <COPY_FROM>` | Start with the rules of this ruleset (ID or name) |
 | `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, block, or a server or group |
 | `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
+| `--url <URL>` | Address of the rules, for 'routing update'. An empty value removes it |
 
 ### v2rayr routing edit
 
@@ -584,6 +585,7 @@ v2rayr routing edit [OPTIONS] <RULESET>
 | `<RULESET>` | Ruleset ID or name |
 | `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, block, or a server or group |
 | `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
+| `--url <URL>` | Address of the rules, for 'routing update'. An empty value removes it |
 
 ### v2rayr routing rename
 
@@ -623,6 +625,20 @@ v2rayr routing import [OPTIONS] [SOURCE]
 | `[SOURCE]` | File or URL |
 | `--clipboard` | Import from clipboard |
 | `--name <NAME>` | Name for a list of rules that has none |
+| `--into <INTO>` | Replace the rules of this ruleset (ID or name) instead of making a new one |
+| `--append` | Keep the rules that are there and put the new ones behind them |
+
+### v2rayr routing update
+
+Replace the rules of a ruleset with the current ones from its address.
+
+```sh
+v2rayr routing update [OPTIONS] [RULESET]
+```
+
+| Argument | Description |
+|---|---|
+| `[RULESET]` | Ruleset ID or name (default: the active one) |
 
 ### v2rayr routing export
 

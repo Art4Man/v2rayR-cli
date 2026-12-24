@@ -57,7 +57,7 @@ fn handle_paste(app: &mut App, text: &str) {
             app.search_changed();
         }
         (Mode::Start, _) => app.start.input.push_str(text),
-        (Mode::Normal | Mode::Rulesets, _) => app.import(text),
+        (Mode::Normal | Mode::Rulesets | Mode::Rules, _) => app.import(text),
         _ => {}
     }
 }

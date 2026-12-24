@@ -585,7 +585,8 @@ fn test_routing_import_and_export() {
     assert!(warnings.contains("xray/"), "{warnings}");
     let imported = rules(home, "v2rayn");
     let enabled: Vec<bool> = imported.iter().map(|r| r["enabled"] == true).collect();
-    assert_eq!(enabled, [true, false, true]);
+    // The last one is what the route does with everything else
+    assert_eq!(enabled, [true, false]);
 
     // The same over HTTP
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -596,14 +597,35 @@ fn test_routing_import_and_export() {
     let body = v2rayn.to_string();
     let server = std::thread::spawn(move || {
         use std::io::{Read, Write};
-        let (mut stream, _) = listener.accept().unwrap();
-        let _ = stream.read(&mut [0; 4096]);
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        stream.write_all((head + &body).as_bytes()).unwrap();
+        let longer = body.replace("\"443\"", "\"444\"").replace("proxy", "block");
+        for body in [body, longer] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ";
+            let answer = format!("{head}{}\r\n\r\n{body}", body.len());
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
     });
     ok(home, &["routing", "import", &url]);
+    assert_eq!(rules(home, "work").len(), 2);
+
+    // The address is kept. The name and the id stay, the rules are new.
+    ok(home, &["routing", "rename", "work", "Office"]);
+    ok(home, &["routing", "update", "Office"]);
     server.join().unwrap();
-    assert_eq!(rules(home, "work").len(), 3);
+    let json = ok(home, &["routing", "show", "Office", "--output", "json"]);
+    let office: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(office["url"], url);
+    assert_eq!(office["final_outbound"], "block");
+    assert_eq!(office["rules"][0]["port"], "444");
+    fails(home, &["routing", "update", "Bypass Iran"]);
+
+    let into = ["routing", "import", &file, "--into", "Office"];
+    ok(home, &[&into[..], &["--append"]].concat());
+    assert_eq!(rules(home, "Office").len(), 4);
+    ok(home, &into);
+    assert_eq!(rules(home, "Office").len(), 2);
+    fails(home, &["routing", "edit", "Office", "--url", "x"]);
     fails(
         home,
         &["routing", "import", &format!("{home}/missing.json")],

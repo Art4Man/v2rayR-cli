@@ -78,7 +78,20 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             }
         }
 
-        RoutingCommands::Import { source, name, .. } => {
+        RoutingCommands::Update { ruleset } => {
+            let id = routing::load(ruleset.as_deref())?.id;
+            print_changed(routing::update(&id).await?);
+        }
+
+        RoutingCommands::Import {
+            source,
+            name,
+            into,
+            append,
+            ..
+        } => {
+            let is_url = |s: &&str| s.starts_with("http://") || s.starts_with("https://");
+            let url = source.as_deref().filter(is_url);
             let (text, default_name) = match &source {
                 None => (
                     arboard::Clipboard::new()
@@ -86,7 +99,8 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                         .context("Failed to read clipboard")?,
                     "Imported",
                 ),
-                Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+                Some(source) if is_url(&source.as_str()) => {
+                    let url = source;
                     let path = url.split(['?', '#']).next().unwrap_or(url);
                     let file = path.rsplit('/').next().unwrap_or(url);
                     let name = file.split('.').next().filter(|n| !n.is_empty());
@@ -103,7 +117,12 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
                     (text, name.unwrap_or("Imported"))
                 }
             };
-            for import in routing::import(&text, name.as_deref().unwrap_or(default_name))? {
+            if let Some(ruleset) = into {
+                print_changed(routing::import_into(&ruleset, &text, append)?);
+                return Ok(());
+            }
+            let name = name.as_deref().unwrap_or(default_name);
+            for import in routing::import(&text, name, url)? {
                 let ruleset = import.ruleset;
                 for warning in import.warnings {
                     eprintln!("  ! {}", warning);
@@ -209,6 +228,18 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
     Ok(())
 }
 
+fn print_changed(import: routing::Import) {
+    for warning in import.warnings {
+        eprintln!("  ! {}", warning);
+    }
+    let ruleset = import.ruleset;
+    say!(
+        "'{}' now has {} rules",
+        ruleset.remarks,
+        ruleset.rules.len()
+    );
+}
+
 /// Changes the given ruleset, or the active one.
 fn modify<R>(
     ruleset: Option<String>,
@@ -225,7 +256,7 @@ fn set_ruleset_fields(ruleset: &mut RoutingRuleset, new: &RulesetFields) -> Resu
     if let Some(last) = &new.final_outbound {
         ruleset.final_outbound = routing::outbound(last)?;
     }
-    for (path, value) in [("domain_strategy", &new.domain_strategy)] {
+    for (path, value) in [("domain_strategy", &new.domain_strategy), ("url", &new.url)] {
         if let Some(value) = value {
             fields::set(ruleset, path, value.trim())?;
         }

@@ -34,6 +34,9 @@ pub struct RoutingRuleset {
     /// Used instead of the general setting
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain_strategy: Option<String>,
+    /// Where newer rules come from
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub rules: Vec<RoutingRule>,
 }
 
@@ -107,6 +110,22 @@ impl RoutingRule {
             || self.network.is_some()
             || self.process.is_some()
             || self.inbound.is_some()
+    }
+
+    /// Whether every connection matches, so that no rule after this one is ever used.
+    pub fn matches_everything(&self) -> bool {
+        let is_everything = |value: &Option<String>, all: &[&str]| {
+            value.as_deref().is_none_or(|v| all.contains(&v.trim()))
+        };
+        let mut ips = self.ip.iter().flatten();
+        self.is_for_routing()
+            && self.domain.is_none()
+            && self.protocol.is_none()
+            && self.process.is_none()
+            && self.inbound.is_none()
+            && ips.all(|ip| ["0.0.0.0/0", "::/0"].contains(&ip.as_str()))
+            && is_everything(&self.port, &["0-65535", "1-65535"])
+            && is_everything(&self.network, &["tcp,udp", "udp,tcp"])
     }
 
     /// The conditions as one line of text.
@@ -280,6 +299,7 @@ impl RoutingRuleset {
             remarks: name.to_string(),
             final_outbound: proxy(),
             domain_strategy: None,
+            url: None,
             rules: Vec::new(),
         }
     }
@@ -287,6 +307,13 @@ impl RoutingRuleset {
     /// Checks everything but the rules.
     pub fn validate(&self) -> Result<()> {
         check_outbound(&self.final_outbound)?;
+        if let Some(url) = &self.url {
+            let is_web = ["http://", "https://"].iter().any(|s| url.starts_with(s));
+            ensure!(
+                is_web,
+                "The update address must start with https:// or http://"
+            );
+        }
         if let Some(strategy) = &self.domain_strategy {
             ensure!(
                 DOMAIN_STRATEGIES.contains(&strategy.as_str()),

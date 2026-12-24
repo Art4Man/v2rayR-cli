@@ -3,7 +3,7 @@
 use crate::models::profile::ProfileItem;
 use crate::models::routing::{RoutingRule, RoutingRuleset, SERVER};
 use crate::services::{routing, storage};
-use crate::tui::app::{App, Mode, Question};
+use crate::tui::app::{count_of, App, Mode, Question};
 use crate::tui::form::{Form, Target};
 use crate::tui::header::ruleset_name;
 use crate::tui::ui::{frame, popup, selected_style};
@@ -31,6 +31,7 @@ pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
         KeyCode::Char('n') if app.open_ruleset().is_some() => {
             app.name_ruleset(app.open_ruleset().cloned(), false)
         }
+        KeyCode::Char('u') => app.ask_update_ruleset(),
         KeyCode::Char('x') | KeyCode::Delete => app.ask_delete_ruleset(),
         _ => {}
     }
@@ -40,6 +41,9 @@ pub fn handle_rules(app: &mut App, key: KeyEvent) {
     let count = app.open_ruleset().map_or(0, |r| r.rules.len());
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match key.code {
+        KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.paste_clipboard()
+        }
         KeyCode::Esc | KeyCode::Char('q') => app.close_rules(),
         KeyCode::Char('J') => app.move_rule(1),
         KeyCode::Char('K') => app.move_rule(-1),
@@ -143,9 +147,9 @@ impl App {
     pub fn import_rulesets(&mut self, text: &str) -> Result<()> {
         ensure!(
             !text.trim().starts_with("http"),
-            "Import a URL with: v2rayr routing import <url>"
+            "Enter the address in the settings of a route (n), then u loads the rules"
         );
-        let imports = routing::import(text, "Imported")?;
+        let imports = routing::import(text, "Imported", None)?;
         self.reload_rulesets()?;
         self.ruleset_cursor.selected = self.rulesets.len() - 1;
         let names: Vec<String> = imports
@@ -153,18 +157,67 @@ impl App {
             .map(|i| format!("'{}'", i.ruleset.remarks))
             .collect();
         let warnings: Vec<String> = imports.into_iter().flat_map(|i| i.warnings).collect();
-        let names = names.join(", ");
-        match warnings.first() {
-            None => self.notify(format!("Imported {}", names)),
-            // Shown like an error to get room for the whole text
-            Some(first) => self.error(format!(
-                "Imported {}, {} warning(s): {}",
-                names,
-                warnings.len(),
-                first
-            )),
-        }
+        self.report_import(format!("Imported {}", names.join(", ")), &warnings);
         Ok(())
+    }
+
+    fn report_import(&mut self, done: String, warnings: &[String]) {
+        match warnings.first() {
+            None => self.notify(done),
+            // Shown like an error to get room for the whole text
+            Some(first) => {
+                let count = warnings.len();
+                self.error(format!("{done}, {count} warning(s): {first}"))
+            }
+        }
+    }
+
+    /// Adds rules from the clipboard to the open ruleset.
+    pub fn import_rules(&mut self, text: &str) -> Result<()> {
+        let ruleset = self.open_ruleset().context("No route selected")?;
+        let (id, before) = (ruleset.id.clone(), ruleset.rules.len());
+        let import = routing::import_into(&id, text, true)?;
+        self.reload_rulesets()?;
+        self.rules_changed |= id == self.config.routing.active_ruleset;
+        let added = import.ruleset.rules.len() - before.min(import.ruleset.rules.len());
+        self.report_import(
+            format!("Added {}", count_of(added, "rule")),
+            &import.warnings,
+        );
+        Ok(())
+    }
+
+    fn ask_update_ruleset(&mut self) {
+        let Some(RoutingRuleset {
+            id, remarks, url, ..
+        }) = self.open_ruleset().cloned()
+        else {
+            return;
+        };
+        if url.is_none() {
+            return self.error(format!(
+                "'{remarks}' has no update address. n opens its settings"
+            ));
+        }
+        let text = format!(
+            "Replace the rules of '{remarks}' with those at its address? y yes, any other key cancels"
+        );
+        self.ask(Question::UpdateRuleset(id), text);
+    }
+
+    pub fn ruleset_updated(&mut self, result: Result<routing::Import>) {
+        let Some(import) = self.check(result) else {
+            return;
+        };
+        let result = self.reload_rulesets();
+        self.check(result);
+        let ruleset = import.ruleset;
+        if ruleset.id == self.config.routing.active_ruleset && import.warnings.is_empty() {
+            return self.reconnect("Route updated");
+        }
+        let count = count_of(ruleset.rules.len(), "rule");
+        let done = format!("'{}' now has {}", ruleset.remarks, count);
+        self.report_import(done, &import.warnings);
     }
 
     /// Changes the rules of the open ruleset, unless another program did so since they were
