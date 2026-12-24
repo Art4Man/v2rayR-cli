@@ -22,6 +22,7 @@ A running connection keeps the settings it was started with until you reconnect.
 | `inbound.http_port` | `10809` | **Port for apps (HTTP).** The same for programs that only know HTTP proxies. |
 | `inbound.allow_lan` | `false` | **Share on local network.** Other devices in your network can use the connection. Set a LAN password too. Values: `false`, `true`. |
 | `general.auto_update` | `false` | **Update v2rayr by itself.** Looks for a new version once a day while connected. Values: `false`, `true`. |
+| `general.columns` | `address,type,delay` | **Columns in the server list.** Address, type, delay, speed, traffic and more. Small windows show those that fit. |
 
 ## Ports and network
 

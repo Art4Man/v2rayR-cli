@@ -12,6 +12,7 @@ use crate::services::{
     system_proxy, traffic, tun,
 };
 use crate::tui::form::{Form, Target};
+use crate::tui::header::Motion;
 use crate::tui::help::Help;
 use crate::tui::log::Log;
 use crate::tui::start::Start;
@@ -281,8 +282,13 @@ pub struct App {
     queued: Option<Action>,
     /// Name of the server while connecting, empty while disconnecting
     pub busy: Option<String>,
-    header_age: Option<String>,
     pub traffic: Traffic,
+    /// Traffic by server id, saved by the monitor
+    pub usage: HashMap<String, traffic::Usage>,
+    usage_version: Option<SystemTime>,
+    pub motion: Motion,
+    /// Small windows leave out empty lines
+    pub is_compact: bool,
     /// Increased to stop the traffic thread of an earlier connection
     traffic_generation: Arc<AtomicU64>,
     /// Test results that are not a number: running, timeout, or an error
@@ -408,9 +414,19 @@ async fn until_stopped(stop: &Notify, work: impl Future<Output = Result<()>>) ->
 
 impl App {
     pub fn new() -> Result<Self> {
+        let mut app = Self::empty(storage::load_config()?);
+        app.reload()?;
+        app.select_active();
+        if app.servers.is_empty() && app.subscriptions.is_empty() {
+            app.mode = Mode::Start;
+        }
+        Ok(app)
+    }
+
+    /// Without the stored lists.
+    pub fn empty(config: AppConfig) -> Self {
         let (tx, rx) = mpsc::channel();
-        let config = storage::load_config()?;
-        let mut app = Self {
+        Self {
             autostart: Autostart::Off,
             form_needs_terminal: false,
             tab: Tab::Servers,
@@ -450,8 +466,11 @@ impl App {
             monitored: false,
             queued: None,
             busy: None,
-            header_age: None,
             traffic: Traffic::default(),
+            usage: HashMap::new(),
+            usage_version: None,
+            motion: Motion::default(),
+            is_compact: false,
             traffic_generation: Arc::default(),
             test_notes: HashMap::new(),
             port_pings: HashMap::new(),
@@ -474,13 +493,7 @@ impl App {
             dirty: true,
             tx,
             rx,
-        };
-        app.reload()?;
-        app.select_active();
-        if app.servers.is_empty() && app.subscriptions.is_empty() {
-            app.mode = Mode::Start;
         }
-        Ok(app)
     }
 
     fn start_background_work(&mut self) {
@@ -597,6 +610,7 @@ impl App {
         self.subscriptions = storage::load_subscriptions()?;
         self.config = storage::load_config()?;
         self.autostart = autostart::state();
+        self.load_usage();
         self.rulesets = storage::load_routing_rulesets()?;
         self.server_index = (0..self.servers.len())
             .map(|i| (self.servers[i].id.clone(), i))
@@ -623,6 +637,15 @@ impl App {
         if idle && self.loaded != list_versions() {
             self.dirty = true;
             self.reload_or_report();
+        }
+    }
+
+    fn load_usage(&mut self) {
+        let version = modified(paths::traffic_file());
+        if self.usage_version != version {
+            self.usage_version = version;
+            self.usage = traffic::by_server();
+            self.dirty = true;
         }
     }
 
@@ -936,6 +959,12 @@ impl App {
         session.is_some_and(|s| s.is_outdated(&self.config, &self.rulesets))
     }
 
+    /// Whether other devices can use the running connection.
+    pub fn is_open_to_network(&self) -> bool {
+        let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
+        session.is_some_and(|s| s.lan_port.is_some() || s.open_to_lan)
+    }
+
     pub fn has_last_server(&self) -> bool {
         let id = self.config.general.active_server_id.as_deref();
         id.is_some_and(|id| {
@@ -1106,9 +1135,6 @@ impl App {
             // A test that failed earlier is out of date
             self.dirty |= self.test_notes.remove(id).is_some();
         }
-        let age = self.health.as_ref().map(ui::checked);
-        self.dirty |= age != self.header_age;
-        self.header_age = age;
         if self.busy.is_some() {
             return;
         }
@@ -1972,6 +1998,7 @@ impl App {
             self.status_expires = None;
             self.dirty = true;
         }
+        self.dirty |= self.motion.is_running();
         let interval = Duration::from_secs(1);
         let visible = self.mode == Mode::Log || self.show_log;
         if visible && self.last_log_read.is_none_or(|t| t.elapsed() >= interval) {
@@ -2031,6 +2058,7 @@ impl App {
             }
             Msg::Alive(now) => {
                 self.handle_alive(now);
+                self.load_usage();
                 self.reload_changes();
                 if !self.monitored {
                     self.update_due_subs();
@@ -2099,7 +2127,11 @@ fn list_versions() -> [Option<SystemTime>; 4] {
         paths::config_file(),
         paths::routing_file(),
     ]
-    .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+    .map(modified)
+}
+
+fn modified(path: std::path::PathBuf) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 pub fn count_of(count: usize, what: &str) -> String {

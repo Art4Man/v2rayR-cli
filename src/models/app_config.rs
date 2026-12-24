@@ -23,6 +23,19 @@ pub struct AppConfig {
 
 pub const LOG_LEVELS: &[&str] = &["debug", "info", "warning", "error", "none"];
 pub const QUERY_STRATEGIES: &[&str] = &["UseIP", "UseIPv4", "UseIPv6"];
+/// Columns of the server list in the terminal app, besides the name
+pub const COLUMNS: &[&str] = &[
+    "address",
+    "type",
+    "subscription",
+    "core",
+    "delay",
+    "speed",
+    "down_today",
+    "up_today",
+    "down_total",
+    "up_total",
+];
 pub const DOMAIN_STRATEGIES: &[&str] = &["AsIs", "IPIfNonMatch", "IPOnDemand"];
 
 impl AppConfig {
@@ -51,6 +64,9 @@ impl AppConfig {
                 protocol,
                 &["http", "tls", "quic", "fakedns"],
             )?;
+        }
+        for column in &self.general.columns {
+            one_of("general.columns", column, COLUMNS)?;
         }
         let login = [
             self.inbound.lan_username.as_str(),
@@ -210,8 +226,15 @@ pub struct GeneralConfig {
     /// Update the geo files in the background
     #[serde(default)]
     pub auto_update_geo: bool,
+    /// Columns of the server list in the terminal app
+    #[serde(default = "default_columns")]
+    pub columns: Vec<String>,
     #[serde(default)]
     pub output_format: OutputFormat,
+}
+
+fn default_columns() -> Vec<String> {
+    ["address", "type", "delay"].map(String::from).to_vec()
 }
 
 /// What is left of a server that its provider no longer offers.
@@ -233,6 +256,7 @@ impl Default for GeneralConfig {
             notifications: true,
             auto_update: false,
             auto_update_geo: false,
+            columns: default_columns(),
             output_format: OutputFormat::Table,
         }
     }

@@ -1,6 +1,8 @@
 mod actions;
 mod app;
+mod columns;
 mod form;
+mod header;
 mod help;
 mod input;
 mod log;

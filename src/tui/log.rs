@@ -3,7 +3,7 @@
 use crate::models::app_config::LoggingConfig;
 use crate::services::conn_log::{self, Event, Visit, Way};
 use crate::tui::app::{App, Cursor, Mode};
-use crate::tui::ui::{bar, fit, pad, rule};
+use crate::tui::ui::{fit, pad, row, tab_lines, width_of};
 use crate::utils::paths;
 use crate::utils::text::printable;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -40,7 +40,7 @@ struct Row<'a> {
     time: &'a str,
     text: &'a str,
     way: String,
-    color: Color,
+    style: Style,
     is_problem: bool,
     original: &'a str,
 }
@@ -51,11 +51,10 @@ impl<'a> Row<'a> {
             time: &visit.time,
             text: &visit.site,
             way: visit.result(),
-            color: match visit.way {
-                _ if visit.is_problem() => Color::Red,
-                Way::Server | Way::Other(_) => Color::Green,
-                Way::Direct => Color::Cyan,
-                Way::Blocked | Way::Unknown => Color::DarkGray,
+            style: match visit.way {
+                _ if visit.is_problem() => Style::new().red(),
+                Way::Server | Way::Other(_) => Style::new(),
+                Way::Direct | Way::Blocked | Way::Unknown => Style::new().dim(),
             },
             is_problem: visit.is_problem(),
             original: &visit.original,
@@ -67,33 +66,52 @@ impl<'a> Row<'a> {
             time: &event.time,
             text: &event.text,
             way: String::new(),
-            color: Color::Reset,
+            style: Style::new(),
             is_problem: event.is_problem,
             original: &event.text,
         }
     }
 
-    fn line(&self, width: usize, is_selected: bool) -> Line<'static> {
-        let way = printable(&self.way);
+    fn site(&self) -> String {
         let mark = if self.is_problem { "✗ " } else { "" };
-        let way_width = match way.is_empty() {
-            true => 0,
-            false => (width / 3).clamp(20, 26),
-        };
-        let left = self.time.len() + 3 + way_width;
-        let text = format!("{}{}", mark, printable(self.text));
-        let text = pad(&text, width.saturating_sub(left + 1));
-        if is_selected {
-            let line = format!(" {}  {}{}", self.time, text, fit(&way, way_width));
-            return bar(&line, width);
-        }
-        let text = Span::from(text);
-        Line::from(vec![
-            Span::from(format!(" {}  ", self.time)).dark_gray(),
-            if self.is_problem { text.red() } else { text },
-            Span::from(fit(&way, way_width)).fg(self.color),
-        ])
+        // The usual port says nothing
+        let text = self.text.strip_suffix(":443").unwrap_or(self.text);
+        format!("{}{}", mark, printable(text))
     }
+
+    /// `site_width` puts the ways of all rows under each other, close to the sites.
+    fn line(&self, site_width: usize, width: usize, is_selected: bool) -> Line<'static> {
+        let way = printable(&self.way);
+        let time = format!("{}  ", self.time);
+        let room = width.saturating_sub(width_of(&time) + 6);
+        let (site, way) = match way.is_empty() {
+            true => (fit(&self.site(), room), way),
+            false => {
+                let site_width = site_width.min(room.saturating_sub(24));
+                let site = pad(&self.site(), site_width) + "   ";
+                (site, fit(&way, room.saturating_sub(site_width + 3)))
+            }
+        };
+        let site = Span::from(site);
+        let spans = vec![
+            Span::from(time).dim(),
+            if self.is_problem { site.red() } else { site },
+            Span::styled(way, self.style),
+        ];
+        if is_selected {
+            return row(true, spans, width);
+        }
+        let mut line = Line::from("  ");
+        line.spans.extend(spans);
+        line
+    }
+}
+
+fn site_width<'a>(rows: impl Iterator<Item = &'a Row<'a>>) -> usize {
+    rows.map(|r| width_of(&r.site()))
+        .max()
+        .unwrap_or(0)
+        .clamp(30, 50)
 }
 
 fn state(path: std::path::PathBuf) -> FileState {
@@ -220,50 +238,47 @@ pub fn draw_panel(f: &mut Frame, app: &App, area: Rect) {
         (true, 0) => "live".to_string(),
         (true, n) => format!("live, {}", crate::tui::app::count_of(n, "problem")),
     };
-    let mut lines = vec![rule("Log", &state, width)];
-    let height = area.height.saturating_sub(1) as usize;
+    let title = vec![Span::from("  Log   ").bold(), Span::from(state).dim()];
+    let mut lines = vec![Line::default(), Line::from(title)];
+    let height = (area.height as usize).saturating_sub(lines.len());
     let visits = &app.log.visits;
     let newest = &visits[visits.len().saturating_sub(height)..];
-    lines.extend(newest.iter().map(|v| Row::visit(v).line(width, false)));
+    let rows: Vec<Row> = newest.iter().map(Row::visit).collect();
+    let site_width = site_width(rows.iter());
+    lines.extend(rows.iter().map(|r| r.line(site_width, width, false)));
     if newest.is_empty() {
-        lines.push(Line::from("   Sites appear here as soon as a program opens them.").dark_gray());
+        lines.push(Line::from("  Sites appear here as soon as a program opens them.").dim());
     }
     f.render_widget(Paragraph::new(lines), area);
 }
 
-pub fn title(app: &App) -> Line<'static> {
+pub fn tabs(app: &App, width: usize) -> Vec<Line<'static>> {
     let log = &app.log;
-    let mut spans = vec![
-        Span::from(" Log   ").bold(),
-        Span::from("Show: ").dark_gray(),
-    ];
-    for (view, name) in [
+    let names = [
         (View::Everything, "Everything"),
         (View::Problems, "Problems"),
         (View::App, "v2rayr"),
-    ] {
-        spans.push(match view == log.view {
-            true => Span::from(format!("[{}] ", name)).bold(),
-            false => Span::from(format!(" {}  ", name)).dark_gray(),
-        });
-    }
-    if log.is_typing || !log.search.is_empty() {
+    ];
+    let right = if log.is_typing || !log.search.is_empty() {
         let cursor = if log.is_typing { "▏" } else { "" };
-        spans.push(Span::from(format!(" / {}{}", printable(&log.search), cursor)).cyan());
+        Span::from(format!("/ {}{}", printable(&log.search), cursor)).cyan()
     } else if log.is_paused {
-        spans.push(Span::from(" paused, End goes on").yellow());
+        Span::from("paused, End goes on").yellow()
     } else {
-        spans.push(Span::from(" live, newest at the bottom").dark_gray());
-    }
-    Line::from(spans)
+        Span::from("live, newest at the bottom").dim()
+    };
+    let start = vec![Span::from("  Log").bold(), Span::from("      ")];
+    let right = Line::from(vec![right, Span::from("  ")]);
+    tab_lines(
+        start,
+        &names.map(|(view, name)| (name, view == log.view)),
+        right,
+        width,
+    )
 }
 
 pub fn detail(app: &App) -> String {
-    match app.log.original() {
-        Some(line) if app.log.view != View::App => format!("Original line: {}", line),
-        Some(line) => line,
-        None => String::new(),
-    }
+    app.log.original().unwrap_or_default()
 }
 
 pub fn draw_full(f: &mut Frame, app: &mut App, area: Rect) {
@@ -274,8 +289,9 @@ pub fn draw_full(f: &mut Frame, app: &mut App, area: Rect) {
         cursor.selected = rows.len().saturating_sub(1);
     }
     let range = cursor.window(height, rows.len());
+    let site_width = site_width(rows[range.clone()].iter());
     let mut lines: Vec<Line> = range
-        .map(|i| rows[i].line(width, app.log.is_paused && i == cursor.selected))
+        .map(|i| rows[i].line(site_width, width, app.log.is_paused && i == cursor.selected))
         .collect();
     if lines.is_empty() {
         let logging = &app.config.logging;
@@ -287,10 +303,7 @@ pub fn draw_full(f: &mut Frame, app: &mut App, area: Rect) {
             View::Problems => "No problems.",
             View::Everything => "Sites appear here as soon as a program opens them.",
         };
-        lines = vec![
-            Line::default(),
-            Line::from(format!("   {}", text)).dark_gray(),
-        ];
+        lines = vec![Line::from(format!("  {}", text)).dim()];
     }
     app.log.cursor = cursor;
     f.render_widget(Paragraph::new(lines), area);

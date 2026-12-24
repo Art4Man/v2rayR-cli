@@ -4,13 +4,16 @@
 use crate::models::app_config::{AppConfig, DOMAIN_STRATEGIES, LOG_LEVELS, QUERY_STRATEGIES};
 use crate::services::autostart::{self, Autostart};
 use crate::tui::app::{App, Question};
+use crate::tui::columns::ALL;
 use crate::tui::form::{Choices, Form, BOOL, NO_CHOICE};
+use crate::tui::header::route_name;
 use crate::utils::fields;
 use anyhow::{bail, Result};
 
 /// Setting whose value lives in the operating system, not in the config file.
 pub const AUTOSTART: &str = "autostart";
 const ROUTE: &str = "routing.active_ruleset";
+const COLUMNS_PATH: &str = "general.columns";
 
 const AUTOSTART_STATES: Choices = &["off", "login", "boot"];
 const CORES: Choices = &["xray", "singbox"];
@@ -65,6 +68,8 @@ pub const COMMON: &[Setting] = &[
         "Other devices in your network can use the connection. Set a LAN password too."),
     setting("Update v2rayr by itself", "general.auto_update", BOOL,
         "Looks for a new version once a day while connected."),
+    setting("Columns in the server list", COLUMNS_PATH, NO_CHOICE,
+        "Address, type, delay, speed, traffic and more. Small windows show those that fit."),
 ];
 
 pub const ADVANCED: &[(&str, &[Setting])] = &[
@@ -160,7 +165,16 @@ impl App {
                 Autostart::Login => "at login".to_string(),
                 Autostart::Boot => "at boot".to_string(),
             },
-            ROUTE => self.route_text(&self.config),
+            ROUTE => route_name(&self.config, &self.rulesets),
+            COLUMNS_PATH => {
+                let chosen = &self.config.general.columns;
+                let chosen = ALL.iter().filter(|c| chosen.iter().any(|k| k == c.key()));
+                let titles: Vec<&str> = chosen.map(|c| c.title()).collect();
+                match titles.is_empty() {
+                    true => "only the name".to_string(),
+                    false => titles.join(", "),
+                }
+            }
             "inbound.lan_password" if self.config.inbound.lan_password.is_some() => "••••••".into(),
             path => {
                 let json = serde_json::to_value(&self.config).unwrap_or_default();
@@ -265,7 +279,12 @@ mod tests {
         let mut config = AppConfig::default();
         for setting in all().filter(|s| s.path != AUTOSTART) {
             let values = setting.choices.iter().copied();
-            for value in values.chain(setting.choices.is_empty().then_some("5")) {
+            let sample = if setting.path == COLUMNS_PATH {
+                "delay"
+            } else {
+                "5"
+            };
+            for value in values.chain(setting.choices.is_empty().then_some(sample)) {
                 fields::set(&mut config, setting.path, value)
                     .unwrap_or_else(|e| panic!("{}: {e:#}", setting.path));
             }

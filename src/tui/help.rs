@@ -4,7 +4,7 @@
 use crate::cli::app::Cli;
 use crate::tui::app::{App, Cursor};
 use crate::tui::settings;
-use crate::tui::ui::{bar, fit, pad};
+use crate::tui::ui::{fit, pad, row, title_if};
 use crate::utils::paths;
 use clap::CommandFactory;
 use ratatui::prelude::*;
@@ -305,33 +305,25 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     let range = cursor.window(area.height as usize, rows.len());
     let mut lines: Vec<Line> = range
         .map(|i| {
+            let is_selected = i == cursor.selected;
             let (indent, left, right) = match &rows[i] {
                 Row::Topic(topic) => {
                     let topic = &help.topics[*topic];
                     let is_open = topic.is_open || !help.search.is_empty();
-                    let arrow = if is_open { "▾" } else { "▸" };
-                    let text = format!(" {} {}", arrow, topic.name);
-                    return match i == cursor.selected {
-                        true => bar(&text, width),
-                        false => Line::from(text).bold(),
-                    };
+                    let arrow = Span::from(if is_open { "▾ " } else { "▸ " }).dim();
+                    let name = Span::from(topic.name).bold();
+                    return row(is_selected, vec![arrow, name], width);
                 }
-                Row::Entry(entry) => ("   ", &entry.left, &entry.right),
-                Row::Option((name, about)) => ("       ", name, about),
+                Row::Entry(entry) => ("  ", &entry.left, &entry.right),
+                Row::Option((name, about)) => ("      ", name, about),
             };
-            let left = pad(&format!("{}{}", indent, left), left_width + 3);
-            let right = fit(right, right_width);
-            match i == cursor.selected {
-                true => bar(&format!("{}  {}", left, right), width),
-                false => Line::from(vec![
-                    Span::from(left).cyan(),
-                    Span::from(format!("  {right}")),
-                ]),
-            }
+            let left = pad(&format!("{}{}", indent, left), left_width);
+            let right = Span::from(format!("  {}", fit(right, right_width))).dim();
+            row(is_selected, vec![title_if(is_selected, left), right], width)
         })
         .collect();
     if lines.is_empty() {
-        lines.push(Line::from("   Nothing matches.").dark_gray());
+        lines.push(Line::from("     Nothing matches.").dim());
     }
     app.help.cursor = cursor;
     f.render_widget(Paragraph::new(lines), area);

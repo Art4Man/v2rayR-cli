@@ -4,11 +4,12 @@ use crate::models::routing::{RoutingRule, RoutingRuleset};
 use crate::services::{routing, storage};
 use crate::tui::app::{App, Mode, Question};
 use crate::tui::form::{Form, Target};
-use crate::tui::ui::popup;
+use crate::tui::header::ruleset_name;
+use crate::tui::ui::{frame, popup, selected_style};
 use anyhow::{ensure, Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Paragraph, Row, Table};
+use ratatui::widgets::{Paragraph, Row, Table};
 
 /// Where a closed form leads back to.
 pub fn mode_after(target: &Target) -> Mode {
@@ -264,9 +265,7 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
     let highest = f.area().height.saturating_sub(12).max(6);
     let height = (ruleset.rules.len().max(1) as u16 + 3).min(highest);
     let area = popup(f, 100, height);
-    let block = Block::bordered()
-        .title(format!(" {} ", ruleset.remarks))
-        .cyan();
+    let block = frame(&format!(" {} ", ruleset_name(ruleset)));
     if ruleset.rules.is_empty() {
         let text = Paragraph::new(" No rules yet, everything goes through the proxy. a adds one");
         f.render_widget(text.block(block), area);
@@ -280,7 +279,7 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
         let rule = &ruleset.rules[i];
         let style = match rule.enabled {
             true => Style::new().fg(Color::Reset),
-            false => Style::new().dark_gray(),
+            false => Style::new().dim(),
         };
         Row::new([
             i.to_string(),
@@ -290,7 +289,7 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
             rule.remarks.clone().unwrap_or_default(),
         ])
         .style(match i == selected {
-            true => style.reversed(),
+            true => style.patch(selected_style()),
             false => style,
         })
     });
@@ -301,6 +300,6 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
         Constraint::Fill(3),
         Constraint::Fill(2),
     ];
-    let header = Row::new(["#", "", "Send to", "Conditions", "Name"]).bold();
+    let header = Row::new(["#", "", "Send to", "Conditions", "Name"]).dim();
     f.render_widget(Table::new(rows, widths).header(header).block(block), area);
 }

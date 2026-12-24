@@ -1,21 +1,27 @@
-use crate::core::plan;
-use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
-use crate::services::monitor::Health;
-use crate::tui::app::{App, Mode, Phase, Status, Tab, COMPONENTS};
+use crate::models::profile::{CoreType, ProfileItem, SortMode};
+use crate::models::routing::RoutingRuleset;
+use crate::tui::app::{count_of, App, Mode, Phase, Status, Tab, COMPONENTS};
+use crate::tui::columns::Table;
 use crate::tui::form::{Field, Form};
 use crate::tui::settings::Row;
-use crate::tui::{actions, help, log, routing, start};
+use crate::tui::{actions, header, help, log, routing, start};
 use crate::utils::paths;
-use crate::utils::text::{format_bytes, local_time, printable, truncate};
+use crate::utils::text::{printable, truncate};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 const LOG_LINES: u16 = 8;
 const LABEL_WIDTH: usize = 22;
-const SLOW_MS: u32 = 600;
+pub const SLOW_MS: u32 = 600;
+/// Background and text of the selected row. Fixed, so that they fit each other in any theme.
+const RAISED: Color = Color::Indexed(236);
+const ON_RAISED: Color = Color::Indexed(255);
+/// The full top bar needs this much, smaller windows get two plain lines
+const FULL_WIDTH: usize = 88;
+const FULL_HEIGHT: u16 = 26;
 const DAY: i64 = 24 * 60 * 60;
 
-fn width_of(text: &str) -> usize {
+pub fn width_of(text: &str) -> usize {
     Span::from(text).width()
 }
 
@@ -62,26 +68,63 @@ fn wrapped_height(line: &Line, width: usize) -> usize {
     height
 }
 
-pub fn bar(text: &str, width: usize) -> Line<'static> {
-    Line::from(pad(text, width)).bold().reversed()
+pub fn selected_style() -> Style {
+    Style::new().bg(RAISED).fg(ON_RAISED)
 }
 
-pub fn rule(title: &str, right: &str, width: usize) -> Line<'static> {
-    let used = width_of(title) + width_of(right) + 8;
-    Line::from(vec![
-        Span::from("── ").dark_gray(),
-        Span::from(title.to_string()).bold(),
-        Span::from(format!(
-            " {} {} ──",
-            "─".repeat(width.saturating_sub(used)),
-            right
-        ))
-        .dark_gray(),
-    ])
+/// A row of a list. The selected one is raised and has a mark at its start.
+pub fn row(is_selected: bool, spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    if !is_selected {
+        let mut line = Line::from("   ");
+        line.spans.extend(spans);
+        return line;
+    }
+    let mut line = Line::from(" ");
+    line.push_span(Span::from("› ").cyan().bold());
+    line.spans.extend(spans.into_iter().map(|mut span| {
+        span.style = span.style.remove_modifier(Modifier::DIM);
+        span
+    }));
+    let missing = width.saturating_sub(line.width());
+    line.push_span(" ".repeat(missing));
+    line.style(selected_style())
+}
+
+pub fn title_if(is_selected: bool, text: String) -> Span<'static> {
+    match is_selected {
+        true => Span::from(text).bold(),
+        false => Span::from(text),
+    }
+}
+
+/// Names in one line and a blue mark under the current one.
+pub fn tab_lines(
+    start: Vec<Span<'static>>,
+    names: &[(&str, bool)],
+    right: Line<'static>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut names_line = Line::from(start);
+    let mut mark = Line::default();
+    for (name, is_current) in names {
+        if *is_current {
+            mark = Line::from(vec![
+                Span::from(" ".repeat(names_line.width())),
+                Span::from("▔".repeat(width_of(name))).cyan(),
+            ]);
+        }
+        let name = Span::from(name.to_string());
+        names_line.push_span(match is_current {
+            true => name.bold(),
+            false => name.dim(),
+        });
+        names_line.push_span("   ");
+    }
+    vec![sides(names_line, right, width), mark]
 }
 
 /// Left and right part of a line. The right one goes first when there is no room.
-fn sides<'a>(left: Line<'a>, right: Line<'a>, width: usize) -> Line<'a> {
+pub fn sides<'a>(left: Line<'a>, right: Line<'a>, width: usize) -> Line<'a> {
     let Some(gap) = width.checked_sub(left.width() + right.width()) else {
         return left;
     };
@@ -101,10 +144,6 @@ fn ago(timestamp: i64) -> String {
     }
 }
 
-pub fn checked(health: &Health) -> String {
-    format!("checked {}", ago(health.checked_at))
-}
-
 /// As many keys as fit. `?` and the last one always stay.
 fn keys(items: &[(&str, &str)], width: usize) -> Line<'static> {
     let mut items = items.to_vec();
@@ -112,14 +151,14 @@ fn keys(items: &[(&str, &str)], width: usize) -> Line<'static> {
         let one = |(key, text): &(&str, &str)| width_of(key) + width_of(text) + 3;
         items.iter().map(one).sum()
     };
-    while length(&items) > width + 1 && items.len() > 2 {
+    while length(&items) > width && items.len() > 2 {
         let extra = items[..items.len() - 1].iter().rposition(|i| i.0 != "?");
         items.remove(extra.unwrap_or(0));
     }
     let spans = items.iter().flat_map(|(key, text)| {
         [
-            Span::from(format!(" {}", key)).cyan(),
-            Span::from(format!(" {} ", text)),
+            Span::from(format!("  {}", key)).bold(),
+            Span::from(format!(" {}", text)).dim(),
         ]
     });
     Line::from(spans.collect::<Vec<_>>())
@@ -131,75 +170,69 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         return f.render_widget("Too small", area);
     }
     let width = area.width as usize;
-    let footer = footer(app, width);
-    let footer_height = footer
-        .iter()
-        .map(|l| wrapped_height(l, width - 1))
-        .sum::<usize>();
-    let footer_height = (footer_height as u16).min(area.height / 2);
-    let footer = Paragraph::new(footer).wrap(Wrap { trim: false });
-    let indented = |area: Rect| Rect::new(1, area.y, area.width - 1, area.height);
-    let keys_line = keys_for(app, width);
+    let is_compact = width < FULL_WIDTH || area.height < FULL_HEIGHT;
+    app.is_compact = is_compact;
+    let is_start = app.mode == Mode::Start;
 
-    if app.mode == Mode::Start {
-        let [content, line, foot, hints] = Layout::vertical([
-            Constraint::Min(3),
-            Constraint::Length(1),
-            Constraint::Length(footer_height),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-        start::draw(f, app, content);
-        f.render_widget(separator(width), line);
-        f.render_widget(footer, indented(foot));
-        f.render_widget(keys_line, hints);
-        return;
-    }
+    let head = match is_start {
+        true => Vec::new(),
+        false => header::draw(app, width, is_compact),
+    };
+    // Keeps the bar from touching the tabs
+    let head_height = head.len() + usize::from(!is_compact && !is_start);
+    let tabs = match app.mode {
+        Mode::Start => Vec::new(),
+        Mode::Log => log::tabs(app, width),
+        Mode::Actions => vec![actions_title(app), Line::default()],
+        _ => tabs(app, width),
+    };
+    let is_list = is_list(app);
+    let table = is_list.then(|| {
+        let indices: Vec<usize> = match app.tab {
+            Tab::Subscriptions => app.sub_tree.iter().filter_map(|r| r.server).collect(),
+            _ => app.visible.clone(),
+        };
+        Table::new(app, width, indices.iter().map(|i| &app.servers[*i]))
+    });
 
-    let [head, tabs, line, content, line2, foot, hints] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(1),
-        Constraint::Length(1),
+    let foot = footer(app, table.as_ref(), width);
+    let foot_height = |line: &Line| wrapped_height(line, width - 3);
+    let foot_height = foot.iter().map(foot_height).sum::<usize>() as u16;
+    let [head_area, tabs_area, mut content, foot_area, keys_area] = Layout::vertical([
+        Constraint::Length(head_height as u16),
+        Constraint::Length(tabs.len() as u16),
         Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(footer_height),
+        Constraint::Length(foot_height.min(area.height / 2)),
         Constraint::Length(1),
     ])
     .areas(area);
-    f.render_widget(Paragraph::new(header(app, width)), head);
-    f.render_widget(separator(width), line);
-    f.render_widget(separator(width), line2);
-    f.render_widget(footer, indented(foot));
-    f.render_widget(keys_line, hints);
+    f.render_widget(Paragraph::new(head), head_area);
+    f.render_widget(Paragraph::new(tabs), tabs_area);
+    let foot = Paragraph::new(foot).wrap(Wrap { trim: false });
+    let indented = Rect::new(2, foot_area.y, area.width - 3, foot_area.height);
+    f.render_widget(foot, indented);
+    f.render_widget(keys_for(app, width), keys_area);
 
     app.log_fits = content.height >= LOG_LINES + 6;
     match app.mode {
-        Mode::Log => {
-            f.render_widget(log::title(app), tabs);
-            return log::draw_full(f, app, content);
-        }
-        Mode::Actions => {
-            f.render_widget(actions_title(app), tabs);
-            return draw_actions(f, app, content);
-        }
-        _ => f.render_widget(tabs_line(app, width), tabs),
+        Mode::Start => return start::draw(f, app, content),
+        Mode::Log => return log::draw_full(f, app, content),
+        Mode::Actions => return draw_actions(f, app, content),
+        _ => {}
     }
-    let panel = if app.show_log && app.log_fits {
-        LOG_LINES
-    } else {
-        0
-    };
-    let [content, panel] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(panel)]).areas(content);
-    match app.tab {
-        Tab::Servers => draw_servers(f, app, content),
-        Tab::Subscriptions => draw_subscriptions(f, app, content),
-        Tab::Settings => draw_settings(f, app, content),
-        Tab::Update => draw_updates(f, app, content),
-        Tab::Help => help::draw(f, app, content),
-    }
-    if panel.height > 0 {
+    if app.show_log && app.log_fits {
+        let areas = [Constraint::Min(3), Constraint::Length(LOG_LINES)];
+        let [above, panel] = Layout::vertical(areas).areas(content);
+        content = above;
         log::draw_panel(f, app, panel);
+    }
+    match (app.tab, table) {
+        (Tab::Servers, Some(table)) => draw_servers(f, app, &table, content),
+        (Tab::Subscriptions, Some(table)) => draw_subscriptions(f, app, &table, content),
+        (Tab::Servers | Tab::Subscriptions, None) => draw_empty_list(f, app, content),
+        (Tab::Settings, _) => draw_settings(f, app, content),
+        (Tab::Update, _) => draw_updates(f, app, content),
+        (Tab::Help, _) => help::draw(f, app, content),
     }
 
     match &app.mode {
@@ -217,135 +250,33 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn separator(width: usize) -> Line<'static> {
-    Line::from("─".repeat(width)).dark_gray()
-}
-
-fn header(app: &App, width: usize) -> Vec<Line<'static>> {
-    let phase = app.phase();
-    let checked = app.health.as_ref().map(checked).unwrap_or_default();
-    let (state, right) = match phase {
-        Phase::Connecting => (Span::from("… CONNECTING").yellow(), String::new()),
-        Phase::Disconnecting => (Span::from("… DISCONNECTING").yellow(), String::new()),
-        Phase::Checking => (
-            Span::from("… CHECKING").yellow(),
-            "does it work?".to_string(),
-        ),
-        Phase::Works(ms) => (
-            Span::from("● CONNECTED").green(),
-            format!("{} ms, {}", ms, checked),
-        ),
-        Phase::Untested => (Span::from("● CONNECTED").yellow(), "not tested".to_string()),
-        Phase::NoTraffic => (Span::from("✗ NO TRAFFIC").red(), checked),
-        Phase::Offline => (Span::from("✗ NO INTERNET").red(), checked),
-        Phase::Restarting => (Span::from("… RESTARTING").yellow(), String::new()),
-        Phase::Disconnected => (Span::from("○ NOT CONNECTED").red(), String::new()),
-    };
-    let name = match &app.busy {
-        Some(name) => name.clone(),
-        None => app.connected_name().unwrap_or_default(),
-    };
-    let right = format!("{} ", right);
-    let state = state.bold();
-    let mut room = width.saturating_sub(state.width() + width_of(&right) + 4);
-    let mut right = Line::from(right);
-    if room < width_of(&name).min(12) {
-        room += right.width();
-        right = Line::default();
+fn is_list(app: &App) -> bool {
+    match app.tab {
+        Tab::Servers => !app.visible.is_empty(),
+        Tab::Subscriptions => !app.sub_tree.is_empty(),
+        _ => false,
     }
-    right = match phase {
-        Phase::Works(_) => right.green(),
-        Phase::NoTraffic | Phase::Offline => right.red(),
-        _ => right.dark_gray(),
-    };
-    let left = Line::from(vec![
-        Span::from(" "),
-        state,
-        Span::from(format!("  {}", fit(&name, room))).bold(),
-    ]);
-    let style = right.style;
-    let spans = right.spans.into_iter().map(|s| s.style(style));
-    let first = sides(left, Line::from(spans.collect::<Vec<_>>()), width);
-    vec![first, second_line(app, phase, width)]
 }
 
-fn second_line(app: &App, phase: Phase, width: usize) -> Line<'static> {
-    let trouble = |text: &str| Line::from(format!(" {}", fit(text, width - 1))).yellow();
-    match phase {
-        Phase::NoTraffic => return trouble("Sites that need the server do not open."),
-        Phase::Offline => return trouble("This computer has no network. It goes on by itself."),
-        Phase::Restarting => return trouble("The core stopped and is started again."),
-        Phase::Disconnected => {
-            return match &app.problem {
-                Some(problem) => {
-                    let text = format!("{} ({})", printable(&problem.message), ago(problem.at));
-                    trouble(&text)
-                }
-                None => Line::from(" Normal internet, not protected.").dark_gray(),
-            };
-        }
-        _ => {}
-    }
-    let session = app.connection.as_ref().and_then(|c| c.session.as_ref());
-    let config = session.map_or(&app.config, |s| &s.config);
-    let is_tun = match &app.connection {
-        Some(connection) => connection.is_tun(),
-        None => config.general.tun_mode,
-    };
-    let users = match is_tun {
-        true => "For all programs".to_string(),
-        false if app.uses_system_proxy() => "For browsers, not all programs".to_string(),
-        false => format!("Only for apps set to port {}", config.inbound.socks_port),
-    };
-    let lan = config.inbound.lan_login_port().is_some() || config.inbound.is_open_to_lan();
-    let lan = if lan { ", and your network" } else { "" };
-    let left = format!(" {}   {}{}", app.route_text(config), users, lan);
-    let (up, down) = app.traffic.speed;
-    let right = match (app.is_outdated(), (up, down)) {
-        (true, _) => Line::from(Span::from("reconnect to apply ").yellow()),
-        (false, (0, 0)) => Line::default(),
-        (false, _) => Line::from(vec![
-            Span::from("↓").dark_gray(),
-            Span::from(format!("{}/s ", format_bytes(down))),
-            Span::from("↑").dark_gray(),
-            Span::from(format!("{}/s ", format_bytes(up))),
-        ]),
-    };
-    let room = match app.is_outdated() {
-        true => width.saturating_sub(right.width() + 1),
-        false => width,
-    };
-    sides(Line::from(fit(&left, room)), right, width)
-}
-
-fn tabs_line(app: &App, width: usize) -> Line<'static> {
+fn tabs(app: &App, width: usize) -> Vec<Line<'static>> {
     let subscriptions = if width < 70 { "Subs" } else { "Subscriptions" };
-    let tabs = [
+    let names = [
         (Tab::Servers, "Servers"),
         (Tab::Subscriptions, subscriptions),
         (Tab::Settings, "Settings"),
         (Tab::Update, "Updates"),
         (Tab::Help, "Help"),
     ];
-    let mut spans = vec![Span::from(" ")];
-    spans.extend(tabs.into_iter().map(|(tab, name)| match tab == app.tab {
-        true => Span::from(format!("[{}] ", name)).bold(),
-        false => Span::from(format!(" {}  ", name)).dark_gray(),
-    }));
-    let left = Line::from(spans);
-
-    let room = width.saturating_sub(left.width() + 1);
+    let used: usize = names.iter().map(|(_, name)| width_of(name) + 3).sum();
+    let names = names.map(|(tab, name)| (name, tab == app.tab));
+    let room = width.saturating_sub(used + 4);
     let (text, stands_out) = tabs_note(app);
-    let text = match stands_out {
-        true => fit(&text, room),
-        false => text,
-    };
-    let text = Span::from(format!("{} ", text));
     let right = match stands_out {
-        true => text.cyan(),
-        false => text.dark_gray(),
+        true => Span::from(fit(&text, room)).cyan(),
+        false => Span::from(text).dim(),
     };
-    sides(left, Line::from(right), width)
+    let right = Line::from(vec![right, Span::from("  ")]);
+    tab_lines(vec![Span::from("  ")], &names, right, width)
 }
 
 fn tabs_note(app: &App) -> (String, bool) {
@@ -366,90 +297,138 @@ fn tabs_note(app: &App) -> (String, bool) {
     if app.tab == Tab::Servers && !app.marked.is_empty() {
         return (format!("{} marked", app.marked.len()), true);
     }
-    match app.tab {
-        Tab::Settings | Tab::Help => ("/ search".to_string(), false),
-        Tab::Update => (String::new(), false),
-        Tab::Servers | Tab::Subscriptions => {
-            let work = app.servers.iter().filter(|s| s.latency.is_some()).count();
+    let text = match app.tab {
+        Tab::Settings | Tab::Help => "/ search".to_string(),
+        Tab::Update => String::new(),
+        Tab::Subscriptions => {
+            let servers = |s: &&ProfileItem| s.subscription_id.is_some();
+            let servers = app.servers.iter().filter(servers).count();
+            match app.subscriptions.len() {
+                0 => String::new(),
+                n => format!(
+                    "{}, {}",
+                    count_of(n, "subscription"),
+                    count_of(servers, "server")
+                ),
+            }
+        }
+        Tab::Servers => {
+            let shown = || app.visible.iter().map(|&i| &app.servers[i]);
+            let work = shown().filter(|s| s.latency.is_some()).count();
             let has_failed = |s: &&ProfileItem| {
                 s.latency.is_none() && (s.test_failed || app.test_notes.contains_key(&s.id))
             };
-            let failed = app.servers.iter().filter(has_failed).count();
-            let untested = app.servers.len() - work - failed;
-            let text = match (work, untested) {
-                (0, 0) if failed == 0 => String::new(),
-                (0, n) if failed == 0 => format!("{} not tested", n),
-                (work, 0) => format!("{} work, {} failed", work, failed),
-                (work, untested) => format!("{} work, {} not tested", work, untested),
-            };
-            (text, false)
+            let failed = shown().filter(has_failed).count();
+            let untested = app.visible.len() - work - failed;
+            let parts = [(work, "work"), (failed, "failed"), (untested, "not tested")];
+            let parts = parts.iter().filter(|(count, _)| *count > 0);
+            let parts: Vec<String> = parts.map(|(n, text)| format!("{} {}", n, text)).collect();
+            parts.join(", ")
         }
+    };
+    (text, false)
+}
+
+/// Two lines above the keys: about the selection, and what happened. In small windows the
+/// second one takes the place of the first.
+fn footer(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> {
+    let line = |text: &str| Line::from(printable(text));
+    let phase = app.phase();
+    let hidden_from_start = app.start.is_running && app.mode == Mode::Start;
+    let message = match (&app.question, &app.status) {
+        (Some((_, text)), _) => Some(line(text).yellow().bold()),
+        (None, Some(Status::Error(text))) => Some(line(text).red()),
+        (None, Some(Status::Info(_))) if hidden_from_start => None,
+        (None, Some(Status::Info(text))) => Some(line(text).yellow()),
+        (None, None) if app.mode != Mode::Normal => None,
+        (None, None) => match (phase, &app.problem) {
+            (Phase::Disconnected, Some(problem)) => {
+                let text = format!("{} ({})", problem.message, ago(problem.at));
+                Some(line(&text).yellow())
+            }
+            (Phase::Offline, _) => {
+                Some(line("This computer has no network. The connection waits for it.").yellow())
+            }
+            (_, Some(problem)) if problem.code == "tun_stopped" => {
+                Some(line("TUN stopped. Enter on the server in use starts it again.").yellow())
+            }
+            _ if app.is_outdated() => {
+                Some(line("Changed settings are used after a reconnect.").yellow())
+            }
+            _ if app.is_open_to_network() => {
+                Some(line("Other devices in your network can use this connection.").dim())
+            }
+            _ => None,
+        },
+    };
+    let mut about = match app.mode {
+        Mode::Start => Vec::new(),
+        Mode::Log => vec![Line::from(log::detail(app)).dim()],
+        Mode::Actions => vec![actions_detail(app)],
+        _ => detail(app, table, width - 4),
+    };
+    if app.mode == Mode::Start {
+        return vec![message.unwrap_or_default(), Line::default()];
+    }
+    if !app.is_compact {
+        about.push(message.unwrap_or_default());
+        return about;
+    }
+    if let Some(message) = message {
+        about = vec![message];
+    }
+    about.insert(0, Line::default());
+    about
+}
+
+fn actions_detail(app: &App) -> Line<'static> {
+    let mut matching = actions::matching(app).into_iter();
+    let action = matching.nth(app.action_cursor.selected);
+    match action.map(|a| a.shell).unwrap_or_default() {
+        shell if shell.is_empty() => Line::default(),
+        shell => Line::from(vec![
+            Span::from("Same from a shell   ").dim(),
+            Span::from(shell),
+        ]),
     }
 }
 
-fn footer(app: &App, width: usize) -> Vec<Line<'static>> {
-    let mut lines = match app.mode {
-        Mode::Start => Vec::new(),
-        Mode::Log => vec![Line::from(log::detail(app)).dark_gray()],
-        Mode::Actions => {
-            let mut matching = actions::matching(app).into_iter();
-            let action = matching.nth(app.action_cursor.selected);
-            let shell = action.map(|a| a.shell).unwrap_or_default();
-            vec![match shell.is_empty() {
-                true => Line::default(),
-                false => Line::from(vec![
-                    Span::from("Same from a shell:  ").dark_gray(),
-                    Span::from(shell),
-                ]),
-            }]
-        }
-        _ => vec![detail(app, width)],
-    };
-    let line = |text: &str| Line::from(printable(text));
-    lines.push(match (&app.question, &app.status) {
-        (Some((_, text)), _) => line(text).yellow().bold(),
-        (None, Some(Status::Error(text))) => line(text).red(),
-        (None, Some(Status::Info(_))) if app.start.is_running && app.mode == Mode::Start => {
-            Line::default()
-        }
-        (None, Some(Status::Info(text))) => line(text).yellow(),
-        (None, None) => match (app.phase(), &app.mode) {
-            (Phase::NoTraffic, Mode::Normal) => {
-                line("f finds a working server. d goes back to normal internet, not protected.")
-                    .yellow()
-            }
-            (Phase::Disconnected | Phase::Restarting, _) => Line::default(),
-            (_, Mode::Normal) => line("Closing with q keeps you connected.").dark_gray(),
-            (_, Mode::Log) if app.log.view != log::View::App => {
-                line("Sites you open are listed here. The files stay on this computer.").dark_gray()
-            }
-            _ => Line::default(),
-        },
-    });
-    lines
-}
-
-fn detail(app: &App, width: usize) -> Line<'static> {
+fn detail(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> {
     let two = |name: &str, text: String| {
+        if text.is_empty() {
+            return Line::default();
+        }
         let name = fit(&printable(name), width / 2);
-        let room = width.saturating_sub(width_of(&name) + 5);
+        let room = width.saturating_sub(width_of(&name) + 3);
         Line::from(vec![
             Span::from(format!("{}   ", name)).bold(),
-            Span::from(fit(&printable(&text), room)).dark_gray(),
+            Span::from(fit(&printable(&text), room)).dim(),
         ])
     };
-    if let Some(server) = app.selected_server() {
-        return two(&server.label(), server_facts(app, server).join("   "));
+    if let Some((server, table)) = app.selected_server().zip(table) {
+        let mut facts = server_facts(app, server);
+        facts.extend(table.hidden_facts(app, server));
+        return match table.hidden_count() {
+            // Too much for one line
+            5.. if app.is_compact => {
+                let rest = facts.split_off(facts.len().div_ceil(2));
+                let line = |facts: Vec<String>| {
+                    Line::from(fit(&printable(&facts.join("   ")), width)).dim()
+                };
+                vec![line(facts), line(rest)]
+            }
+            _ => vec![two(&server.label(), facts.join("   "))],
+        };
     }
-    match app.tab {
+    vec![match app.tab {
         Tab::Subscriptions => match app.selected_sub() {
             Some(sub) => {
-                let mut facts = vec![format!(
-                    "updated {}",
-                    local_time(sub.last_updated, "%Y-%m-%d %H:%M")
-                )];
-                facts.extend(sub.auto_update_interval.map(|m| format!("every {} min", m)));
+                let mut facts: Vec<String> = Vec::new();
                 facts.extend(sub.usage.as_ref().map(ToString::to_string));
+                facts.extend(
+                    sub.auto_update_interval
+                        .map(|m| format!("updates every {} min", m)),
+                );
                 facts.push(sub.url.clone());
                 two(&sub.remarks, facts.join("   "))
             }
@@ -459,13 +438,23 @@ fn detail(app: &App, width: usize) -> Line<'static> {
             Some(Row::Setting(setting)) => setting.help.to_string(),
             Some(Row::Group(_)) => "Enter opens or closes this group.".to_string(),
             None => String::new(),
-        }),
+        })
+        .dim(),
         Tab::Help => Line::from(app.help.detail()),
-        Tab::Update => Line::from(format!("Installed in {}", paths::bin_dir().display())),
+        Tab::Update => Line::from(format!("Installed in {}", paths::bin_dir().display())).dim(),
         Tab::Servers => Line::default(),
-    }
+    }]
 }
 
+/// Protocol, transport and encryption.
+pub fn server_kind(server: &ProfileItem) -> String {
+    let mut kind = vec![server.config_type.to_string(), server.network.to_string()];
+    let security = server.stream_security.to_string();
+    kind.extend((security != "none").then_some(security));
+    kind.join(", ")
+}
+
+/// What no column says.
 fn server_facts(app: &App, server: &ProfileItem) -> Vec<String> {
     let mut facts = Vec::new();
     let note = app
@@ -473,24 +462,17 @@ fn server_facts(app: &App, server: &ProfileItem) -> Vec<String> {
         .get(&server.id)
         .filter(|n| !matches!(n.as_str(), "..." | "failed"));
     facts.extend(note.map(|n| format!("test: {}", n)));
-    if server.config_type == ConfigType::Group {
-        let count = plan::group_members(server, &app.servers).len();
-        facts.push(format!("uses the fastest of {} servers", count));
-        return facts;
-    }
-    facts.push(format!("{}:{}", server.address, server.port));
-    let mut kind = vec![server.config_type.to_string(), server.network.to_string()];
-    let security = server.stream_security.to_string();
-    kind.extend((security != "none").then_some(security));
-    facts.push(kind.join(", "));
-    facts.extend(server.speed.map(|speed| format!("{:.1} MB/s", speed)));
+    let tested = server.tested_at.filter(|_| server.latency.is_some());
+    let days = tested.map_or(0, |at| (chrono::Utc::now().timestamp() - at) / DAY);
+    facts.extend((days > 0).then(|| format!("tested {}", ago(tested.unwrap_or_default()))));
     let raw = |core| server.raw_config(core).is_some();
     let custom = match server.core_override {
         Some(core) => raw(core),
         None => raw(CoreType::Xray) || raw(CoreType::Singbox),
     };
-    facts.extend(server.core_override.map(|core| core.label().to_string()));
     facts.extend(custom.then(|| "custom config".to_string()));
+    let front = server.via.as_deref().and_then(|id| app.server(id));
+    facts.extend(front.map(|front| format!("through {}", front.label())));
     facts
 }
 
@@ -537,11 +519,11 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
         ],
         (Mode::Actions, _) => &[("↑ ↓", "choose"), ("Enter", "run it"), ("Esc", "close")],
         (Mode::Log, _) => &[
-            ("Tab", "show others"),
+            ("Tab", "next view"),
             ("/", "search"),
             ("↑", "pause"),
             ("End", "live"),
-            ("y", "copy"),
+            ("y", "copy the original line"),
             ("Esc", "back"),
         ],
         (Mode::Start, _) => &[
@@ -550,154 +532,143 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("Ctrl+C", "close"),
         ],
         (Mode::Qr(..), _) => &[("any key", "close")],
+        (Mode::Normal, Tab::Servers) if app.phase() == Phase::NoTraffic => match app.is_compact {
+            true => &[
+                ("f", "find a server"),
+                ("d", "normal internet"),
+                ("?", "more"),
+                ("q", "close"),
+            ],
+            false => &[
+                ("f", "find a working server"),
+                ("d", "normal internet, not protected"),
+                ("l", "log"),
+                ("?", "more"),
+                ("q", "close"),
+            ],
+        },
+        (Mode::Normal, Tab::Servers) if app.phase() == Phase::Disconnected => &[
+            ("Enter", "connect"),
+            ("f", "fastest"),
+            ("/", "search"),
+            ("a", "add"),
+            ("?", "more"),
+            ("q", "close"),
+        ],
         (Mode::Normal, Tab::Servers) => &[
             ("Enter", "connect"),
             ("f", "fastest"),
             ("d", "disconnect"),
             ("/", "search"),
-            ("l", "log"),
-            ("?", "all actions"),
+            ("?", "more"),
             ("q", "close"),
         ],
         (Mode::Normal, Tab::Subscriptions) => &[
-            ("Enter", "open"),
+            ("Enter", "open or close"),
             ("u", "update"),
             ("U", "update all"),
             ("a", "add"),
-            ("l", "log"),
-            ("?", "all actions"),
+            ("?", "more"),
             ("q", "close"),
         ],
         (Mode::Normal, Tab::Settings) => &[
             ("Enter", "change"),
             ("/", "search"),
             ("r", "default value"),
-            ("?", "all actions"),
+            ("?", "more"),
             ("q", "close"),
         ],
         (Mode::Normal, Tab::Help) => &[
             ("Enter", "open"),
             ("/", "search"),
             ("y", "copy command"),
-            ("?", "all actions"),
+            ("?", "more"),
             ("q", "close"),
         ],
         (Mode::Normal, Tab::Update) => &[
             ("u", "look for updates"),
             ("i", "install"),
-            ("?", "all actions"),
+            ("?", "more"),
             ("q", "close"),
         ],
     };
     keys(items, width)
 }
 
-/// Text and colour of a test result. The words say the same as the colour.
-fn delay(app: &App, server: &ProfileItem) -> (String, Color) {
+/// A test result. The words say the same as the colour.
+pub fn delay(app: &App, server: &ProfileItem) -> Span<'static> {
     if app.test_notes.get(&server.id).is_some_and(|n| n == "...") {
-        return ("testing".to_string(), Color::Yellow);
+        return Span::from("testing").yellow();
     }
     if server.test_failed || app.test_notes.contains_key(&server.id) {
-        return ("failed".to_string(), Color::Red);
+        return Span::from("failed").red();
     }
     let Some(ms) = server.latency else {
-        if let Some(ms) = app.port_pings.get(&server.id) {
-            return (format!("port {} ms", ms), Color::DarkGray);
-        }
-        return match server.config_type {
-            ConfigType::Group => ("group".to_string(), Color::DarkGray),
-            _ => ("not tested".to_string(), Color::DarkGray),
+        return match app.port_pings.get(&server.id) {
+            Some(ms) => Span::from(format!("port {} ms", ms)).dim(),
+            None => Span::from("not tested").dim(),
         };
     };
-    let days = server
-        .tested_at
-        .map_or(0, |t| (chrono::Utc::now().timestamp() - t) / DAY);
-    let age = match days {
-        ..=0 => String::new(),
-        1 => ", 1 day old".to_string(),
-        n => format!(", {} days old", n),
-    };
+    let now = chrono::Utc::now().timestamp();
+    let is_old = server.tested_at.is_some_and(|at| now - at > DAY);
     match ms {
-        SLOW_MS.. => (format!("{} ms, slow{}", ms, age), Color::Yellow),
-        _ if days > 0 => (format!("{} ms{}", ms, age), Color::DarkGray),
-        200.. => (format!("{} ms", ms), Color::Yellow),
-        _ => (format!("{} ms", ms), Color::Green),
+        SLOW_MS.. => Span::from(format!("slow {} ms", ms)).yellow(),
+        _ if is_old => Span::from(format!("{} ms", ms)).dim(),
+        _ => Span::from(format!("{} ms", ms)),
     }
 }
 
-struct ListRow {
-    mark: Span<'static>,
-    name: String,
-    right: String,
-    color: Color,
-}
-
-impl ListRow {
-    fn line(self, width: usize, is_selected: bool) -> Line<'static> {
-        let right = format!(" {} ", self.right);
-        let room = width.saturating_sub(3 + width_of(&right));
-        let name = pad(&printable(&self.name), room);
-        if is_selected {
-            return bar(&format!(">{} {}{}", self.mark.content, name, right), width);
-        }
-        let name = Span::from(name);
-        Line::from(vec![
-            Span::from(" "),
-            self.mark,
-            Span::from(" "),
-            match self.color {
-                Color::Red => name.dark_gray(),
-                _ => name,
-            },
-            Span::from(right).fg(self.color),
-        ])
-    }
-}
-
-fn server_row(app: &App, server: &ProfileItem, indent: &str) -> ListRow {
-    let (text, color) = delay(app, server);
-    let right = match (app.sort, server.speed) {
-        (SortMode::Speed, Some(speed)) => format!("{:.1} MB/s", speed),
-        _ => text,
-    };
-    let mark = match app.is_connected_to(server) {
+/// Fills the start of a row that `row` would make, but with marks between.
+fn server_line(
+    app: &App,
+    table: &Table,
+    server: &ProfileItem,
+    indent: &str,
+    is_selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let is_connected = app.is_connected_to(server);
+    let mark = match is_connected {
         true if matches!(app.phase(), Phase::NoTraffic | Phase::Offline) => Span::from("✗").red(),
         true => Span::from("●").green(),
         false if app.marked.contains(&server.id) => Span::from("+").cyan(),
         false => Span::from(" "),
     };
-    ListRow {
-        mark,
-        name: format!("{}{}", indent, server.label()),
-        right,
-        color,
-    }
+    let name = Span::from(format!("{}{}", indent, server.label()));
+    let has_result = server.latency.is_some() || app.port_pings.contains_key(&server.id);
+    let name = match has_result {
+        _ if is_connected || is_selected => name.bold(),
+        true => name,
+        false => name.dim(),
+    };
+    let start = vec![mark, Span::from(" ")];
+    row(
+        is_selected,
+        table.server(app, server, start, name).spans,
+        width,
+    )
 }
 
 fn draw_empty(f: &mut Frame, area: Rect, title: &str, items: &[(&str, &str)]) {
-    let mut lines = vec![
-        Line::default(),
-        Line::from(format!("   {}", title)),
-        Line::default(),
-    ];
+    let mut lines = vec![Line::from(format!("  {}", title)), Line::default()];
     lines.extend(items.iter().map(|(key, text)| {
         Line::from(vec![
-            Span::from(format!("   {:<9}", key)).cyan(),
-            Span::from(text.to_string()),
+            Span::from(format!("  {:<9}", key)).bold(),
+            Span::from(text.to_string()).dim(),
         ])
     }));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
-fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
-    if app.servers.is_empty() {
+fn draw_empty_list(f: &mut Frame, app: &App, area: Rect) {
+    if app.tab == Tab::Subscriptions {
         let items = [
-            ("Ctrl+V", "paste links or an address from your provider"),
-            ("a", "add a server by hand"),
+            ("Ctrl+V", "paste the address from your provider"),
+            ("a", "add one by hand"),
         ];
-        return draw_empty(f, area, "No servers yet.", &items);
+        return draw_empty(f, area, "No subscriptions yet.", &items);
     }
-    if app.visible.is_empty() {
+    if !app.search.is_empty() {
         return draw_empty(
             f,
             area,
@@ -705,19 +676,17 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
             &[("Esc", "clear the search")],
         );
     }
+    let items = [
+        ("Ctrl+V", "paste links or an address from your provider"),
+        ("a", "add a server by hand"),
+    ];
+    draw_empty(f, area, "No servers yet.", &items);
+}
+
+fn draw_servers(f: &mut Frame, app: &mut App, table: &Table, area: Rect) {
     let [title, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let width = area.width as usize;
-    let (name, right) = match app.sort {
-        SortMode::Default => ("Name, in your own order", "Delay"),
-        SortMode::Name => ("Name, sorted", "Delay"),
-        SortMode::Latency => ("Name", "Delay, fastest first"),
-        SortMode::Speed => ("Name", "Speed, fastest first"),
-        SortMode::Protocol => ("Name, sorted by protocol", "Delay"),
-    };
-    let left = Line::from(Span::from(format!("   {}", name)).dark_gray());
-    let right = Line::from(Span::from(format!("{} ", right)).dark_gray());
-    f.render_widget(sides(left, right, width), title);
-
+    f.render_widget(table.title(app.sort), title);
     let range = app
         .server_cursor
         .window(list.height as usize, app.visible.len());
@@ -725,123 +694,125 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
         .map(|position| {
             let server = &app.servers[app.visible[position]];
             let is_selected = position == app.server_cursor.selected;
-            server_row(app, server, "").line(width, is_selected)
+            server_line(app, table, server, "", is_selected, width)
         })
         .collect();
     f.render_widget(Paragraph::new(lines), list);
 }
 
-fn draw_subscriptions(f: &mut Frame, app: &mut App, area: Rect) {
-    if app.subscriptions.is_empty() {
-        let items = [
-            ("Ctrl+V", "paste the address from your provider"),
-            ("a", "add one by hand"),
-        ];
-        return draw_empty(f, area, "No subscriptions yet.", &items);
-    }
+fn draw_subscriptions(f: &mut Frame, app: &mut App, table: &Table, area: Rect) {
+    let [title, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let width = area.width as usize;
+    f.render_widget(table.title(SortMode::Default), title);
     let range = app
         .sub_cursor
-        .window(area.height as usize, app.sub_tree.len());
+        .window(list.height as usize, app.sub_tree.len());
     let lines: Vec<Line> = range
         .map(|position| {
-            let row = app.sub_tree[position];
+            let tree_row = app.sub_tree[position];
             let is_selected = position == app.sub_cursor.selected;
-            if let Some(index) = row.server {
-                return server_row(app, &app.servers[index], "  ").line(width, is_selected);
+            if let Some(index) = tree_row.server {
+                let server = &app.servers[index];
+                return server_line(app, table, server, "  ", is_selected, width);
             }
-            let sub = &app.subscriptions[row.sub];
+            let sub = &app.subscriptions[tree_row.sub];
             let arrow = if app.is_expanded(&sub.id) {
-                "▾"
+                "▾ "
             } else {
-                "▸"
+                "▸ "
             };
-            ListRow {
-                mark: Span::from(arrow).cyan(),
-                name: format!("{} ({})", sub.remarks, sub.profile_count),
-                right: match (sub.enabled, sub.last_updated) {
-                    (false, _) => "off".to_string(),
-                    (true, Some(at)) => format!("updated {}", ago(at)),
-                    (true, None) => "never updated".to_string(),
-                },
-                color: Color::DarkGray,
-            }
-            .line(width, is_selected)
+            let right = match (sub.enabled, sub.last_updated) {
+                (false, _) => "off".to_string(),
+                (true, Some(at)) => format!("updated {}", ago(at)),
+                (true, None) => "never updated".to_string(),
+            };
+            let count = count_of(sub.profile_count, "server");
+            let room = width.saturating_sub(width_of(&right) + width_of(&count) + 11);
+            let left = Line::from(vec![
+                Span::from(arrow).cyan(),
+                Span::from(pad(&printable(&sub.remarks), room.min(22))).bold(),
+                Span::from(format!("  {}", count)).dim(),
+            ]);
+            let right = Line::from(Span::from(format!("{}  ", right)).dim());
+            row(is_selected, sides(left, right, width - 3).spans, width)
         })
         .collect();
-    f.render_widget(Paragraph::new(lines), area);
+    f.render_widget(Paragraph::new(lines), list);
 }
 
 fn draw_settings(f: &mut Frame, app: &mut App, area: Rect) {
     let width = area.width as usize;
     let is_searching = !app.settings_search.is_empty();
-    let label_width = (width / 2).clamp(20, 36);
+    let label_width = (width / 2).clamp(20, 33);
     let mut lines = Vec::new();
     let mut selected_line = 0;
     if !is_searching {
-        lines.push(Line::from(" Common").bold());
+        lines.push(Line::from("  Common").dim());
     }
     let mut in_group = false;
-    for (i, row) in app.setting_rows().iter().enumerate() {
+    for (i, setting_row) in app.setting_rows().iter().enumerate() {
         let is_selected = i == app.settings_cursor.selected;
-        let text = match row {
+        let spans = match setting_row {
             Row::Group(name) => {
                 if !in_group {
                     lines.push(Line::default());
-                    lines.push(Line::from(" Advanced").bold());
+                    lines.push(Line::from("  Advanced").dim());
                 }
                 in_group = true;
-                let arrow = if app.open_groups.contains(name) {
-                    "▾"
-                } else {
-                    "▸"
-                };
-                format!("{} {}", arrow, name)
+                let is_open = app.open_groups.contains(name);
+                vec![
+                    Span::from(if is_open { "▾ " } else { "▸ " }).dim(),
+                    title_if(is_selected, name.to_string()),
+                ]
             }
             Row::Setting(setting) => {
-                let indent = if in_group { "    " } else { "" };
-                let label = format!("{}{}", indent, setting.label);
+                let indent = if in_group { "    " } else { "  " };
+                let label = pad(&format!("{}{}", indent, setting.label), label_width);
                 let value = printable(&app.setting_value(setting));
-                let room = width.saturating_sub(label_width + 4);
-                if !is_selected {
-                    let value = Span::from(fit(&value, room));
-                    lines.push(Line::from(vec![
-                        Span::from(format!("   {}", pad(&label, label_width))),
-                        match value.content.as_ref() {
-                            "off" | "-" => value.dark_gray(),
-                            _ => value,
-                        },
-                    ]));
-                    continue;
+                let value = Span::from(fit(&value, width.saturating_sub(label_width + 7)));
+                let mut spans = vec![
+                    title_if(is_selected, label),
+                    Span::from("  "),
+                    match value.content.as_ref() {
+                        "off" | "-" => value.dim(),
+                        _ => value,
+                    },
+                ];
+                if is_selected && width >= 110 {
+                    spans.push(Span::from(format!("   {}", setting.path)));
                 }
-                let path = match width >= 110 {
-                    true => format!("   {}", setting.path),
-                    false => String::new(),
-                };
-                format!("{}{}{}", pad(&label, label_width), value, path)
+                spans
             }
         };
         if is_selected {
             selected_line = lines.len();
-            lines.push(bar(&format!(" > {}", text), width));
-        } else {
-            lines.push(Line::from(format!("   {}", text)));
         }
+        lines.push(row(is_selected, spans, width));
     }
     if app.setting_rows().is_empty() {
-        lines.push(Line::from("   No setting matches.").dark_gray());
+        lines.push(Line::from("     No setting matches.").dim());
     }
-    let scroll = (selected_line + 2)
-        .saturating_sub(area.height as usize)
-        .min(lines.len().saturating_sub(area.height as usize));
-    f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), area);
+    let scroll = scroll_to(selected_line, lines.len(), area);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
+}
+
+fn scroll_to(selected: usize, count: usize, area: Rect) -> u16 {
+    let height = area.height as usize;
+    let last = count.saturating_sub(height);
+    (selected + 2).saturating_sub(height).min(last) as u16
 }
 
 fn actions_title(app: &App) -> Line<'static> {
+    let search = printable(&app.action_search);
+    let hint = if search.is_empty() {
+        "type to search"
+    } else {
+        ""
+    };
     Line::from(vec![
-        Span::from(" What do you want to do?   ").bold(),
-        Span::from("type to search: ").dark_gray(),
-        Span::from(format!("{}▏", printable(&app.action_search))).cyan(),
+        Span::from("  What do you want to do?   ").bold(),
+        Span::from(format!("{}▏", search)).cyan(),
+        Span::from(hint).dim(),
     ])
 }
 
@@ -852,27 +823,33 @@ fn draw_actions(f: &mut Frame, app: &App, area: Rect) {
     let mut section = String::new();
     for (i, action) in actions::matching(app).into_iter().enumerate() {
         if action.section != section {
-            lines.push(Line::from(format!(" {}", printable(&action.section))).bold());
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::from(format!("  {}", printable(&action.section))).dim());
             section = action.section.clone();
         }
-        let key = action.key_name();
-        if i == app.action_cursor.selected {
+        let is_selected = i == app.action_cursor.selected;
+        if is_selected {
             selected_line = lines.len();
-            lines.push(bar(&format!(" > {:<8}{}", key, action.text), width));
-        } else {
-            lines.push(Line::from(vec![
-                Span::from(format!("   {:<8}", key)).cyan(),
-                Span::from(action.text),
-            ]));
         }
+        let spans = vec![
+            Span::from(format!("  {:<8}", action.key_name())).bold(),
+            title_if(is_selected, action.text.to_string()),
+        ];
+        lines.push(row(is_selected, spans, width));
     }
     if lines.is_empty() {
-        lines.push(Line::from("   Nothing matches.").dark_gray());
+        lines.push(Line::from("     Nothing matches.").dim());
     }
-    let scroll = (selected_line + 2)
-        .saturating_sub(area.height as usize)
-        .min(lines.len().saturating_sub(area.height as usize));
-    f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), area);
+    // The last line is kept free for the note that there is more
+    let [area, note] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    let scroll = scroll_to(selected_line, lines.len(), area);
+    if lines.len() > (scroll + area.height) as usize {
+        let more = Line::from("↓ more  ").dim().right_aligned();
+        f.render_widget(more, note);
+    }
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
 }
 
 pub fn popup(f: &mut Frame, width: u16, height: u16) -> Rect {
@@ -894,9 +871,7 @@ fn form_height(form: &Form) -> u16 {
 }
 
 fn draw_form(f: &mut Frame, form: &Form, area: Rect, title: &str) {
-    let block = Block::bordered()
-        .title(title.to_string())
-        .border_style(Style::new().cyan());
+    let block = frame(title);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -905,7 +880,7 @@ fn draw_form(f: &mut Frame, form: &Form, area: Rect, title: &str) {
     let mut active_line = 0;
     for (i, field) in form.fields.iter().enumerate() {
         if !field.section.is_empty() {
-            lines.push(Line::from(format!(" {}", field.section)).bold());
+            lines.push(Line::from(format!(" {}", field.section)).dim());
         }
         if i == form.active {
             active_line = lines.len();
@@ -936,31 +911,29 @@ fn form_line<'a>(form: &Form, field: &'a Field, active: bool, width: usize) -> L
     let label = format!(" {:<LABEL_WIDTH$}", field.label);
     if active {
         Line::from(vec![
-            Span::from(label).cyan().bold(),
-            Span::from(value).reversed(),
+            Span::from(label).bold(),
+            Span::from(value).style(selected_style()),
         ])
     } else {
-        Line::from(vec![Span::from(label), Span::from(value).yellow()])
+        Line::from(vec![Span::from(label).dim(), Span::from(value)])
     }
 }
 
 fn draw_updates(f: &mut Frame, app: &App, area: Rect) {
+    let width = area.width as usize;
     let mut lines = Vec::new();
     for (i, component) in COMPONENTS.into_iter().enumerate() {
         let state = &app.components[component as usize];
-        let selected = i == app.component_cursor.selected;
-        let name = format!(" {} {}", if selected { ">" } else { " " }, component.name());
-        lines.push(if selected {
-            Line::from(name).cyan().bold()
-        } else {
-            Line::from(name).bold()
-        });
+        let is_selected = i == app.component_cursor.selected;
+        let name = Span::from(format!("  {}", component.name())).bold();
+        lines.push(row(is_selected, vec![name], width));
 
         let installed = match &state.installed {
-            Some(version) => Span::from(version.clone()).green(),
-            None => Span::from("not installed, i installs it").red(),
+            Some(version) => Span::from(version.clone()),
+            None => Span::from("not installed, i installs it").yellow(),
         };
-        lines.push(Line::from(vec![Span::from("     Installed  "), installed]));
+        let field = |name: &str| Span::from(format!("     {:<12}", name)).dim();
+        lines.push(Line::from(vec![field("Installed"), installed]));
 
         let up_to_date = match (&state.installed, &state.available) {
             (Some(installed), Some(available)) => {
@@ -970,42 +943,59 @@ fn draw_updates(f: &mut Frame, app: &App, area: Rect) {
         };
         let status = match (&state.progress, &state.available) {
             (Some(progress), _) => Span::from(progress.clone()).yellow(),
-            (None, Some(_)) if up_to_date => Span::from("up to date").green(),
+            (None, Some(_)) if up_to_date => Span::from("up to date"),
             (None, Some(version)) => Span::from(format!("{} available", version)).yellow(),
-            (None, None) => Span::from("u looks for new versions").dark_gray(),
+            (None, None) => Span::from("u looks for new versions").dim(),
         };
-        lines.push(Line::from(vec![Span::from("     Status     "), status]));
+        lines.push(Line::from(vec![field("Status"), status]));
         lines.push(Line::default());
     }
     f.render_widget(Paragraph::new(lines), area);
 }
 
+/// What the built-in rulesets do, because the top bar only says their name.
+fn route_note(ruleset: &RoutingRuleset) -> &'static str {
+    match header::ruleset_name(ruleset).as_str() {
+        _ if !RoutingRuleset::presets().contains(ruleset) => "",
+        "China" => "Chinese sites open without the server",
+        "Iran" => "Iranian sites open without the server",
+        "Russia" => "Russian sites open without the server",
+        _ => "every site goes through the server",
+    }
+}
+
 fn draw_rulesets(f: &mut Frame, app: &App) {
-    let area = popup(f, 50, app.rulesets.len() as u16 + 2);
+    let area = popup(f, 64, app.rulesets.len() as u16 + 2);
+    let width = area.width.saturating_sub(2) as usize;
     let lines: Vec<Line> = app
         .rulesets
         .iter()
         .enumerate()
         .map(|(i, ruleset)| {
-            let active = ruleset.id == app.config.routing.active_ruleset;
-            let line = Line::from(format!(
-                " {} {}",
-                if active { "●" } else { " " },
-                ruleset.remarks
-            ));
-            if i == app.ruleset_cursor.selected {
-                line.cyan().reversed()
-            } else {
-                line
-            }
+            let is_selected = i == app.ruleset_cursor.selected;
+            let is_active = ruleset.id == app.config.routing.active_ruleset;
+            let note = route_note(ruleset);
+            let name_width = if note.is_empty() { width - 6 } else { 14 };
+            let name = pad(&header::ruleset_name(ruleset), name_width);
+            let spans = vec![
+                Span::from(if is_active { "● " } else { "  " }).green(),
+                title_if(is_selected, name),
+                Span::from(note).dim(),
+            ];
+            row(is_selected, spans, width)
         })
         .collect();
     let scroll = (app.ruleset_cursor.selected + 3).saturating_sub(area.height as usize);
-    let block = Block::bordered()
-        .title(" Route: which sites go direct ")
-        .cyan();
-    let list = Paragraph::new(lines).block(block);
+    let list = Paragraph::new(lines).block(frame(" Route "));
     f.render_widget(list.scroll((scroll as u16, 0)), area);
+}
+
+/// Border of everything that opens over the list.
+pub fn frame(title: &str) -> Block<'static> {
+    Block::bordered()
+        .title(title.to_string())
+        .border_style(Style::new().dark_gray())
+        .title_style(Style::new().fg(Color::Reset).bold())
 }
 
 fn draw_qr(f: &mut Frame, title: &str, qr: &str) {
@@ -1015,7 +1005,7 @@ fn draw_qr(f: &mut Frame, title: &str, qr: &str) {
     if width > screen.width || height > screen.height {
         let area = popup(f, 60, 4);
         let text = format!("The code needs {} columns and {} lines.", width, height);
-        let block = Block::bordered().title(" Terminal too small ");
+        let block = frame(" Terminal too small ");
         f.render_widget(Paragraph::new(text).block(block), area);
         return;
     }
@@ -1033,6 +1023,8 @@ fn draw_qr(f: &mut Frame, title: &str, qr: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::profile::ConfigType;
+    use ratatui::backend::TestBackend;
 
     #[test]
     fn long_names_lose_their_middle() {
@@ -1055,5 +1047,85 @@ mod tests {
         let line = keys(&items, 20).to_string();
         assert!(line.contains("? all") && line.contains("q close"), "{line}");
         assert!(keys(&items, 80).to_string().contains("f fastest"));
+    }
+
+    fn app() -> App {
+        let mut app = App::empty(Default::default());
+        for (name, delay) in [("Frankfurt 1", 42), ("Amsterdam 2", 640), ("Paris 3", 0)] {
+            let address = format!("{}.example.net", name.to_lowercase().replace(' ', "-"));
+            let mut server = ProfileItem::new(ConfigType::VLESS, address, 443);
+            server.remarks = name.to_string();
+            server.latency = (delay > 0).then_some(delay);
+            app.servers.push(server);
+        }
+        app.update_visible();
+        app
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let line = |cells: &[ratatui::buffer::Cell]| {
+            let text: String = cells.iter().map(|c| c.symbol()).collect();
+            text.trim_end().to_string()
+        };
+        buffer.content.chunks(width as usize).map(line).collect()
+    }
+
+    #[test]
+    fn the_full_window_has_everything_in_its_place() {
+        let mut app = app();
+        let lines = screen(&mut app, 96, 28);
+        let bar = lines.iter().position(|l| l.contains("Not connected"));
+        assert_eq!(bar, Some(2), "{lines:#?}");
+        assert!(lines[1].contains("Custom port 10808"));
+        assert!(lines[2].contains("──   route"));
+        assert!(lines[3].contains("TUN off"));
+        assert!(lines[5].starts_with("  Servers   Subscriptions"));
+        assert!(lines[6].starts_with("  ▔▔▔▔▔▔▔") && lines[7].contains("Delay ↑"));
+        assert!(lines[8].starts_with(" ›   Frankfurt 1") && lines[8].ends_with("42 ms"));
+        assert!(lines[9].ends_with("slow 640 ms") && lines[10].ends_with("not tested"));
+        assert!(lines[27].starts_with("  Enter connect") && lines[27].ends_with("q close"));
+    }
+
+    #[test]
+    fn small_windows_keep_name_and_delay() {
+        for (width, height) in [(80, 24), (60, 24), (40, 14)] {
+            let lines = screen(&mut app(), width, height);
+            let row = lines.iter().find(|l| l.contains('›'));
+            let row = row.unwrap_or_else(|| panic!("{lines:#?}"));
+            assert!(
+                row.contains("Frankfurt 1") && row.ends_with("42 ms"),
+                "{row}"
+            );
+            assert!(lines.last().unwrap().contains("q close"));
+        }
+    }
+
+    #[test]
+    fn every_view_fits_into_any_window() {
+        let modes = [
+            Mode::Normal,
+            Mode::Search,
+            Mode::Rulesets,
+            Mode::Actions,
+            Mode::Log,
+        ];
+        for tab in [
+            Tab::Servers,
+            Tab::Subscriptions,
+            Tab::Settings,
+            Tab::Update,
+            Tab::Help,
+        ] {
+            for mode in &modes {
+                for (width, height) in [(20, 10), (60, 22), (96, 28), (200, 60)] {
+                    let mut app = app();
+                    (app.tab, app.mode) = (tab, mode.clone());
+                    screen(&mut app, width, height);
+                }
+            }
+        }
     }
 }

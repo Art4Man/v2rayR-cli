@@ -81,15 +81,15 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let input = app.start.input.replace(['\n', '\r'], " ");
     let text = format!("{}{}", input, if app.start.is_running { "" } else { "▏" });
     let mut lines = vec![
-        Line::from(" Welcome to v2rayR").bold(),
+        Line::from("  Welcome to v2rayR").bold(),
         Line::default(),
-        Line::from(" Paste the link or address from your provider or a friend and press Enter."),
+        Line::from("  Paste the link or address from your provider or a friend and press Enter."),
         Line::default(),
         Line::from(format!("  ┌{}┐", "─".repeat(width))),
         Line::from(format!("  │{}│", pad(&fit_end(&text, width), width))),
         Line::from(format!("  └{}┘", "─".repeat(width))),
         Line::default(),
-        Line::from(" The rest runs by itself:").dark_gray(),
+        Line::from("  The rest runs by itself:").dim(),
         Line::default(),
     ];
     let count = app.servers.len();
@@ -125,27 +125,24 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     ];
     for (number, text) in (1..).zip(steps) {
         let mark = match number {
-            n if n < step => Span::from("   ✓ ").green(),
-            n if n == step => Span::from("   … ").yellow(),
-            _ => Span::from("   · ").dark_gray(),
+            n if n < step => Span::from("  ✓ ").green(),
+            n if n == step => Span::from("  … ").yellow(),
+            _ => Span::from("  · ").dim(),
         };
         lines.push(Line::from(vec![mark, Span::from(text)]));
     }
     lines.push(Line::default());
     for (title, text) in [
         (
-            " If the address is blocked:",
+            "  If the address is blocked:",
             " paste a server link instead (vless://, vmess://...).",
         ),
         (
-            " If the core cannot be downloaded:",
+            "  If the core cannot be downloaded:",
             " ask a friend for the \"offline\" archive.",
         ),
     ] {
-        lines.push(Line::from(vec![
-            Span::from(title).dark_gray(),
-            Span::from(text),
-        ]));
+        lines.push(Line::from(vec![Span::from(title).dim(), Span::from(text)]));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }

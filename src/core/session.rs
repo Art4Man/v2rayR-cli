@@ -73,6 +73,7 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
         "auto_switch",
         "auto_update",
         "auto_update_geo",
+        "columns",
     ] {
         json["general"][live].take();
     }
