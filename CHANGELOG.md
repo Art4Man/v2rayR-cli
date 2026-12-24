@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2026-12-24
 
 ### Added
 
@@ -21,6 +21,8 @@
 ### Fixed
 
 - sing-box: rules with `!` in front of an address work, and the domain strategy `IPIfNonMatch` only looks up a site when no other rule matches it, as with Xray.
+- `server prune` tests servers that failed a second time before it removes them, so that one lost connection does not cost a working server. Servers that a route uses are kept too, also by `X` in the terminal app.
+- Linux: rules for programs are no longer missed now and then. Such routes use sing-box, because Xray sometimes cannot tell which program a connection belongs to. Servers that need Xray get a warning.
 
 ## 0.4.2 - 2026-12-24
 
