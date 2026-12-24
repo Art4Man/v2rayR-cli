@@ -286,12 +286,15 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     let tested = results.len();
     storage::save_latencies(&speed_test::by_id(&servers, results), true)?;
 
-    if !untested.is_empty() {
-        say!("Not tested, so they are kept:");
+    let report_untested = |untested: &[(&ProfileItem, String)]| {
+        if !untested.is_empty() {
+            say!("Not tested, so they are kept:");
+        }
         for (server, reason) in untested {
             say!("  {}: {}", printable(&server.label()), reason);
         }
-    }
+    };
+    report_untested(&untested);
     let Some((_, index)) = fastest else {
         bail!("No server answered, so none is removed. This computer may be offline");
     };
@@ -315,6 +318,11 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         if !results.iter().any(|(i, r)| *i == 0 && r.is_ok()) {
             bail!("The network went down during the test, so no server is removed");
         }
+        let untested = results.iter().filter_map(|(i, r)| match r {
+            Err(e) if !e.is_no_answer() => Some((&again[*i], e.to_string())),
+            _ => None,
+        });
+        report_untested(&untested.collect::<Vec<_>>());
         let results = speed_test::by_id(&again, results);
         let gone = |r: &TestResult| r.as_ref().is_err_and(Failure::is_no_answer);
         dead.retain(|s| results.iter().any(|(id, r)| *id == s.id && gone(r)));

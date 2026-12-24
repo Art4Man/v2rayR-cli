@@ -1033,11 +1033,11 @@ fn many_servers_get_their_own_results() {
     };
     assert!(average("fast") + 200 < average("slow"));
 
-    env.ok(&["server", "prune", "--yes"]);
+    let output = env.ok(&["server", "prune", "--yes"]);
     let left = servers(&env);
     let is_dead = |s: &&Value| s["remarks"].as_str().unwrap().starts_with("dead");
     // The active server always stays
-    assert!(left.iter().filter(is_dead).count() <= 1);
+    assert!(left.iter().filter(is_dead).count() <= 1, "{output}");
     assert!(left.len() >= 161, "{}", left.len());
 
     #[cfg(unix)]
