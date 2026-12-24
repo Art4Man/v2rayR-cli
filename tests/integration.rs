@@ -474,6 +474,18 @@ fn test_routing_manage_rulesets() {
     fails(home, &["routing", "rename", "Empty", "Mine"]);
     ok(home, &["routing", "rename", "Empty", "Work"]);
 
+    let edit = ["routing", "edit", "Work", "--final"];
+    fails(home, &[&edit[..], &["nowhere"]].concat());
+    ok(home, &[&edit[..], &["block"]].concat());
+    fails(home, &["routing", "edit", "Work", "--domain-strategy", "x"]);
+    let copy = ["routing", "create", "Copy", "--copy-from", "Work"];
+    let strategy = ["--domain-strategy", "IPOnDemand"];
+    ok(home, &[&copy[..], &strategy].concat());
+    let json = ok(home, &["routing", "show", "Copy", "--output", "json"]);
+    let copy: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(copy["final_outbound"], "block");
+    assert_eq!(copy["domain_strategy"], "IPOnDemand");
+
     ok(home, &["routing", "set", "Work"]);
     let error = fails(home, &["routing", "delete", "Work"]);
     assert!(error.contains("active"), "{error}");
@@ -563,14 +575,14 @@ fn test_routing_import_and_export() {
 
     let v2rayn = r#"[
         {"remarks": "udp443", "outboundTag": "block", "port": "443", "network": "udp"},
-        {"outboundTag": "direct", "process": ["curl"], "domain": ["domain:a.com"]},
+        {"outboundTag": "direct", "process": ["xray/"], "domain": ["domain:a.com"]},
         {"port": "0-65535", "outboundTag": "proxy"}
     ]"#;
     let file = format!("{home}/v2rayn.json");
     std::fs::write(&file, v2rayn).unwrap();
     let output = run_with_home(home, &["routing", "import", &file]);
     let warnings = String::from_utf8_lossy(&output.stderr);
-    assert!(warnings.contains("curl"), "{warnings}");
+    assert!(warnings.contains("xray/"), "{warnings}");
     let imported = rules(home, "v2rayn");
     let enabled: Vec<bool> = imported.iter().map(|r| r["enabled"] == true).collect();
     assert_eq!(enabled, [true, false, true]);

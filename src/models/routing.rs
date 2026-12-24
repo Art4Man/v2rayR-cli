@@ -1,8 +1,11 @@
+use crate::models::app_config::DOMAIN_STRATEGIES;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 pub const OUTBOUNDS: &[&str] = &["proxy", "direct", "block"];
+/// The ports where connections come in: SOCKS, HTTP, and the one for other devices.
+const INBOUNDS: &[&str] = &["socks", "http", "lan"];
 /// What the cores can recognise. They accept any word here, but others never match.
 const PROTOCOLS: &[&str] = &[
     "http",
@@ -21,7 +24,17 @@ const PROTOCOLS: &[&str] = &[
 pub struct RoutingRuleset {
     pub id: String,
     pub remarks: String,
+    /// Where traffic goes that no rule matches
+    #[serde(default = "proxy")]
+    pub final_outbound: String,
+    /// Used instead of the general setting
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_strategy: Option<String>,
     pub rules: Vec<RoutingRule>,
+}
+
+fn proxy() -> String {
+    "proxy".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +52,11 @@ pub struct RoutingRule {
     pub protocol: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// Program names, paths, or folders ending with a slash
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<Vec<String>>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -57,6 +75,8 @@ impl RoutingRule {
             port: None,
             protocol: None,
             network: None,
+            process: None,
+            inbound: None,
             enabled: true,
         }
     }
@@ -67,6 +87,8 @@ impl RoutingRule {
             || self.port.is_some()
             || self.protocol.is_some()
             || self.network.is_some()
+            || self.process.is_some()
+            || self.inbound.is_some()
     }
 
     /// The conditions as one line of text.
@@ -83,6 +105,8 @@ impl RoutingRule {
             text("port", &self.port),
             list("proto", &self.protocol),
             text("net", &self.network),
+            list("program", &self.process),
+            list("from", &self.inbound),
         ]
         .into_iter()
         .flatten()
@@ -92,21 +116,17 @@ impl RoutingRule {
 
     /// Finds mistakes that would only show up when the core refuses to start, or never.
     pub fn validate(&self) -> Result<()> {
-        if !OUTBOUNDS.contains(&self.outbound_tag.as_str()) {
-            bail!(
-                "Invalid outbound tag '{}'. Must be one of: {}",
-                self.outbound_tag,
-                OUTBOUNDS.join(", ")
-            );
-        }
+        check_outbound(&self.outbound_tag)?;
         ensure!(
             self.has_condition(),
-            "A rule needs at least one of domain, IP, port, protocol or network"
+            "A rule needs at least one of domain, IP, port, protocol, network, program or inbound"
         );
         let lists = [
             ("domain", &self.domain),
             ("IP", &self.ip),
             ("protocol", &self.protocol),
+            ("program", &self.process),
+            ("inbound", &self.inbound),
         ];
         for (name, list) in lists {
             let is_empty = |l: &Vec<String>| l.is_empty() || l.iter().any(|v| v.trim().is_empty());
@@ -137,6 +157,23 @@ impl RoutingRule {
                 );
             }
         }
+        for program in self.process.iter().flatten() {
+            // Shorthands of Xray for itself, which v2rayr never sends through its own ports
+            ensure!(
+                !matches!(program.as_str(), "self/" | "xray/"),
+                "'{}' is not supported. Use the name of a program",
+                program
+            );
+        }
+        for inbound in self.inbound.iter().flatten() {
+            if !INBOUNDS.contains(&inbound.as_str()) {
+                bail!(
+                    "Invalid inbound '{}'. Valid: {}",
+                    inbound,
+                    INBOUNDS.join(", ")
+                );
+            }
+        }
         for network in self.network.iter().flat_map(|n| n.split(',')) {
             if !matches!(network.trim(), "tcp" | "udp") {
                 bail!("Invalid network '{}'. Valid: tcp, udp", network);
@@ -144,6 +181,17 @@ impl RoutingRule {
         }
         Ok(())
     }
+}
+
+fn check_outbound(tag: &str) -> Result<()> {
+    if !OUTBOUNDS.contains(&tag) {
+        bail!(
+            "Invalid outbound tag '{}'. Must be one of: {}",
+            tag,
+            OUTBOUNDS.join(", ")
+        );
+    }
+    Ok(())
 }
 
 fn check_domain(domain: &str) -> Result<()> {
@@ -188,6 +236,30 @@ fn check_ip(ip: &str) -> Result<()> {
 }
 
 impl RoutingRuleset {
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: String::new(),
+            remarks: name.to_string(),
+            final_outbound: proxy(),
+            domain_strategy: None,
+            rules: Vec::new(),
+        }
+    }
+
+    /// Checks everything but the rules.
+    pub fn validate(&self) -> Result<()> {
+        check_outbound(&self.final_outbound)?;
+        if let Some(strategy) = &self.domain_strategy {
+            ensure!(
+                DOMAIN_STRATEGIES.contains(&strategy.as_str()),
+                "Invalid domain strategy '{}'. Valid: {}",
+                strategy,
+                DOMAIN_STRATEGIES.join(", ")
+            );
+        }
+        Ok(())
+    }
+
     pub fn presets() -> [Self; 4] {
         [
             Self::bypass("default-bypass-cn", "Bypass China", "cn", "cn"),
@@ -206,7 +278,6 @@ impl RoutingRuleset {
         let private = "geoip:private".to_string();
         Self {
             id: id.to_string(),
-            remarks: remarks.to_string(),
             rules: vec![
                 RoutingRule {
                     domain: Some(vec![format!("geosite:{}", geosite)]),
@@ -221,17 +292,18 @@ impl RoutingRuleset {
                     ..RoutingRule::new("block")
                 },
             ],
+            ..Self::new(remarks)
         }
     }
 
     pub fn default_global() -> Self {
         Self {
             id: "default-global".to_string(),
-            remarks: "Global Proxy".to_string(),
             rules: vec![RoutingRule {
                 ip: Some(vec!["geoip:private".to_string()]),
                 ..RoutingRule::new("direct")
             }],
+            ..Self::new("Global Proxy")
         }
     }
 }
@@ -258,6 +330,8 @@ mod tests {
             ("port", "80,1000-2000,0-65535"),
             ("protocol", "http,bittorrent"),
             ("network", "tcp,udp"),
+            ("process", "curl,/usr/bin/ssh,/Applications/Mail.app/"),
+            ("inbound", "socks,lan"),
         ] {
             check(field, value).unwrap_or_else(|e| panic!("{field}={value}: {e:#}"));
         }

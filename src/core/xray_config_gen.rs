@@ -120,6 +120,7 @@ fn push_node(
 fn build_dns(plan: &Plan, config: &AppConfig) -> Value {
     let mut servers = Vec::new();
     let direct_domains: Vec<&String> = plan
+        .route
         .rules
         .iter()
         .filter(|r| r.outbound_tag == "direct")
@@ -191,15 +192,16 @@ fn build_inbounds(config: &AppConfig) -> Value {
 }
 
 fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
-    let to_proxy = |rule: &mut Value| {
-        if plan.is_group() {
-            rule["balancerTag"] = json!("proxy");
-        } else {
-            rule["outboundTag"] = json!("proxy");
-        }
+    let send_to = |rule: &mut Value, tag: &str| {
+        let key = match tag == "proxy" && plan.is_group() {
+            true => "balancerTag",
+            false => "outboundTag",
+        };
+        rule[key] = json!(tag);
     };
 
     let mut rules: Vec<Value> = plan
+        .route
         .rules
         .iter()
         .map(|r| {
@@ -219,22 +221,36 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
             if let Some(v) = &r.network {
                 rule["network"] = json!(v);
             }
-            if r.outbound_tag == "proxy" {
-                to_proxy(&mut rule);
-            } else {
-                rule["outboundTag"] = json!(r.outbound_tag);
+            if let Some(v) = &r.process {
+                // Xray wants forward slashes on Windows too
+                let paths = v.iter().map(|p| match cfg!(windows) {
+                    true => p.replace('\\', "/"),
+                    false => p.clone(),
+                });
+                rule["process"] = paths.collect();
             }
+            if let Some(v) = &r.inbound {
+                rule["inboundTag"] = json!(v);
+            }
+            send_to(&mut rule, &r.outbound_tag);
             rule
         })
         .collect();
 
-    let mut routing = json!({ "domainStrategy": config.routing.domain_strategy });
+    let route = &plan.route;
+    // The first outbound, which gets the rest, is a single member of a group
+    let is_default = route.last == "proxy" && !plan.is_group();
+    if config.routing.routing_mode != RoutingMode::Direct && !is_default {
+        // IPIfNonMatch only looks up addresses if no rule matches the name, as this one must
+        let mut rest = match route.domain_strategy.as_str() {
+            "IPIfNonMatch" => json!({ "ip": ["0.0.0.0/0", "::/0"] }),
+            _ => json!({ "network": "tcp,udp" }),
+        };
+        send_to(&mut rest, &route.last);
+        rules.push(rest);
+    }
+    let mut routing = json!({ "domainStrategy": route.domain_strategy });
     if plan.is_group() {
-        if config.routing.routing_mode != RoutingMode::Direct {
-            let mut rest = json!({ "network": "tcp,udp" });
-            to_proxy(&mut rest);
-            rules.push(rest);
-        }
         routing["balancers"] = json!([{
             "tag": "proxy",
             "selector": ["proxy-"],

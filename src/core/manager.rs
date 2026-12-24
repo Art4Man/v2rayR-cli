@@ -118,6 +118,11 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         warnings.push(format!("The old system proxy was not cleared: {:#}", e));
     }
 
+    if config.general.tun_mode && plan.route.rules.iter().any(|r| r.process.is_some()) {
+        // To the core, everything in the tunnel comes from the program that runs it
+        warnings.push("Rules for programs have no effect in TUN mode".to_string());
+    }
+
     let config_path = config_path(core);
     write_config(&config_path, &core_config)?;
 

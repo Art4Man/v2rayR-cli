@@ -12,7 +12,8 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Paragraph, Row, Table};
 
 pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
-    let count = app.rulesets.len();
+    // The last row makes a new route
+    let count = app.rulesets.len() + 1;
     match key.code {
         KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.paste_clipboard()
@@ -20,14 +21,14 @@ pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
         KeyCode::Down | KeyCode::Char('j') => app.ruleset_cursor.step(1, count),
         KeyCode::Up | KeyCode::Char('k') => app.ruleset_cursor.step(-1, count),
-        KeyCode::Enter => app.choose_ruleset(),
-        KeyCode::Char('e') => {
-            app.rule_cursor = Default::default();
-            app.mode = Mode::Rules;
-        }
         KeyCode::Char('a') => app.name_ruleset(None, true),
+        KeyCode::Enter if app.open_ruleset().is_none() => app.name_ruleset(None, true),
+        KeyCode::Enter => app.choose_ruleset(),
+        KeyCode::Char('e') if app.open_ruleset().is_some() => app.open_rules(),
         KeyCode::Char('c') => app.name_ruleset(app.open_ruleset().cloned(), true),
-        KeyCode::Char('n') => app.name_ruleset(app.open_ruleset().cloned(), false),
+        KeyCode::Char('n') if app.open_ruleset().is_some() => {
+            app.name_ruleset(app.open_ruleset().cloned(), false)
+        }
         KeyCode::Char('x') | KeyCode::Delete => app.ask_delete_ruleset(),
         _ => {}
     }
@@ -65,6 +66,16 @@ impl App {
         self.rulesets.get(self.ruleset_cursor.selected)
     }
 
+    pub fn new_route(&mut self) {
+        self.open_rulesets();
+        self.name_ruleset(None, true);
+    }
+
+    fn open_rules(&mut self) {
+        self.rule_cursor = Default::default();
+        self.mode = Mode::Rules;
+    }
+
     fn selected_rule(&self) -> Option<&RoutingRule> {
         self.open_ruleset()?.rules.get(self.rule_cursor.selected)
     }
@@ -85,11 +96,7 @@ impl App {
     /// Asks for the name of a new ruleset, of a copy, or a new name for `ruleset`.
     fn name_ruleset(&mut self, ruleset: Option<RoutingRuleset>, is_new: bool) {
         let copy_from = ruleset.as_ref().map(|r| r.id.clone()).filter(|_| is_new);
-        let mut ruleset = ruleset.unwrap_or(RoutingRuleset {
-            id: String::new(),
-            remarks: String::new(),
-            rules: Vec::new(),
-        });
+        let mut ruleset = ruleset.unwrap_or(RoutingRuleset::new(""));
         if copy_from.is_some() {
             ruleset.remarks += " copy";
         }
@@ -146,12 +153,12 @@ impl App {
     /// Changes the rules of the open ruleset, unless another program did so since they were
     /// read: positions would then point to other rules.
     fn change_rules(&mut self, change: impl FnOnce(&mut Vec<RoutingRule>)) -> Result<()> {
-        let seen = self.open_ruleset().context("No ruleset selected")?;
+        let seen = self.open_ruleset().context("No route selected")?;
         let id = seen.id.clone();
         let result = routing::modify(&id, |stored| {
             ensure!(
                 stored == seen,
-                "Another program changed this ruleset, look at it again"
+                "Another program changed this route, look at it again"
             );
             change(&mut stored.rules);
             Ok(())
@@ -217,17 +224,30 @@ impl App {
         let Target::Ruleset { ruleset, copy_from } = &form.target else {
             return Ok(());
         };
-        let mut ruleset = ruleset.clone();
-        form.apply(&mut ruleset)?;
-        if form.is_new {
-            ruleset = routing::create(&ruleset.remarks, copy_from.as_deref())?;
+        let id = if form.is_new {
+            let change = |new: &mut RoutingRuleset| form.apply(new);
+            routing::create(&ruleset.remarks, copy_from.as_deref(), change)?.id
         } else {
-            routing::rename(&ruleset.id, &ruleset.remarks)?;
-        }
+            routing::edit(&ruleset.id, |stored| form.apply(stored))?;
+            ruleset.id.clone()
+        };
         self.reload_rulesets()?;
-        let position = self.rulesets.iter().position(|r| r.id == ruleset.id);
+        let position = self.rulesets.iter().position(|r| r.id == id);
         self.ruleset_cursor.selected = position.unwrap_or(0);
-        self.notify(format!("Saved '{}'", ruleset.remarks));
+        let Some(saved) = self.open_ruleset() else {
+            return Ok(());
+        };
+        let name = saved.remarks.clone();
+        let is_changed = saved.final_outbound != ruleset.final_outbound
+            || saved.domain_strategy != ruleset.domain_strategy;
+        if form.is_new {
+            self.open_rules();
+            self.notify(format!("Saved '{}'. Now add its rules with a", name));
+        } else if is_changed && id == self.config.routing.active_ruleset {
+            self.reconnect("Route changed");
+        } else {
+            self.notify(format!("Saved '{}'", name));
+        }
         Ok(())
     }
 
@@ -248,6 +268,15 @@ impl App {
     }
 }
 
+/// What happens to traffic without a rule.
+pub fn rest_text(ruleset: &RoutingRuleset) -> &'static str {
+    match ruleset.final_outbound.as_str() {
+        "direct" => "goes direct",
+        "block" => "is blocked",
+        _ => "uses the server",
+    }
+}
+
 pub fn draw_rules(f: &mut Frame, app: &mut App) {
     let Some(ruleset) = app.rulesets.get(app.ruleset_cursor.selected) else {
         return;
@@ -258,7 +287,8 @@ pub fn draw_rules(f: &mut Frame, app: &mut App) {
     let area = popup(f, 100, height);
     let block = frame(&format!(" {} ", ruleset_name(ruleset)));
     if ruleset.rules.is_empty() {
-        let text = Paragraph::new(" No rules yet, everything goes through the proxy. a adds one");
+        let rest = rest_text(ruleset);
+        let text = Paragraph::new(format!(" No rules yet, everything {rest}. a adds one"));
         f.render_widget(text.block(block), area);
         return;
     }

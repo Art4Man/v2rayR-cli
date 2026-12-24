@@ -67,7 +67,7 @@ v2rayr ip       # the address that sites see
 
 ## 4. Choose your route
 
-The default ruleset sends Chinese sites directly and everything else through the server. If you are somewhere else, choose another one:
+The default route sends Chinese sites directly and everything else through the server. If you are somewhere else, choose another one:
 
 ```sh
 v2rayr routing list
@@ -75,7 +75,7 @@ v2rayr routing set default-bypass-iran
 v2rayr reconnect
 ```
 
-In the terminal interface, press `R`.
+In the terminal interface, press `R`. You can also [make your own route](guides/routing.md#make-your-own-route).
 
 ## 5. Disconnect
 

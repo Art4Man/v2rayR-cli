@@ -2,6 +2,17 @@
 
 ## 0.4.2 - 2026-12-24
 
+### Added
+
+- Your own routes are easy to find: `R` has a line "New route", and `+` starts one right away. After the name you go on to its rules.
+- A route says where everything without a rule goes (server, direct or blocked) and can have its own domain strategy. In the shell: `routing create` and `routing edit` with `--final` and `--domain-strategy`.
+- Rules can match programs (`--process`) and the port the traffic comes in at (`--inbound`). Rules for programs do not work in TUN mode.
+- These parts are now taken over when you import rules from v2rayN.
+
+### Changed
+
+- The terminal app says "route" everywhere, not "ruleset" in some places.
+
 ### Fixed
 
 - Updates tab: `i` during a download puts the next one in line, and it installs by itself. One that fails does not stop the rest.

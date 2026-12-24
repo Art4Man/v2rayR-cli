@@ -16,7 +16,16 @@ pub struct Node {
 pub struct Plan {
     pub core: CoreType,
     pub nodes: Vec<Node>,
+    pub route: Route,
+}
+
+/// The rules in use, and what goes for the rest.
+#[derive(Debug, Clone)]
+pub struct Route {
     pub rules: Vec<RoutingRule>,
+    /// Where traffic goes that no rule matches
+    pub last: String,
+    pub domain_strategy: String,
 }
 
 impl Plan {
@@ -56,13 +65,16 @@ pub fn build(profile: &ProfileItem, config: &AppConfig) -> Result<Plan> {
     Ok(Plan {
         core,
         nodes,
-        rules: active_rules(config)?,
+        route: active_route(config)?,
     })
 }
 
-pub fn active_rules(config: &AppConfig) -> Result<Vec<RoutingRule>> {
-    let ruleset = match config.routing.routing_mode {
-        RoutingMode::Direct => return Ok(Vec::new()),
+pub fn active_route(config: &AppConfig) -> Result<Route> {
+    let route = match config.routing.routing_mode {
+        RoutingMode::Direct => RoutingRuleset {
+            final_outbound: "direct".to_string(),
+            ..RoutingRuleset::new("")
+        },
         RoutingMode::Global => RoutingRuleset::default_global(),
         RoutingMode::Rule => storage::load_routing_rulesets()?
             .into_iter()
@@ -74,7 +86,12 @@ pub fn active_rules(config: &AppConfig) -> Result<Vec<RoutingRule>> {
                 )
             })?,
     };
-    Ok(ruleset.rules.into_iter().filter(|r| r.enabled).collect())
+    let general = || config.routing.domain_strategy.clone();
+    Ok(Route {
+        rules: route.rules.into_iter().filter(|r| r.enabled).collect(),
+        last: route.final_outbound,
+        domain_strategy: route.domain_strategy.unwrap_or_else(general),
+    })
 }
 
 pub fn group_members<'a>(group: &ProfileItem, servers: &'a [ProfileItem]) -> Vec<&'a ProfileItem> {

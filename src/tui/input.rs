@@ -163,6 +163,7 @@ pub fn handle_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Char('t') => app.toggle_tun(),
         KeyCode::Char('S') => app.toggle_system_proxy(),
         KeyCode::Char('R') => app.open_rulesets(),
+        KeyCode::Char('+') => app.new_route(),
         KeyCode::Char('1') => app.set_routing_mode(RoutingMode::Rule),
         KeyCode::Char('2') => app.set_routing_mode(RoutingMode::Global),
         KeyCode::Char('3') => app.set_routing_mode(RoutingMode::Direct),

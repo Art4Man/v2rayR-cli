@@ -330,8 +330,14 @@ pub fn all(app: &App) -> Vec<Action> {
     add(
         &section,
         key('R'),
-        "Route: which sites go direct",
+        "Route: which sites go direct, choose or edit",
         "v2rayr routing set <ruleset>",
+    );
+    add(
+        &section,
+        key('+'),
+        "New route with your own rules",
+        "v2rayr routing create <name>",
     );
     add(
         &section,

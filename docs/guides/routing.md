@@ -6,7 +6,7 @@ Routing decides for every connection whether it goes through the server, directl
 
 | Mode | Key | Effect |
 |---|---|---|
-| `rule` | `1` | The active ruleset decides |
+| `rule` | `1` | The active route decides |
 | `global` | `2` | Everything goes through the server |
 | `direct` | `3` | Nothing goes through the server |
 
@@ -15,13 +15,13 @@ v2rayr config set routing.routing_mode global
 v2rayr reconnect
 ```
 
-## Rulesets
+## Routes
 
-A ruleset is a list of rules, checked from top to bottom.
+A route is a list of rules, checked from top to bottom. The commands call it a ruleset.
 
 - **The first rule that matches decides.** Its outbound is `proxy`, `direct` or `block`.
 - **All conditions of a rule must match.** Within one condition, one value is enough.
-- **What matches no rule goes through the server.**
+- **What matches no rule goes through the server**, unless the route says something else.
 
 These come with v2rayr:
 
@@ -39,9 +39,18 @@ v2rayr reconnect
 
 You can change the built-in ones. Deleting one brings its original rules back.
 
-## Write your own rules
+## Make your own route
 
-This example starts with the rules for Iran, sends a company's sites directly and blocks BitTorrent:
+In the terminal interface:
+
+1. Press `+`, or `R` and choose **New route**.
+2. Type a name. Choose where everything without a rule goes: through the server (`proxy`), `direct` or `block`. `F2` saves.
+3. The rules of the new route open. Press `a` for each one. Fill in one or more conditions and choose where matching traffic goes.
+4. `Esc` goes back to the routes, `Enter` uses the new one.
+
+Later, `R` and `e` opens the rules again, and `n` the name and settings. `c` copies a route, also a built-in one. Changes to the active route are applied when you leave it.
+
+In the shell, this example starts with the rules for Iran, sends a company's sites directly and blocks BitTorrent:
 
 ```sh
 v2rayr routing create Work --copy-from default-bypass-iran
@@ -63,7 +72,16 @@ v2rayr routing rule-disable 0 --ruleset Work
 v2rayr routing rule-rm 0 --ruleset Work
 ```
 
-In the terminal interface, press `R`, select a ruleset and press `e`. Changes to the active ruleset are applied when you leave it.
+This one opens everything directly, except one site and one program:
+
+```sh
+v2rayr routing create "Only some" --final direct
+v2rayr routing rule-add --ruleset "Only some" --outbound proxy --domain domain:example.com
+v2rayr routing rule-add --ruleset "Only some" --outbound proxy --process firefox
+v2rayr routing edit "Only some" --domain-strategy IPIfNonMatch
+```
+
+The connection test of v2rayr follows the route as well. If a route blocks everything else, the top bar shows `No traffic` until a rule lets the test address through: `--outbound proxy --domain full:www.google.com`, or the one you set in `ping.http_ping_url`. If it sends the rest directly, the test says nothing about the server.
 
 ### Conditions
 
@@ -74,6 +92,11 @@ In the terminal interface, press `R`, select a ruleset and press `e`. Changes to
 | `--port` | Ports and ranges | `80,443,1000-2000` |
 | `--protocol` | Protocols found by sniffing | `http,tls,quic,bittorrent` |
 | `--network` | `tcp`, `udp` | `udp` |
+| `--process` | Programs on this computer: name, full path, or a folder with `/` at the end. Upper and lower case count | `curl,/usr/bin/ssh` |
+| `--inbound` | The port the traffic comes in at: `socks`, `http`, or `lan` for other devices that log in | `lan` |
+
+> [!WARNING]
+> Rules for programs have no effect in TUN mode, because all traffic then reaches the core from the program that runs the tunnel. `connect` warns about it.
 
 ### Domain patterns
 
@@ -90,7 +113,7 @@ In the terminal interface, press `R`, select a ruleset and press `e`. Changes to
 
 ### Sites, addresses and the domain strategy
 
-Programs usually ask for a site by its name. `routing.domain_strategy` decides whether rules with addresses (`--ip`) then apply too:
+Programs usually ask for a site by its name. `routing.domain_strategy` decides whether rules with addresses (`--ip`) then apply too. A route can have its own value:
 
 | Value | Effect |
 |---|---|
@@ -106,7 +129,9 @@ In v2rayN, export the rules of a ruleset to the clipboard. In v2rayr, press `R` 
 v2rayr routing import --clipboard --name "From v2rayN"
 ```
 
-- Rules that need something v2rayr does not have, such as a process name or a certain server as outbound, are imported but turned off, and listed.
+- Name, domain strategy, the outbound for everything else, and all conditions are taken over.
+- Rules that need something v2rayr does not have are imported but turned off, and listed. That is a certain server as outbound, a rule only for DNS, and inbounds other than `socks`.
+- Left out are the separate domain strategy for sing-box, a rule file for sing-box, the icon, and the address for updating the rules. `routing import <address>` loads such a list once.
 - Up to version 8.0.4, v2rayN applies a rule with both sites and addresses when *either* matches. Such a rule becomes two rules, so that it keeps its effect.
 
 `routing import` also reads a file or an address. `routing export` writes a ruleset as JSON.

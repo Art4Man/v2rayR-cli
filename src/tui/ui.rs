@@ -528,10 +528,10 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
         (Mode::Rulesets, _) => &[
             ("Enter", "use"),
             ("e", "rules"),
-            ("a", "new"),
-            ("Ctrl+V", "import"),
+            ("a", "new route"),
+            ("n", "name, settings"),
             ("c", "copy"),
-            ("n", "rename"),
+            ("Ctrl+V", "import"),
             ("x", "delete"),
             ("Esc", "close"),
         ],
@@ -1013,21 +1013,25 @@ fn draw_updates(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-/// What the built-in rulesets do, because the top bar only says their name.
-fn route_note(ruleset: &RoutingRuleset) -> &'static str {
-    match header::ruleset_name(ruleset).as_str() {
-        _ if !RoutingRuleset::presets().contains(ruleset) => "",
+/// What a route does, because the top bar only says its name.
+fn route_note(ruleset: &RoutingRuleset) -> String {
+    let note = match header::ruleset_name(ruleset).as_str() {
+        _ if !RoutingRuleset::presets().contains(ruleset) => {
+            let rules = count_of(ruleset.rules.len(), "rule");
+            return format!("{}, the rest {}", rules, routing::rest_text(ruleset));
+        }
         "China" => "Chinese sites open without the server",
         "Iran" => "Iranian sites open without the server",
         "Russia" => "Russian sites open without the server",
         _ => "every site goes through the server",
-    }
+    };
+    note.to_string()
 }
 
 fn draw_rulesets(f: &mut Frame, app: &App) {
-    let area = popup(f, 64, app.rulesets.len() as u16 + 2);
+    let area = popup(f, 70, app.rulesets.len() as u16 + 3);
     let width = area.width.saturating_sub(2) as usize;
-    let lines: Vec<Line> = app
+    let mut lines: Vec<Line> = app
         .rulesets
         .iter()
         .enumerate()
@@ -1035,8 +1039,7 @@ fn draw_rulesets(f: &mut Frame, app: &App) {
             let is_selected = i == app.ruleset_cursor.selected;
             let is_active = ruleset.id == app.config.routing.active_ruleset;
             let note = route_note(ruleset);
-            let name_width = if note.is_empty() { width - 6 } else { 14 };
-            let name = pad(&header::ruleset_name(ruleset), name_width);
+            let name = pad(&header::ruleset_name(ruleset), 22);
             let spans = vec![
                 Span::from(if is_active { "● " } else { "  " }).green(),
                 title_if(is_selected, name),
@@ -1045,6 +1048,13 @@ fn draw_rulesets(f: &mut Frame, app: &App) {
             row(is_selected, spans, width)
         })
         .collect();
+    let is_selected = app.ruleset_cursor.selected == app.rulesets.len();
+    let spans = vec![
+        Span::from("+ ").green(),
+        title_if(is_selected, pad("New route", 22)),
+        Span::from("with your own rules").dim(),
+    ];
+    lines.push(row(is_selected, spans, width));
     let scroll = (app.ruleset_cursor.selected + 3).saturating_sub(area.height as usize);
     let list = Paragraph::new(lines).block(frame(" Route "));
     f.render_widget(list.scroll((scroll as u16, 0)), area);

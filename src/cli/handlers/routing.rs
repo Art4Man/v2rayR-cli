@@ -1,4 +1,4 @@
-use crate::cli::app::{RoutingCommands, RuleFields};
+use crate::cli::app::{RoutingCommands, RuleFields, RulesetFields};
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::routing::{RoutingRule, RoutingRuleset};
@@ -33,8 +33,13 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             output::print_routing_rulesets(&rulesets, &config.routing.active_ruleset, format);
         }
 
-        RoutingCommands::Create { name, copy_from } => {
-            let ruleset = routing::create(&name, copy_from.as_deref())?;
+        RoutingCommands::Create {
+            name,
+            copy_from,
+            fields,
+        } => {
+            let change = |ruleset: &mut RoutingRuleset| set_ruleset_fields(ruleset, &fields);
+            let ruleset = routing::create(&name, copy_from.as_deref(), change)?;
             say!(
                 "Created ruleset '{}' ({}) with {} rules",
                 ruleset.remarks,
@@ -43,9 +48,17 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
             );
         }
 
+        RoutingCommands::Edit { ruleset, fields } => {
+            let old = routing::edit(&ruleset, |r| set_ruleset_fields(r, &fields))?;
+            say!("Changed ruleset '{}'", old.remarks);
+        }
+
         RoutingCommands::Rename { ruleset, name } => {
-            let old = routing::rename(&ruleset, &name)?;
-            say!("Renamed ruleset '{}' to '{}'", old, name.trim());
+            let old = routing::edit(&ruleset, |r| {
+                r.remarks = name.clone();
+                Ok(())
+            })?;
+            say!("Renamed ruleset '{}' to '{}'", old.remarks, name.trim());
         }
 
         RoutingCommands::Delete { ruleset } => {
@@ -201,6 +214,18 @@ fn modify<R>(
     routing::modify(&query, change)
 }
 
+fn set_ruleset_fields(ruleset: &mut RoutingRuleset, new: &RulesetFields) -> Result<()> {
+    for (path, value) in [
+        ("final_outbound", &new.final_outbound),
+        ("domain_strategy", &new.domain_strategy),
+    ] {
+        if let Some(value) = value {
+            fields::set(ruleset, path, value.trim())?;
+        }
+    }
+    Ok(())
+}
+
 fn set_fields(rule: &mut RoutingRule, new: &RuleFields) -> Result<()> {
     for (path, value) in [
         ("remarks", &new.name),
@@ -209,6 +234,8 @@ fn set_fields(rule: &mut RoutingRule, new: &RuleFields) -> Result<()> {
         ("port", &new.port),
         ("protocol", &new.protocol),
         ("network", &new.network),
+        ("process", &new.process),
+        ("inbound", &new.inbound),
     ] {
         if let Some(value) = value {
             fields::set(rule, path, value.trim())?;

@@ -59,7 +59,7 @@ pub const COMMON: &[Setting] = &[
     setting("Switch if a server dies", "general.auto_switch", BOOL,
         "Switch server when it stops answering. May connect you to another country."),
     setting("Route", ROUTE, NO_CHOICE,
-        "Which sites go through the server and which go direct."),
+        "Which sites go through the server and which go direct. Enter shows all, and makes your own."),
     setting("Port for apps (SOCKS)", "inbound.socks_port", NO_CHOICE,
         "Programs you set up by hand use the address 127.0.0.1 and this port."),
     setting("Port for apps (HTTP)", "inbound.http_port", NO_CHOICE,

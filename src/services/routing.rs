@@ -79,9 +79,9 @@ pub fn activate(query: &str) -> Result<(RoutingRuleset, Option<&'static str>)> {
 }
 
 fn check_name(rulesets: &[RoutingRuleset], name: &str) -> Result<()> {
-    ensure!(!name.is_empty(), "A ruleset needs a name");
+    ensure!(!name.is_empty(), "A route needs a name");
     if rulesets.iter().any(|r| r.id == name || r.remarks == name) {
-        bail!("There is already a ruleset '{}'", name);
+        bail!("There is already a route '{}'", name);
     }
     Ok(())
 }
@@ -90,37 +90,43 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Creates an empty ruleset, or a copy of the one given by `copy_from`.
-pub fn create(name: &str, copy_from: Option<&str>) -> Result<RoutingRuleset> {
+/// Creates a ruleset with the settings made by `change`, empty or as a copy of `copy_from`.
+pub fn create(
+    name: &str,
+    copy_from: Option<&str>,
+    change: impl FnOnce(&mut RoutingRuleset) -> Result<()>,
+) -> Result<RoutingRuleset> {
     storage::modify_routing_rulesets(|rulesets| {
-        let name = name.trim();
-        check_name(rulesets, name)?;
-        let rules = match copy_from {
-            Some(query) => rulesets[position(rulesets, query)?].rules.clone(),
-            None => Vec::new(),
+        let mut ruleset = match copy_from {
+            Some(query) => rulesets[position(rulesets, query)?].clone(),
+            None => RoutingRuleset::new(""),
         };
-        let ruleset = RoutingRuleset {
-            id: new_id(),
-            remarks: name.to_string(),
-            rules,
-        };
+        ruleset.id = new_id();
+        ruleset.remarks = name.to_string();
+        change(&mut ruleset)?;
+        ruleset.remarks = ruleset.remarks.trim().to_string();
+        check_name(rulesets, &ruleset.remarks)?;
+        ruleset.validate()?;
         rulesets.push(ruleset.clone());
         Ok(ruleset)
     })
 }
 
-/// Returns the old name.
-pub fn rename(query: &str, name: &str) -> Result<String> {
+/// Changes the name or the settings of a ruleset. Returns it as it was before.
+pub fn edit(
+    query: &str,
+    change: impl FnOnce(&mut RoutingRuleset) -> Result<()>,
+) -> Result<RoutingRuleset> {
     storage::modify_routing_rulesets(|rulesets| {
-        let name = name.trim();
         let index = position(rulesets, query)?;
-        if rulesets[index].remarks != name {
-            check_name(rulesets, name)?;
+        let mut ruleset = rulesets[index].clone();
+        change(&mut ruleset)?;
+        ruleset.remarks = ruleset.remarks.trim().to_string();
+        if rulesets[index].remarks != ruleset.remarks {
+            check_name(rulesets, &ruleset.remarks)?;
         }
-        Ok(std::mem::replace(
-            &mut rulesets[index].remarks,
-            name.to_string(),
-        ))
+        ruleset.validate()?;
+        Ok(std::mem::replace(&mut rulesets[index], ruleset))
     })
 }
 
@@ -134,7 +140,7 @@ pub fn delete(query: &str) -> Result<RoutingRuleset> {
     storage::modify_routing_rulesets(|rulesets| {
         let index = position(rulesets, query)?;
         if rulesets[index].id == storage::load_config()?.routing.active_ruleset {
-            bail!("The active ruleset cannot be deleted. Choose another one first");
+            bail!("The active route cannot be deleted. Choose another one first");
         }
         let deleted = rulesets.remove(index);
         if let Some(preset) = RoutingRuleset::presets()
@@ -242,7 +248,7 @@ fn parse_ruleset(
     let mut fields = fields(value).context("Expected a ruleset or a list of rules")?;
     let mut text = |key: &str| Some(fields.remove(key)?.as_str()?.to_string());
     let (remarks, strategy) = (text("remarks"), text("domainstrategy"));
-    let last = text("finaloutboundtag").filter(|tag| tag != "proxy");
+    let last = text("finaloutboundtag").or_else(|| text("finaloutbound"));
     let rules = match fields.remove("rules").or(fields.remove("ruleset")) {
         // v2rayN stores the list as text inside its routing settings
         Some(Value::String(text)) => serde_json::from_str(&text)?,
@@ -250,17 +256,29 @@ fn parse_ruleset(
         None => Value::Null,
     };
     let rules = rules.as_array().filter(|r| !r.is_empty());
-    let mut rules = rules.context("There are no rules in it")?.clone();
-    if let Some(tag) = last {
-        rules.push(serde_json::json!({ "outboundTag": tag, "network": "tcp,udp" }));
-    }
+    let rules = rules.context("There are no rules in it")?;
 
     let mut warnings = Vec::new();
+    let mut ruleset = RoutingRuleset {
+        id: new_id(),
+        ..RoutingRuleset::new(remarks.as_deref().unwrap_or(name))
+    };
+    if let Some(tag) = last {
+        ruleset.final_outbound = tag;
+        if ruleset.validate().is_err() {
+            warnings.push(format!(
+                "Everything without a rule goes to '{}' there. Here it goes through the server",
+                ruleset.final_outbound
+            ));
+            ruleset.final_outbound = "proxy".to_string();
+        }
+    }
     if let Some(strategy) = strategy {
-        warnings.push(format!(
-            "The domain strategy {} applies to all rulesets here and was not changed. Set it with: v2rayr config set routing.domain_strategy {}",
-            strategy, strategy
-        ));
+        ruleset.domain_strategy = Some(strategy);
+        if let Err(e) = ruleset.validate() {
+            warnings.push(format!("{:#}. The general setting is used", e));
+            ruleset.domain_strategy = None;
+        }
     }
     let mut parsed = Vec::new();
     let mut read = Vec::new();
@@ -296,14 +314,8 @@ fn parse_ruleset(
         }
         parsed.push(rule);
     }
-    Ok(Import {
-        ruleset: RoutingRuleset {
-            id: new_id(),
-            remarks: remarks.unwrap_or_else(|| name.to_string()),
-            rules: parsed,
-        },
-        warnings,
-    })
+    ruleset.rules = parsed;
+    Ok(Import { ruleset, warnings })
 }
 
 fn split(rule: RoutingRule) -> [RoutingRule; 2] {
@@ -385,6 +397,19 @@ fn parse_rule(value: &Value) -> Result<(RoutingRule, Vec<String>)> {
                 rule.network = text;
                 rule.network.is_some()
             }
+            "process" => {
+                rule.process = list(&value);
+                rule.process.is_some()
+            }
+            "inbound" => {
+                rule.inbound = list(&value);
+                rule.inbound.is_some()
+            }
+            // v2rayN has one port for SOCKS and HTTP, and calls it socks
+            "inboundtag" if value == serde_json::json!(["socks"]) => {
+                rule.inbound = Some(vec!["socks".to_string(), "http".to_string()]);
+                true
+            }
             // 0 and 1 are for routing, 2 is only for DNS
             "ruletype" => matches!(text.as_deref(), Some("0" | "1" | "ALL" | "Routing")),
             _ => false,
@@ -430,27 +455,29 @@ mod tests {
             {"Id":"1","Port":"443","Network":"udp","OutboundTag":"block","Remarks":"udp443","RuleType":null},
             {"outboundTag":"direct","domain":["#note","regexp:^a{1<COMMA>2}$"],"enabled":true},
             {"outboundTag":"direct","ip":["geoip:ir"],"enabled":false},
-            {"outboundTag":"direct","process":["curl"],"domain":["domain:a.com"],"remarks":"p"},
-            {"outboundTag":"proxy","inboundTag":["socks"],"port":"80"},
+            {"outboundTag":"direct","process":["xray/"],"domain":["domain:a.com"],"remarks":"p"},
+            {"outboundTag":"proxy","inboundTag":["socks2"],"port":"80"},
             {"outboundTag":"My server","domain":["domain:a.com"]},
             {"outboundTag":"direct","domain":["domain:a.com"],"ruleType":2},
             {"outboundTag":"direct","domain":["#only a note"]},
             {"port":"1-99999"},
-            {"outboundtag":"direct","inboundTag":[],"process":null}
+            {"outboundtag":"direct","inboundTag":[],"process":null},
+            {"outboundTag":"direct","inboundTag":["socks"],"process":["curl"]}
         ]"##,
         );
         let rules = &import.ruleset.rules;
         let enabled: Vec<bool> = rules.iter().map(|r| r.enabled).collect();
         let expected = [
-            true, true, false, false, false, false, false, false, false, true,
+            true, true, false, false, false, false, false, false, false, true, true,
         ];
         assert_eq!(enabled, expected);
         assert_eq!(import.warnings.len(), 6, "{:?}", import.warnings);
         assert_eq!(rules[0].remarks.as_deref(), Some("udp443"));
         assert_eq!(rules[1].domain, Some(vec!["regexp:^a{1,2}$".to_string()]));
         assert_eq!(rules[2].remarks, None);
-        assert!(import.warnings[0].contains("curl"));
-        assert!(rules[3].remarks.as_ref().unwrap().contains("curl"));
+        assert!(import.warnings[0].contains("xray/"));
+        assert!(rules[3].remarks.as_ref().unwrap().contains("xray/"));
+        assert_eq!(rules[10].summary(), "program:curl from:socks,http");
         assert_eq!(rules[9].outbound_tag, "direct");
         assert_eq!(rules[9].network.as_deref(), Some("tcp,udp"));
     }
@@ -462,10 +489,13 @@ mod tests {
             "RuleSet":"[{\"outboundTag\":\"proxy\",\"domain\":[\"geosite:google\"]}]"}"#,
         );
         assert_eq!(import.ruleset.remarks, "RU");
-        assert_eq!(import.warnings.len(), 1);
-        let last = import.ruleset.rules.last().unwrap();
-        assert_eq!(last.outbound_tag, "direct");
-        assert_eq!(last.network.as_deref(), Some("tcp,udp"));
+        assert!(import.warnings.is_empty());
+        assert_eq!(import.ruleset.final_outbound, "direct");
+        let strategy = import.ruleset.domain_strategy.as_deref();
+        assert_eq!(strategy, Some("IPOnDemand"));
+        let again = parse_one(&serde_json::to_string(&import.ruleset).unwrap());
+        assert_eq!(again.ruleset.final_outbound, "direct");
+        assert_eq!(again.ruleset.domain_strategy.as_deref(), strategy);
         for text in ["{}", "[]", "[1]", "nope", r#"{"rules":"x"}"#] {
             assert!(parse(text, "x", RoutingRule::validate).is_err(), "{text}");
         }

@@ -225,12 +225,17 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
         }
         OutputFormat::Table => {
             say!("Ruleset: {} ({})", ruleset.remarks, ruleset.id);
+            say!("Everything else: {}", ruleset.final_outbound);
+            if let Some(strategy) = &ruleset.domain_strategy {
+                say!("Domain strategy: {}", strategy);
+            }
             say!();
 
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
             table.set_header(vec![
-                "#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Enabled", "Name",
+                "#", "Outbound", "Domain", "IP", "Port", "Protocol", "Network", "Program",
+                "Inbound", "Enabled", "Name",
             ]);
 
             for (i, rule) in ruleset.rules.iter().enumerate() {
@@ -254,6 +259,16 @@ pub fn print_routing_ruleset(ruleset: &RoutingRuleset, format: &OutputFormat) {
                         .map(|p| p.join(", "))
                         .unwrap_or_else(|| "-".to_string()),
                     rule.network.as_deref().unwrap_or("-"),
+                    &rule
+                        .process
+                        .as_ref()
+                        .map(|p| p.join(", "))
+                        .unwrap_or_else(|| "-".to_string()),
+                    &rule
+                        .inbound
+                        .as_ref()
+                        .map(|i| i.join(", "))
+                        .unwrap_or_else(|| "-".to_string()),
                     if rule.enabled { "yes" } else { "no" },
                     rule.remarks.as_deref().unwrap_or("-"),
                 ]);

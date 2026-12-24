@@ -82,6 +82,13 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
             .iter()
             .find(|r| r.id == config.routing.active_ruleset);
         json["rules"] = serde_json::to_value(active.map(|r| &r.rules)).unwrap_or_default();
+        // Only when set, so that connections of older versions do not look outdated
+        if let Some(route) = active.filter(|r| r.final_outbound != "proxy") {
+            json["routing"]["final"] = route.final_outbound.clone().into();
+        }
+        if let Some(strategy) = active.and_then(|r| r.domain_strategy.clone()) {
+            json["routing"]["domain_strategy"] = strategy.into();
+        }
     }
     json
 }

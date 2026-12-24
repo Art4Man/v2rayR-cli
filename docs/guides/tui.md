@@ -17,7 +17,7 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `Custom port 10808` | Only programs that you set to this port use the connection |
 | `System port 10808` | Browsers and most apps use it too. `S` changes this |
 | `TUN on` | Every program uses the connection. `t` changes this |
-| `route China` | The route in use. `R` lists all and says what they do |
+| `route China` | The route in use. `R` lists all, says what they do, and makes new ones |
 
 ## Keys
 
@@ -40,7 +40,7 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `f` | Test the marked servers, or all shown ones, and connect to the fastest. In a group of your own: always use its fastest server |
 | `S` / `t` | System proxy / TUN mode |
 | `1` `2` `3` | Route: by rules, everything through the server, everything direct |
-| `R` | Choose and edit rulesets |
+| `R` / `+` | Choose and edit routes / make [your own route](routing.md#make-your-own-route) |
 | `Ctrl+P` / `i` | Test this connection / show the address that sites see |
 | `l` / `L` | Log below the list / on the whole screen |
 

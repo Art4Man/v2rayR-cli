@@ -537,6 +537,18 @@ pub enum RoutingCommands {
         /// Start with the rules of this ruleset (ID or name)
         #[arg(long)]
         copy_from: Option<String>,
+
+        #[command(flatten)]
+        fields: RulesetFields,
+    },
+
+    /// Change the settings of a ruleset
+    Edit {
+        /// Ruleset ID or name
+        ruleset: String,
+
+        #[command(flatten)]
+        fields: RulesetFields,
     },
 
     /// Rename a ruleset
@@ -667,6 +679,17 @@ pub enum RoutingCommands {
 }
 
 #[derive(clap::Args)]
+pub struct RulesetFields {
+    /// Where traffic goes that no rule matches: proxy, direct, or block
+    #[arg(long = "final")]
+    pub final_outbound: Option<String>,
+
+    /// Domain strategy of this ruleset, an empty value uses the general setting
+    #[arg(long)]
+    pub domain_strategy: Option<String>,
+}
+
+#[derive(clap::Args)]
 pub struct RuleFields {
     /// Name of the rule
     #[arg(long)]
@@ -691,6 +714,14 @@ pub struct RuleFields {
     /// Network filter (tcp, udp, tcp,udp)
     #[arg(long)]
     pub network: Option<String>,
+
+    /// Programs (comma-separated): names, paths, or folders ending with a slash. Not with TUN
+    #[arg(long)]
+    pub process: Option<String>,
+
+    /// Ports the traffic comes in at (comma-separated): socks, http, lan
+    #[arg(long)]
+    pub inbound: Option<String>,
 }
 
 #[derive(Subcommand)]

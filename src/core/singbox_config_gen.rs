@@ -35,8 +35,8 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     if config.inbound.sniffing {
         rules.push(json!({ "action": "sniff" }));
     }
-    let mut resolve = config.routing.domain_strategy != "AsIs";
-    for rule in &plan.rules {
+    let mut resolve = plan.route.domain_strategy != "AsIs";
+    for rule in &plan.route.rules {
         if resolve && rule.ip.is_some() {
             rules.push(json!({ "action": "resolve" }));
             resolve = false;
@@ -44,10 +44,13 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
         rules.push(build_rule(rule, &mut rule_sets)?);
     }
 
-    let last = if config.routing.routing_mode == RoutingMode::Direct {
-        "direct"
-    } else {
-        "proxy"
+    let last = match plan.route.last.as_str() {
+        "block" => {
+            // There is no outbound for this
+            rules.push(json!({ "network": ["tcp", "udp"], "action": "reject" }));
+            "direct"
+        }
+        last => last,
     };
     let mut sb = json!({
         "log": build_log(config),
@@ -299,7 +302,12 @@ fn build_dns(plan: &Plan, config: &AppConfig, rule_sets: &mut RuleSets) -> Resul
     if !domains.is_empty() {
         rules.push(json!({ "domain": domains, "server": "direct-dns" }));
     }
-    for rule in plan.rules.iter().filter(|r| r.outbound_tag == "direct") {
+    for rule in plan
+        .route
+        .rules
+        .iter()
+        .filter(|r| r.outbound_tag == "direct")
+    {
         if let Some(domains) = &rule.domain {
             let mut matcher = domain_matcher(domains, rule_sets)?;
             matcher["server"] = json!("direct-dns");
@@ -418,6 +426,43 @@ fn ip_matcher(ips: &[String], rule_sets: &mut RuleSets) -> Result<Value> {
     Ok(rule)
 }
 
+/// Names, paths and folders as Xray understands them. sing-box wants all kinds inside one rule
+/// to match, but one is enough.
+fn process_matcher(programs: &[String]) -> Value {
+    let mut kinds: Vec<Value> = Vec::new();
+    let is_path = |p: &&String| p.contains(['/', '\\']);
+    let (paths, names): (Vec<&String>, Vec<&String>) = programs.iter().partition(is_path);
+    if !names.is_empty() {
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let names = names
+            .iter()
+            .map(|n| format!("{}{}", n.trim_end_matches(suffix), suffix));
+        kinds.push(json!({ "process_name": names.collect::<Vec<_>>() }));
+    }
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for path in paths {
+        let path = match cfg!(windows) {
+            true => path.replace('/', "\\"),
+            false => path.clone(),
+        };
+        match path.ends_with(['/', '\\']) {
+            true => folders.push(format!("^{}", regex::escape(&path))),
+            false => files.push(path),
+        }
+    }
+    if !files.is_empty() {
+        kinds.push(json!({ "process_path": files }));
+    }
+    if !folders.is_empty() {
+        kinds.push(json!({ "process_path_regex": folders }));
+    }
+    match kinds.len() {
+        1 => kinds.remove(0),
+        _ => json!({ "type": "logical", "mode": "or", "rules": kinds }),
+    }
+}
+
 fn build_rule(rule: &RoutingRule, rule_sets: &mut RuleSets) -> Result<Value> {
     let mut parts = Vec::new();
     if let Some(domains) = &rule.domain {
@@ -444,8 +489,15 @@ fn build_rule(rule: &RoutingRule, rule_sets: &mut RuleSets) -> Result<Value> {
     if let Some(network) = &rule.network {
         other["network"] = json!(network.split(',').map(str::trim).collect::<Vec<_>>());
     }
+    if let Some(inbounds) = &rule.inbound {
+        let tags = inbounds.iter().map(|tag| format!("{}-in", tag));
+        other["inbound"] = tags.collect();
+    }
     if other != json!({}) {
         parts.push(other);
+    }
+    if let Some(programs) = &rule.process {
+        parts.push(process_matcher(programs));
     }
 
     // sing-box ORs domain and IP conditions inside one rule while xray ANDs them
@@ -764,14 +816,10 @@ mod tests {
     #[test]
     fn rules_follow_xray_semantics() {
         let rule = RoutingRule {
-            remarks: None,
-            outbound_tag: "block".into(),
             domain: Some(vec!["domain:a.com".into(), "plain".into()]),
             ip: Some(vec!["10.0.0.0/8".into(), "geoip:private".into()]),
             port: Some("53,1000-2000".into()),
-            protocol: None,
-            network: None,
-            enabled: true,
+            ..RoutingRule::new("block")
         };
         let out = build_rule(&rule, &mut RuleSets::default()).unwrap();
         assert_eq!(out["mode"], "and");
@@ -780,5 +828,24 @@ mod tests {
         assert_eq!(out["rules"][0]["domain_keyword"], json!(["plain"]));
         assert_eq!(out["rules"][1]["ip_is_private"], true);
         assert_eq!(out["rules"][2]["port_range"], json!(["1000:2000"]));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn one_program_is_enough() {
+        let programs = ["curl", "/usr/bin/ssh", "/Applications/A.app/"];
+        let rule = RoutingRule {
+            process: Some(programs.map(String::from).to_vec()),
+            inbound: Some(vec!["lan".into()]),
+            ..RoutingRule::new("direct")
+        };
+        let out = build_rule(&rule, &mut RuleSets::default()).unwrap();
+        assert_eq!(out["rules"][0]["inbound"], json!(["lan-in"]));
+        let program = &out["rules"][1];
+        assert_eq!(program["mode"], "or");
+        assert_eq!(program["rules"][0]["process_name"], json!(["curl"]));
+        assert_eq!(program["rules"][1]["process_path"], json!(["/usr/bin/ssh"]));
+        let folder = json!(["^/Applications/A\\.app/"]);
+        assert_eq!(program["rules"][2]["process_path_regex"], folder);
     }
 }

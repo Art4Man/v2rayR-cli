@@ -16,7 +16,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Import and export**: share links, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
 - **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy, quota and expiry date
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
-- **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), own rulesets, import from v2rayN
+- **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), own routes with rules for sites, addresses, ports and programs, import from v2rayN
 - **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
 - **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core, and can switch to another server when one dies
 - **System proxy**: macOS, Windows, GNOME and KDE

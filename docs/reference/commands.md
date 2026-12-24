@@ -568,6 +568,22 @@ v2rayr routing create [OPTIONS] <NAME>
 |---|---|
 | `<NAME>` | Name of the new ruleset |
 | `--copy-from <COPY_FROM>` | Start with the rules of this ruleset (ID or name) |
+| `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, or block |
+| `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
+
+### v2rayr routing edit
+
+Change the settings of a ruleset.
+
+```sh
+v2rayr routing edit [OPTIONS] <RULESET>
+```
+
+| Argument | Description |
+|---|---|
+| `<RULESET>` | Ruleset ID or name |
+| `--final <FINAL_OUTBOUND>` | Where traffic goes that no rule matches: proxy, direct, or block |
+| `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
 
 ### v2rayr routing rename
 
@@ -639,6 +655,8 @@ v2rayr routing rule-add [OPTIONS] --outbound <OUTBOUND>
 | `--port <PORT>` | Port or port range (e.g. "80,443" or "1000-2000") |
 | `--protocol <PROTOCOL>` | Protocol filter (comma-separated, e.g. "http,bittorrent") |
 | `--network <NETWORK>` | Network filter (tcp, udp, tcp,udp) |
+| `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash. Not with TUN |
+| `--inbound <INBOUND>` | Ports the traffic comes in at (comma-separated): socks, http, lan |
 | `--at <AT>` | Index of the new rule (default: at the end). The first matching rule wins |
 | `--ruleset <RULESET>` | Ruleset ID or name (default: the active one) |
 
@@ -660,6 +678,8 @@ v2rayr routing rule-edit [OPTIONS] <INDEX>
 | `--port <PORT>` | Port or port range (e.g. "80,443" or "1000-2000") |
 | `--protocol <PROTOCOL>` | Protocol filter (comma-separated, e.g. "http,bittorrent") |
 | `--network <NETWORK>` | Network filter (tcp, udp, tcp,udp) |
+| `--process <PROCESS>` | Programs (comma-separated): names, paths, or folders ending with a slash. Not with TUN |
+| `--inbound <INBOUND>` | Ports the traffic comes in at (comma-separated): socks, http, lan |
 | `--ruleset <RULESET>` | Ruleset ID or name (default: the active one) |
 
 ### v2rayr routing rule-move

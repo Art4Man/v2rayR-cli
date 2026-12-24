@@ -1342,7 +1342,7 @@ impl App {
         let (_, dns) = routing::activate(&ruleset.id)?;
         self.config = storage::load_config()?;
         let dns = dns.map_or(String::new(), |dns| format!(", direct DNS: {}", dns));
-        self.reconnect(&format!("Ruleset: {}{}", ruleset.remarks, dns));
+        self.reconnect(&format!("Route: {}{}", ruleset.remarks, dns));
         Ok(())
     }
 

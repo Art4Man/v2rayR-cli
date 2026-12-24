@@ -1,4 +1,4 @@
-use crate::core::plan::{self, Plan};
+use crate::core::plan::{self, Plan, Route};
 use crate::core::{manager, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, PingConfig};
 use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem};
@@ -288,7 +288,11 @@ fn probe_plan(server: &ProfileItem, stored: &[ProfileItem], config: &AppConfig) 
     let plan = Plan {
         core,
         nodes,
-        rules: Vec::new(),
+        route: Route {
+            rules: Vec::new(),
+            last: "proxy".to_string(),
+            domain_strategy: "AsIs".to_string(),
+        },
     };
     probe_config(core, &[(plan.clone(), 1)], config)?;
     Ok(plan)

@@ -82,7 +82,12 @@ const SUBSCRIPTION: &[Row] = &[
     ("", "Enabled", "enabled", BOOL),
 ];
 
-const RULESET: &[Row] = &[("", "Name", "remarks", NO_CHOICE)];
+const RULESET: &[Row] = &[
+    ("", "Name", "remarks", NO_CHOICE),
+    ("", "Everything else", "final_outbound", OUTBOUNDS),
+    ("", "Domain strategy", "domain_strategy", ROUTE_STRATEGIES),
+];
+const ROUTE_STRATEGIES: Choices = &["", "AsIs", "IPIfNonMatch", "IPOnDemand"];
 
 const RULE: &[Row] = &[
     ("", "Name", "remarks", NO_CHOICE),
@@ -93,6 +98,8 @@ const RULE: &[Row] = &[
     ("", "Ports", "port", NO_CHOICE),
     ("", "Protocols", "protocol", NO_CHOICE),
     ("", "Network (tcp, udp)", "network", NO_CHOICE),
+    ("", "Programs (not in TUN)", "process", NO_CHOICE),
+    ("", "In: socks, http, lan", "inbound", NO_CHOICE),
 ];
 
 fn server_rows(config_type: &ConfigType) -> Vec<Row> {
@@ -258,9 +265,9 @@ impl Form {
     pub fn ruleset(ruleset: RoutingRuleset, copy_from: Option<String>, is_new: bool) -> Self {
         let fields = build_fields(&ruleset, RULESET);
         let title = match (is_new, &copy_from) {
-            (true, None) => "New Ruleset",
-            (true, Some(_)) => "Copy Ruleset",
-            (false, _) => "Rename Ruleset",
+            (true, None) => "New Route",
+            (true, Some(_)) => "Copy Route",
+            (false, _) => "Route Settings",
         };
         Self::new(
             title,
@@ -473,6 +480,16 @@ mod tests {
         for (_, _, path, choices) in SUBSCRIPTION {
             let sample = choices.last().copied().unwrap_or("5");
             fields::set(&mut sub, path, sample).unwrap();
+        }
+        for (_, _, path, choices) in RULESET {
+            let sample = choices.last().copied().unwrap_or("5");
+            let mut route = RoutingRuleset::new("");
+            fields::set(&mut route, path, sample).unwrap();
+            route.validate().unwrap();
+        }
+        for (_, _, path, choices) in RULE {
+            let sample = choices.last().copied().unwrap_or("5");
+            fields::set(&mut RoutingRule::new("direct"), path, sample).unwrap();
         }
     }
 

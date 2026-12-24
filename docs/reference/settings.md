@@ -17,7 +17,7 @@ A running connection keeps the settings it was started with until you reconnect.
 | `general.system_proxy_enabled` | `false` | **Use for browsers (system proxy).** Browsers and most apps use the connection. Some programs ignore it. Values: `false`, `true`. |
 | `general.tun_mode` | `false` | **Use for all programs (TUN).** Every program uses the connection. Asks for administrator rights on every connect. Values: `false`, `true`. |
 | `general.auto_switch` | `false` | **Switch if a server dies.** Switch server when it stops answering. May connect you to another country. Values: `false`, `true`. |
-| `routing.active_ruleset` | `default-bypass-cn` | **Route.** Which sites go through the server and which go direct. |
+| `routing.active_ruleset` | `default-bypass-cn` | **Route.** Which sites go through the server and which go direct. Enter shows all, and makes your own. |
 | `inbound.socks_port` | `10808` | **Port for apps (SOCKS).** Programs you set up by hand use the address 127.0.0.1 and this port. |
 | `inbound.http_port` | `10809` | **Port for apps (HTTP).** The same for programs that only know HTTP proxies. |
 | `inbound.allow_lan` | `false` | **Share on local network.** Other devices in your network can use the connection. Set a LAN password too. Values: `false`, `true`. |

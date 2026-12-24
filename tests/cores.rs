@@ -354,18 +354,32 @@ fn cores_accept_rulesets() {
         {"outboundTag": "direct", "ip": ["223.5.5.5", "2400:3200::1", "224.0.0.0/3", "geoip:private"]},
         {"outboundTag": "direct", "domain": ["#note", "geosite:private", "regexp:^a{1<COMMA>2}\\.b$"]},
         {"outboundTag": "direct", "domain": ["geosite:no-such-list"]},
-        {"outboundTag": "direct", "process": ["curl"]},
+        {"outboundTag": "direct", "process": ["xray/"]},
+        {"outboundTag": "direct", "process": ["curl", "/usr/bin/ssh", "/opt/a b/"], "inboundTag": ["socks"]},
         {"remarks": "rest", "port": "0-65535", "outboundTag": "direct"}
     ]);
     std::fs::write(&list, rules.to_string()).unwrap();
     let import = env.run(&["routing", "import", path_str(&list), "--name", "v2rayN"]);
     let warnings = text(&import);
     assert!(warnings.contains("no-such-list"), "{warnings}");
-    assert!(warnings.contains("curl"), "{warnings}");
+    assert!(warnings.contains("xray/"), "{warnings}");
     env.ok(&[
         "import",
         &format!("vless://{UUID}@example.com:443?security=tls"),
     ]);
+
+    for (name, last) in [("direct", "direct"), ("blocked", "block")] {
+        let args = [
+            "routing",
+            "create",
+            name,
+            "--copy-from",
+            "v2rayN",
+            "--final",
+            last,
+        ];
+        env.ok(&[&args[..], &["--domain-strategy", "IPIfNonMatch"]].concat());
+    }
 
     for strategy in ["AsIs", "IPOnDemand"] {
         env.ok(&["config", "set", "routing.domain_strategy", strategy]);
@@ -377,6 +391,8 @@ fn cores_accept_rulesets() {
                 "default-bypass-russia",
                 "default-global",
                 "v2rayN",
+                "direct",
+                "blocked",
             ] {
                 env.ok(&["routing", "set", ruleset]);
                 for tun in [false, true] {
@@ -1130,5 +1146,80 @@ fn traffic_is_kept_for_every_server() {
         if cfg!(unix) {
             assert!(downloaded("fast") > before, "{core}, {connect_to}");
         }
+    }
+}
+
+/// Programs, inbounds and what happens to the rest, with a site that only the server knows.
+#[test]
+#[ignore = "needs the cores"]
+fn routes_follow_their_settings() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let (socks, http) = (free_port().to_string(), free_port());
+    env.ok(&["config", "set", "inbound.socks_port", &socks]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    let stats = free_port().to_string();
+    env.ok(&["config", "set", "core.stats_api_port", &stats]);
+    let names = [(fast, "one".to_string()), (slow, "two".to_string())];
+    import(&env, names.into_iter());
+    env.ok(&["server", "group", "both", "--members", "one,two"]);
+
+    let program = std::env::current_exe().unwrap();
+    let folder = format!("{}/", path_str(program.parent().unwrap()));
+    let name = path_str(Path::new(program.file_name().unwrap()));
+    env.ok(&["routing", "create", "Mine", "--final", "block"]);
+    env.ok(&["routing", "set", "Mine"]);
+    let add = ["routing", "rule-add", "--outbound", "proxy"];
+    env.ok(&[&add[..], &["--process", "nobody"]].concat());
+    for core in ["xray", "singbox"] {
+        env.ok(&["config", "set", "core.default_core", core]);
+        for (condition, value, answers) in [
+            ("--process", "nobody", false),
+            ("--process", name, true),
+            ("--process", path_str(&program), true),
+            ("--process", &folder, true),
+            ("--inbound", "socks,lan", false),
+            ("--inbound", "http", true),
+        ] {
+            let edit = [
+                "routing",
+                "rule-edit",
+                "0",
+                "--process",
+                "",
+                "--inbound",
+                "",
+            ];
+            let other = match condition {
+                "--process" => [&edit[..3], &[condition, value, "--inbound", ""]].concat(),
+                _ => [&edit[..5], &[condition, value]].concat(),
+            };
+            env.ok(&other);
+            // The own check of `connect` is blocked by most of these rules
+            env.run(&["connect", "one"]);
+            let response = get_through_http_proxy(http);
+            assert_eq!(
+                response.ends_with("origin"),
+                answers,
+                "{core} {condition} {value}: {response}"
+            );
+        }
+        // Without a rule, all of it follows the last word, in groups too
+        env.ok(&["routing", "rule-disable", "0"]);
+        for (last, server, answers) in [
+            ("proxy", "one", true),
+            ("direct", "one", false),
+            ("block", "both", false),
+        ] {
+            env.ok(&["routing", "edit", "Mine", "--final", last]);
+            env.run(&["connect", server]);
+            let response = get_through_http_proxy(http);
+            assert_eq!(
+                response.ends_with("origin"),
+                answers,
+                "{core} {last}: {response}"
+            );
+        }
+        env.ok(&["routing", "rule-enable", "0"]);
     }
 }
