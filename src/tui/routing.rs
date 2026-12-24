@@ -14,6 +14,7 @@ use ratatui::prelude::*;
 use ratatui::widgets::{Paragraph, Row, Table};
 
 pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     // The last row makes a new route
     let count = app.rulesets.len() + 1;
     match key.code {
@@ -21,6 +22,10 @@ pub fn handle_rulesets(app: &mut App, key: KeyEvent) {
             app.paste_clipboard()
         }
         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
+        KeyCode::Char('J') => app.move_ruleset(1),
+        KeyCode::Char('K') => app.move_ruleset(-1),
+        KeyCode::Down if shift => app.move_ruleset(1),
+        KeyCode::Up if shift => app.move_ruleset(-1),
         KeyCode::Down | KeyCode::Char('j') => app.ruleset_cursor.step(1, count),
         KeyCode::Up | KeyCode::Char('k') => app.ruleset_cursor.step(-1, count),
         KeyCode::Char('a') => app.name_ruleset(None, true),
@@ -237,6 +242,17 @@ impl App {
         result?;
         self.rules_changed |= id == self.config.routing.active_ruleset;
         Ok(())
+    }
+
+    fn move_ruleset(&mut self, step: isize) {
+        let Some(id) = self.open_ruleset().map(|r| r.id.clone()) else {
+            return;
+        };
+        let moved = routing::move_to(&id, |from, _| from.saturating_add_signed(step));
+        let moved = moved.and_then(|to| self.reload_rulesets().map(|_| to));
+        if let Some(to) = self.check(moved) {
+            self.ruleset_cursor.selected = to;
+        }
     }
 
     fn move_rule(&mut self, step: isize) {

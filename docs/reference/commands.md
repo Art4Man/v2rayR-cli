@@ -587,6 +587,19 @@ v2rayr routing edit [OPTIONS] <RULESET>
 | `--domain-strategy <DOMAIN_STRATEGY>` | Domain strategy of this ruleset, an empty value uses the general setting |
 | `--url <URL>` | Address of the rules, for 'routing update'. An empty value removes it |
 
+### v2rayr routing move
+
+Change the place of a ruleset in the list.
+
+```sh
+v2rayr routing move [OPTIONS] <RULESET> <TO>
+```
+
+| Argument | Description |
+|---|---|
+| `<RULESET>` | Ruleset ID or name |
+| `<TO>` | One of `up`, `down`, `top`, `bottom` |
+
 ### v2rayr routing rename
 
 Rename a ruleset.

@@ -551,6 +551,13 @@ pub enum RoutingCommands {
         fields: RulesetFields,
     },
 
+    /// Change the place of a ruleset in the list
+    Move {
+        /// Ruleset ID or name
+        ruleset: String,
+        to: Place,
+    },
+
     /// Rename a ruleset
     Rename {
         /// Ruleset ID or name
@@ -790,6 +797,14 @@ pub enum SpeedCommands {
         #[arg(long, conflicts_with_all = ["servers", "all"])]
         socks_port: Option<u16>,
     },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+pub enum Place {
+    Up,
+    Down,
+    Top,
+    Bottom,
 }
 
 #[derive(Clone, clap::ValueEnum)]

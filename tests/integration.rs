@@ -626,6 +626,17 @@ fn test_routing_import_and_export() {
     ok(home, &into);
     assert_eq!(rules(home, "Office").len(), 2);
     fails(home, &["routing", "edit", "Office", "--url", "x"]);
+
+    let position = || {
+        let json = ok(home, &["routing", "list", "--output", "json"]);
+        let all: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let index = all.iter().position(|r| r["remarks"] == "Office").unwrap();
+        (index, all.len() - 1)
+    };
+    for (to, index) in [("top", 0), ("up", 0), ("down", 1), ("bottom", position().1)] {
+        ok(home, &["routing", "move", "Office", to]);
+        assert_eq!(position().0, index, "{to}");
+    }
     fails(
         home,
         &["routing", "import", &format!("{home}/missing.json")],

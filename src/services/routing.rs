@@ -262,6 +262,20 @@ pub fn import(text: &str, name: &str, url: Option<&str>) -> Result<Vec<Import>> 
     Ok(imports)
 }
 
+/// Changes the place of a ruleset in the list. `to` gets its index and the last index.
+pub fn move_to(query: &str, to: impl FnOnce(usize, usize) -> usize) -> Result<usize> {
+    let id = load(Some(query))?.id;
+    storage::modify_routing_rulesets(|rulesets| {
+        let from = rulesets.iter().position(|r| r.id == id);
+        let from = from.context("The ruleset is gone")?;
+        let last = rulesets.len() - 1;
+        let to = to(from, last).min(last);
+        let ruleset = rulesets.remove(from);
+        rulesets.insert(to, ruleset);
+        Ok(to)
+    })
+}
+
 /// Puts the rules in `text` into a ruleset, in place of its own or behind them.
 pub fn import_into(query: &str, text: &str, append: bool) -> Result<Import> {
     let imports = parse(text, "", &storage::load_servers()?, check_rule)?;

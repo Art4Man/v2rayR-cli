@@ -48,7 +48,7 @@ In the terminal interface:
 3. The rules of the new route open. Press `a` for each one. Fill in one or more conditions and choose where matching traffic goes.
 4. `Esc` goes back to the routes, `Enter` uses the new one.
 
-Later, `R` and `e` opens the rules again, and `n` the name and settings. `c` copies a route, also a built-in one. Changes to the active route are applied when you leave it.
+Later, `R` and `e` opens the rules again, and `n` the name and settings. `c` copies a route, also a built-in one, and `J` and `K` move it in the list (`routing move`). Changes to the active route are applied when you leave it.
 
 In the shell, this example starts with the rules for Iran, sends a company's sites directly and blocks BitTorrent:
 

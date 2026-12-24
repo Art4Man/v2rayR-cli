@@ -531,9 +531,10 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("a", "new route"),
             ("n", "name, settings"),
             ("c", "copy"),
-            ("Ctrl+V", "import"),
-            ("u", "update"),
             ("x", "delete"),
+            ("Ctrl+V", "import"),
+            ("J K", "move"),
+            ("u", "update"),
             ("Esc", "close"),
         ],
         (Mode::Rules, _) => &[

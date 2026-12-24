@@ -1,4 +1,4 @@
-use crate::cli::app::{RoutingCommands, RuleFields, RulesetFields};
+use crate::cli::app::{Place, RoutingCommands, RuleFields, RulesetFields};
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::routing::{RoutingRule, RoutingRuleset};
@@ -56,6 +56,16 @@ pub async fn handle(cmd: RoutingCommands, format: &OutputFormat) -> Result<()> {
         RoutingCommands::Edit { ruleset, fields } => {
             let old = routing::edit(&ruleset, |r| set_ruleset_fields(r, &fields))?;
             say!("Changed ruleset '{}'", old.remarks);
+        }
+
+        RoutingCommands::Move { ruleset, to } => {
+            let index = routing::move_to(&ruleset, |from, last| match to {
+                Place::Up => from.saturating_sub(1),
+                Place::Down => from + 1,
+                Place::Top => 0,
+                Place::Bottom => last,
+            })?;
+            say!("'{}' is now number {} in the list", ruleset, index + 1);
         }
 
         RoutingCommands::Rename { ruleset, name } => {

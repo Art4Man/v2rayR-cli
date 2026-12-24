@@ -8,6 +8,7 @@
 - A rule can be only for DNS, to choose where its sites are looked up, or only for routing: "Routing or DNS" in the form, or `--use-for dns`. Imports from v2rayN keep that too.
 - A route remembers the address its rules came from. `u` in the list of routes or `routing update` loads them again, and `--url` or "Update address" in its settings sets the address.
 - Rules can be imported into a route you have: `Ctrl+V` in its rules, or `routing import --into <name>`, with `--append` to keep its own rules.
+- The list of routes can be put in order: `J` and `K`, or `routing move`.
 
 ### Changed
 
