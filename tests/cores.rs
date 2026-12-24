@@ -1413,12 +1413,16 @@ fn names_are_looked_up_where_the_rules_say() {
             // Only DNS is interesting, so nothing may go past the lookup
             env.run(&["connect", "one"]);
             while resolver.accept().is_ok() {}
-            let mut client = TcpStream::connect(("127.0.0.1", http)).unwrap();
-            client
-                .write_all(b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n")
-                .unwrap();
-            std::thread::sleep(Duration::from_secs(1));
-            assert_eq!(resolver.accept().is_ok(), asked, "{core} {use_for} {last}");
+            // A lookup still open from connecting is shared, so ask more than once
+            let was_asked = (0..if asked { 10 } else { 2 }).any(|_| {
+                let mut client = TcpStream::connect(("127.0.0.1", http)).unwrap();
+                client
+                    .write_all(b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n")
+                    .unwrap();
+                std::thread::sleep(Duration::from_secs(1));
+                resolver.accept().is_ok()
+            });
+            assert_eq!(was_asked, asked, "{core} {use_for} {last}");
         }
     }
 }
