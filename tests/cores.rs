@@ -353,6 +353,7 @@ fn cores_accept_rulesets() {
         {"outboundTag": "proxy", "domain": ["api.ip.sb", "domain:dns.google", "geosite:google"]},
         {"outboundTag": "direct", "ip": ["223.5.5.5", "2400:3200::1", "224.0.0.0/3", "geoip:private"]},
         {"outboundTag": "direct", "domain": ["#note", "geosite:private", "regexp:^a{1<COMMA>2}\\.b$"]},
+        {"outboundTag": "block", "ip": ["!0.0.0.0/1", "!geoip:ir", "5.5.5.5"], "port": "81"},
         {"outboundTag": "direct", "domain": ["geosite:no-such-list"]},
         {"outboundTag": "direct", "process": ["xray/"]},
         {"outboundTag": "direct", "process": ["curl", "/usr/bin/ssh", "/opt/a b/"], "inboundTag": ["socks"]},

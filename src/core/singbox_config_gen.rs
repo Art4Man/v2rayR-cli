@@ -38,13 +38,26 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     if config.inbound.tunnel_port.is_some() {
         rules.push(json!({ "inbound": ["tunnel-in"], "outbound": "proxy" }));
     }
-    let mut resolve = plan.route.domain_strategy != "AsIs";
+    let strategy = plan.route.domain_strategy.as_str();
+    let mut resolve = strategy == "IPOnDemand";
     for rule in &plan.route.rules {
         if resolve && rule.ip.is_some() {
             rules.push(json!({ "action": "resolve" }));
             resolve = false;
         }
         rules.push(build_rule(rule, &mut rule_sets)?);
+    }
+    let mut with_ip = plan
+        .route
+        .rules
+        .iter()
+        .filter(|r| r.ip.is_some())
+        .peekable();
+    if strategy == "IPIfNonMatch" && with_ip.peek().is_some() {
+        rules.push(json!({ "action": "resolve" }));
+        for rule in with_ip {
+            rules.push(build_rule(rule, &mut rule_sets)?);
+        }
     }
 
     let last = match plan.route.last.as_str() {
@@ -455,9 +468,36 @@ fn domain_matcher(domains: &[String], rule_sets: &mut RuleSets) -> Result<Value>
     Ok(rule)
 }
 
+/// `!` in front of an address means everything else.
 fn ip_matcher(ips: &[String], rule_sets: &mut RuleSets) -> Result<Value> {
+    let (others, listed): (Vec<&str>, Vec<&str>) = ips
+        .iter()
+        .map(String::as_str)
+        .partition(|ip| ip.starts_with('!'));
+    let others: Vec<&str> = others.iter().map(|ip| ip[1..].trim()).collect();
+    let mut kinds = Vec::new();
+    if !listed.is_empty() {
+        kinds.push(listed_ips(&listed, rule_sets)?);
+    }
+    if !others.is_empty() {
+        let mut rule = listed_ips(&others, rule_sets)?;
+        rule["invert"] = json!(true);
+        kinds.push(rule);
+    }
+    Ok(any_of(kinds))
+}
+
+/// sing-box wants all kinds inside one rule to match. This is for when one is enough.
+fn any_of(mut kinds: Vec<Value>) -> Value {
+    match kinds.len() {
+        1 => kinds.remove(0),
+        _ => json!({ "type": "logical", "mode": "or", "rules": kinds }),
+    }
+}
+
+fn listed_ips(ips: &[&str], rule_sets: &mut RuleSets) -> Result<Value> {
     let mut rule = json!({});
-    for ip in ips {
+    for &ip in ips {
         if ip == "geoip:private" {
             rule["ip_is_private"] = json!(true);
         } else if ip.starts_with("geoip:") {
@@ -472,8 +512,7 @@ fn ip_matcher(ips: &[String], rule_sets: &mut RuleSets) -> Result<Value> {
     Ok(rule)
 }
 
-/// Names, paths and folders as Xray understands them. sing-box wants all kinds inside one rule
-/// to match, but one is enough.
+/// Names, paths and folders as Xray understands them.
 fn process_matcher(programs: &[String]) -> Value {
     let mut kinds: Vec<Value> = Vec::new();
     let is_path = |p: &&String| p.contains(['/', '\\']);
@@ -503,10 +542,7 @@ fn process_matcher(programs: &[String]) -> Value {
     if !folders.is_empty() {
         kinds.push(json!({ "process_path_regex": folders }));
     }
-    match kinds.len() {
-        1 => kinds.remove(0),
-        _ => json!({ "type": "logical", "mode": "or", "rules": kinds }),
-    }
+    any_of(kinds)
 }
 
 fn build_rule(rule: &RoutingRule, rule_sets: &mut RuleSets) -> Result<Value> {
@@ -874,6 +910,19 @@ mod tests {
         assert_eq!(out["rules"][0]["domain_keyword"], json!(["plain"]));
         assert_eq!(out["rules"][1]["ip_is_private"], true);
         assert_eq!(out["rules"][2]["port_range"], json!(["1000:2000"]));
+    }
+
+    #[test]
+    fn exclamation_mark_means_every_other_address() {
+        let ips = ["!10.0.0.0/8", "!geoip:private", "1.1.1.1"].map(String::from);
+        let sets = &mut RuleSets::default();
+        let out = ip_matcher(&ips, sets).unwrap();
+        assert_eq!(out["mode"], "or");
+        assert_eq!(out["rules"][0]["ip_cidr"], json!(["1.1.1.1"]));
+        assert_eq!(out["rules"][1]["invert"], true);
+        assert_eq!(out["rules"][1]["ip_cidr"], json!(["10.0.0.0/8"]));
+        assert_eq!(out["rules"][1]["ip_is_private"], true);
+        assert_eq!(ip_matcher(&ips[..1], sets).unwrap()["invert"], true);
     }
 
     #[test]

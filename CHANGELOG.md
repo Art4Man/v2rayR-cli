@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- sing-box: rules with `!` in front of an address work, and the domain strategy `IPIfNonMatch` only looks up a site when no other rule matches it, as with Xray.
+
 ## 0.4.2 - 2026-12-24
 
 ### Added
