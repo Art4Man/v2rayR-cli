@@ -8,8 +8,7 @@ use anyhow::{Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use std::cell::RefCell;
-use std::collections::HashSet;
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -163,7 +162,6 @@ pub async fn real_delay_all(
         quick,
         slots: Semaphore::new(PARALLEL_TESTS),
         answered: watch::Sender::new(None),
-        ports: Default::default(),
     };
     futures_util::stream::iter(batches)
         .for_each_concurrent(PARALLEL_BATCHES, |(core, batch)| {
@@ -179,9 +177,6 @@ struct Run {
     slots: Semaphore,
     /// How long the latest successful test took
     answered: watch::Sender<Option<Duration>>,
-    /// Ports of the cores that run now. Two cores can listen on the same one without an error, and a
-    /// test would then reach the wrong server.
-    ports: RefCell<HashSet<u16>>,
 }
 
 impl Run {
@@ -256,7 +251,7 @@ async fn probe_batches(
 ) {
     let mut batches = vec![batch];
     while let Some(mut batch) = batches.pop() {
-        let ports = match free_ports(batch.len(), &mut run.ports.borrow_mut()) {
+        let ports = match Ports::reserve(batch.len()) {
             Ok(ports) => ports,
             Err(e) => {
                 let reason = format!("{:#}", e);
@@ -266,9 +261,8 @@ async fn probe_batches(
                 continue;
             }
         };
-        let result = probe_batch(core, &batch, &ports, config, run, on_result).await;
-        // The core has ended. A long list would run out of ports otherwise
-        run.ports.borrow_mut().retain(|port| !ports.contains(port));
+        let result = probe_batch(core, &batch, &ports.numbers, config, run, on_result).await;
+        drop(ports);
         match result {
             Ok(()) => {}
             // One server the core rejects must not spoil the others: narrow it down
@@ -437,20 +431,33 @@ impl Drop for Probe {
     }
 }
 
-/// Free local ports that are not in `used` yet, and adds them to it.
-fn free_ports(count: usize, used: &mut HashSet<u16>) -> Result<Vec<u16>> {
-    // All stay open until the end, or the system would offer the same port again
-    let mut listeners = Vec::new();
-    let mut ports = Vec::new();
-    while ports.len() < count {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).context("No free local ports")?;
-        let port = listener.local_addr()?.port();
-        listeners.push(listener);
-        if used.insert(port) {
-            ports.push(port);
+/// Local ports for a test core. The same numbers are held for UDP until the test is over, so
+/// that no other v2rayr picks them. The core would not notice: Xray shares its ports.
+struct Ports {
+    numbers: Vec<u16>,
+    _held: Vec<UdpSocket>,
+}
+
+impl Ports {
+    fn reserve(count: usize) -> Result<Self> {
+        // All stay open until the end, or the system would offer the same port again
+        let mut listeners = Vec::new();
+        let (mut numbers, mut held) = (Vec::new(), Vec::new());
+        while numbers.len() < count {
+            anyhow::ensure!(listeners.len() < count * 2 + 100, "No free local ports");
+            let listener = TcpListener::bind(("127.0.0.1", 0)).context("No free local ports")?;
+            let port = listener.local_addr()?.port();
+            listeners.push(listener);
+            if let Ok(socket) = UdpSocket::bind(("127.0.0.1", port)) {
+                numbers.push(port);
+                held.push(socket);
+            }
         }
+        Ok(Self {
+            numbers,
+            _held: held,
+        })
     }
-    Ok(ports)
 }
 
 /// The second request reuses the connection, so the better of the two is the plain round trip.
@@ -516,7 +523,8 @@ pub async fn server_speed(
     test_url: Option<&str>,
 ) -> Result<f64> {
     let plan = probe_plan(server, &storage::load_servers()?, config)?;
-    let port = free_ports(1, &mut HashSet::new())?[0];
+    let ports = Ports::reserve(1)?;
+    let port = ports.numbers[0];
     let core = plan.core;
     let _probe = Probe::start(core, &[(plan, port)], config).await?;
     download_speed_test(port, test_url).await
@@ -525,6 +533,7 @@ pub async fn server_speed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::sync::Mutex;
 
     #[test]
@@ -579,11 +588,15 @@ mod tests {
 
     #[test]
     fn no_port_is_handed_out_twice() {
-        let mut used = HashSet::new();
-        let mut all = free_ports(100, &mut used).unwrap();
-        // Released by now, so the system is free to offer the same ones
-        all.extend(free_ports(100, &mut used).unwrap());
-        assert_eq!(used.len(), 200);
-        assert_eq!(all.iter().collect::<HashSet<_>>().len(), 200);
+        let first = Ports::reserve(100).unwrap();
+        // The TCP ports are free again, so the system may offer them
+        let second = Ports::reserve(100).unwrap();
+        let all: HashSet<u16> = [first.numbers, second.numbers]
+            .concat()
+            .into_iter()
+            .collect();
+        assert_eq!(all.len(), 200);
+        let port = second._held[0].local_addr().unwrap().port();
+        assert!(UdpSocket::bind(("127.0.0.1", port)).is_err());
     }
 }

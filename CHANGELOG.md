@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Two server tests that run at the same time, for example in two windows, no longer mix up their results.
+
 ## 0.4.0 - 2026-12-24
 
 ### Added
