@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A chain for a whole subscription or group: `via` is a server before all of its servers, `exit` one behind them. Single servers can have an `exit` too.
+- Subscriptions can have several addresses, HTTP headers of their own, and a note.
+- `J` and `K` move a subscription in the terminal app.
+
 ## 0.4.1 - 2026-12-24
 
 ### Fixed

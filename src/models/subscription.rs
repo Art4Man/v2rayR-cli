@@ -1,5 +1,8 @@
 use crate::utils::text::{format_bytes, local_time};
+use anyhow::{bail, Context, Result};
+use reqwest::header::{HeaderMap, HeaderName, USER_AGENT};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubItem {
@@ -17,6 +20,20 @@ pub struct SubItem {
     pub last_updated: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// Further addresses whose servers belong to this subscription
+    #[serde(default)]
+    pub more_urls: Vec<String>,
+    /// JSON object with HTTP headers for the requests, e.g. `{"X-HWID": "my-device"}`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<String>,
+    /// Id of a server that all servers without one of their own are dialed through
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Id of a server that is dialed through the servers of this subscription
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     #[serde(default)]
     pub profile_count: usize,
     /// What the provider said about the account in the last update
@@ -127,10 +144,59 @@ impl SubItem {
             auto_update_interval: None,
             last_updated: None,
             filter: None,
+            more_urls: Vec::new(),
+            headers: None,
+            via: None,
+            exit: None,
+            note: None,
             profile_count: 0,
             usage: None,
             warned: Vec::new(),
         }
+    }
+
+    /// Everything that would make an update fail for sure.
+    pub fn check(&self) -> Result<()> {
+        for address in self.addresses() {
+            let url = url::Url::parse(address)
+                .with_context(|| format!("Invalid subscription URL '{}'", address))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                bail!("The subscription URL must start with http:// or https://");
+            }
+        }
+        if let Some(filter) = &self.filter {
+            regex::Regex::new(filter).context("Invalid filter regex")?;
+        }
+        self.request_headers().map(|_| ())
+    }
+
+    pub fn addresses(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.url)
+            .chain(&self.more_urls)
+            .map(|url| url.trim())
+    }
+
+    /// The headers of the update requests, including the user agent.
+    pub fn request_headers(&self) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        if let Some(agent) = self.user_agent.as_deref().filter(|a| !a.is_empty()) {
+            headers.insert(USER_AGENT, agent.parse().context("Invalid user agent")?);
+        }
+        let Some(json) = self.headers.as_deref().filter(|h| !h.trim().is_empty()) else {
+            return Ok(headers);
+        };
+        let custom: HashMap<String, String> = serde_json::from_str(json).context(
+            "The headers must be a JSON object with texts, like {\"X-HWID\": \"my-device\"}",
+        )?;
+        for (name, value) in custom {
+            let key = HeaderName::try_from(&name)
+                .with_context(|| format!("Invalid header name '{}'", name))?;
+            let value = value
+                .parse()
+                .with_context(|| format!("Invalid value for the header '{}'", name))?;
+            headers.insert(key, value);
+        }
+        Ok(headers)
     }
 
     /// Whether the automatic update interval has passed.
@@ -148,6 +214,34 @@ impl SubItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bad_addresses_and_headers_are_refused() {
+        let mut sub = SubItem::new("https://a/sub".into(), "a".into());
+        sub.user_agent = Some("v2rayN".into());
+        assert_eq!(sub.request_headers().unwrap()["user-agent"], "v2rayN");
+        sub.headers = Some(r#"{"X-HWID": "1", "User-Agent": "mine"}"#.into());
+        let headers = sub.request_headers().unwrap();
+        assert_eq!(
+            (&headers["x-hwid"], headers.len()),
+            (&"1".parse().unwrap(), 2)
+        );
+        assert_eq!(headers["user-agent"], "mine");
+        for bad in [
+            "X-HWID: 1",
+            r#"{"a b": "1"}"#,
+            r#"{"a": 1}"#,
+            r#"{"a": "1\n2"}"#,
+        ] {
+            sub.headers = Some(bad.into());
+            assert!(sub.check().is_err(), "{bad}");
+        }
+        sub.headers = None;
+        sub.more_urls = vec!["http://b/sub".into()];
+        sub.check().unwrap();
+        sub.more_urls.push("ftp://c".into());
+        assert!(sub.check().is_err());
+    }
 
     #[test]
     fn reads_usage_headers() {

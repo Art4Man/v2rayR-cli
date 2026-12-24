@@ -146,7 +146,8 @@ fn node_ids(session: &SessionInfo) -> Result<Vec<String>> {
     let Some(group) = server.filter(|s| s.config_type == ConfigType::Group) else {
         return Ok(vec![session.server_id.clone()]);
     };
-    let (_, nodes) = plan::resolve(group, &servers, session.config.core.default_core)?;
+    let subs = storage::load_subscriptions()?;
+    let (_, nodes) = plan::resolve(group, &servers, &subs, session.config.core.default_core)?;
     Ok(nodes.into_iter().map(|n| n.profile.id).collect())
 }
 

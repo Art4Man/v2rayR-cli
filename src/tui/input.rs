@@ -230,6 +230,8 @@ fn handle_subscriptions(app: &mut App, code: KeyCode) {
         KeyCode::Enter => app.toggle_expanded(),
         KeyCode::Backspace => app.collapse(),
         KeyCode::Char(' ') => app.toggle_sub_enabled(),
+        KeyCode::Char('J') => app.move_sub(1),
+        KeyCode::Char('K') => app.move_sub(-1),
         KeyCode::Char('u') => app.update_selected_sub(false),
         KeyCode::Char('U') => app.update_all_subs(),
         _ => handle_server(app, code),

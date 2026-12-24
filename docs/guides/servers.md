@@ -99,6 +99,21 @@ v2rayr connect Amsterdam
 
 Your traffic goes to Berlin, from there to Amsterdam, and then to the site. `v2rayr server set Amsterdam via ""` removes the chain. A group cannot be used as the first server.
 
+`exit` does it the other way round. The traffic leaves through that server, so sites see its address:
+
+```sh
+v2rayr server set Berlin exit Amsterdam
+```
+
+Both can be set for a whole group. They count when you connect to the group:
+
+```sh
+v2rayr server set Europe via Berlin
+v2rayr server set Europe exit Amsterdam
+```
+
+A [subscription](subscriptions.md#one-chain-for-all-servers) can have them too. The setting of a server goes before that of its group, and that before the one of its subscription. A chain has at most three servers, and all of them need a core they have in common. If a server of the chain is deleted, connecting fails until you choose another one; v2rayr never leaves it out quietly. Complete custom configurations are used as they are, without a chain.
+
 ## Share and back up
 
 ```sh

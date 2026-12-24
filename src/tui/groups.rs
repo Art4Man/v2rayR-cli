@@ -123,9 +123,10 @@ impl App {
         Some((group.id.clone(), group.name.clone()))
     }
 
-    fn rename_group(&mut self) {
+    fn edit_group(&mut self) {
         let id = self.panel_group().map(|(id, _)| id);
-        if let Some(group) = id.and_then(|id| self.server(&id)).cloned() {
+        if let Some(mut group) = id.and_then(|id| self.server(&id)).cloned() {
+            self.name_chain(&mut group.via, &mut group.exit);
             self.form = Some(Form::server(group, false));
             self.enter_form();
         }
@@ -191,7 +192,7 @@ impl App {
         self.notify("Deleted the group. Its servers are still there");
     }
 
-    /// The mode after the name form.
+    /// The mode after the form of a group.
     pub fn mode_after_group(&mut self, id: &str) -> Mode {
         let position = self.own_groups().position(|g| g.id == *id);
         if let Some(position) = position {
@@ -228,7 +229,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Up | KeyCode::Char('k') => app.group_panel.cursor.step(-1, count),
         KeyCode::Char(' ') => app.toggle_group(),
         KeyCode::Char('a') => app.new_group(),
-        KeyCode::Char('e') => app.rename_group(),
+        KeyCode::Char('e') => app.edit_group(),
         KeyCode::Char('x') | KeyCode::Delete => app.ask_to_delete_group(),
         _ => {}
     }

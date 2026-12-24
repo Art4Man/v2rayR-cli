@@ -49,6 +49,28 @@ v2rayr sub set "My provider" filter "Germany|Netherlands"
 v2rayr sub update "My provider"
 ```
 
+## One chain for all servers
+
+All servers of a subscription can be reached through another server, or get a last server behind them:
+
+```sh
+v2rayr sub set "My provider" via Berlin       # your network only sees Berlin
+v2rayr sub set "My provider" exit Amsterdam   # sites only see Amsterdam
+v2rayr sub set "My provider" via ""           # remove it
+```
+
+New servers of the next update get the same [chain](servers.md#chains). A server with a chain of its own keeps that one.
+
+## Several addresses
+
+Some providers publish their servers under more than one address. Give the others separated by commas:
+
+```sh
+v2rayr sub set "My provider" more_urls "https://example.com/two,https://example.com/three"
+```
+
+They are updated together, with the same filter and headers. If one address fails, nothing is changed, so that no server is lost.
+
 ## Quota and expiry
 
 If the provider sends them, `v2rayr sub list`, `v2rayr sub show` and the Subscriptions tab show the used data and the end date, as of the last update.
@@ -64,4 +86,6 @@ If an update removes the server you used last, `connect` without a server, `reco
 ```sh
 v2rayr sub set "My provider" user_agent "v2rayN/7.0"   # some providers answer by client
 v2rayr sub set "My provider" enabled false
+v2rayr sub set "My provider" headers '{"X-HWID": "my-device"}'   # HTTP headers for its updates
+v2rayr sub set "My provider" note "paid until May"
 ```

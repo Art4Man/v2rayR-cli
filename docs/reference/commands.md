@@ -89,8 +89,9 @@ v2rayr server set [OPTIONS] <SERVER> <FIELD> <VALUE>
 | `<VALUE>` | New value, "" clears the field |
 
 Common fields: remarks, address, port, password, network, stream_security, sni, host, path,
-flow, allow_insecure, mux_enabled, core_override (xray or singbox) and via (dial through
-another server). `server show --output json` lists all fields that are set. An empty value
+flow, allow_insecure, mux_enabled, core_override (xray or singbox), via (dial through
+another server) and exit (a last server behind this one). For a group, via and exit count
+for all its members. `server show --output json` lists all fields that are set. An empty value
 clears a field.
 
 ### v2rayr server group
@@ -221,7 +222,9 @@ v2rayr sub set [OPTIONS] <SUB> <FIELD> <VALUE>
 | `<FIELD>` | Field name, see below |
 | `<VALUE>` | New value, "" clears the field |
 
-Fields: remarks, url, enabled, filter, user_agent, auto_update_interval (minutes).
+Fields: remarks, url, enabled, filter, user_agent, auto_update_interval (minutes), note,
+more_urls (further addresses, separated by commas), headers (JSON object with HTTP headers),
+via (dial all its servers through another server) and exit (a last server behind them).
 An empty value clears a field.
 
 ### v2rayr sub rm

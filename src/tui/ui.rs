@@ -1,3 +1,4 @@
+use crate::core::plan::chain;
 use crate::models::profile::{CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
 use crate::tui::app::{count_of, App, Mode, Phase, Status, Tab, COMPONENTS};
@@ -443,6 +444,8 @@ fn detail(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> 
                     sub.auto_update_interval
                         .map(|m| format!("updates every {} min", m)),
                 );
+                facts.extend(chain_facts(app, (sub.via.as_ref(), sub.exit.as_ref())));
+                facts.extend(sub.note.clone());
                 facts.push(sub.url.clone());
                 two(&sub.remarks, facts.join("   "))
             }
@@ -485,9 +488,18 @@ fn server_facts(app: &App, server: &ProfileItem) -> Vec<String> {
         None => raw(CoreType::Xray) || raw(CoreType::Singbox),
     };
     facts.extend(custom.then(|| "custom config".to_string()));
-    let front = server.via.as_deref().and_then(|id| app.server(id));
-    facts.extend(front.map(|front| format!("through {}", front.label())));
+    facts.extend(chain_facts(app, chain(server, None, &app.subscriptions)));
     facts
+}
+
+fn chain_facts(app: &App, (via, exit): (Option<&String>, Option<&String>)) -> Vec<String> {
+    let name = |id: &String| {
+        app.server(id)
+            .map_or("a deleted server".into(), |s| s.label())
+    };
+    let via = via.map(|id| format!("through {}", name(id)));
+    let exit = exit.map(|id| format!("exit {}", name(id)));
+    via.into_iter().chain(exit).collect()
 }
 
 fn keys_for(app: &App, width: usize) -> Line<'static> {
@@ -554,7 +566,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("↑ ↓", "choose"),
             ("Space", "in or out"),
             ("a", "new group"),
-            ("e", "rename"),
+            ("e", "edit"),
             ("x", "delete the group"),
             ("Esc", "done"),
         ],

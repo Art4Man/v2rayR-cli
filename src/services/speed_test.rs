@@ -2,12 +2,14 @@ use crate::core::plan::{self, Plan};
 use crate::core::{manager, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, PingConfig};
 use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem};
+use crate::models::subscription::SubItem;
 use crate::services::storage;
 use crate::utils::{http, paths};
 use anyhow::{Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -101,6 +103,7 @@ pub fn supports_tcp_ping(server: &ProfileItem) -> bool {
 /// Pings many servers at once. `on_result` gets the index into `servers`.
 pub fn tcp_ping_all(
     servers: &[ProfileItem],
+    subs: &[SubItem],
     count: u32,
     timeout_ms: u64,
     on_result: impl Fn(usize, TestResult) + Sync,
@@ -118,7 +121,7 @@ pub fn tcp_ping_all(
                 } else {
                     let timeout = || "timeout".to_string();
                     tcp_ping_avg(&server.address, server.port, count, timeout_ms).ok_or_else(|| {
-                        match server.via {
+                        match plan::chain(server, None, subs).0 {
                             // Perhaps only its front server can reach it
                             Some(_) => Failure::NotTested(timeout()),
                             None => Failure::NoAnswer(timeout()),
@@ -143,10 +146,11 @@ pub async fn real_delay_all(
 ) -> Result<()> {
     allow_many_connections();
     let stored = storage::load_servers()?;
+    let subs = storage::load_subscriptions()?;
     let mut xray = Vec::new();
     let mut singbox = Vec::new();
     for (index, server) in servers.iter().enumerate() {
-        match probe_plan(server, &stored, config) {
+        match probe_plan(server, &stored, &subs, config) {
             Ok(plan) if plan.core == CoreType::Singbox => singbox.push((index, plan)),
             Ok(plan) => xray.push((index, plan)),
             Err(e) => on_result(index, Err(Failure::not_tested(e))),
@@ -276,11 +280,16 @@ async fn probe_batches(
     }
 }
 
-fn probe_plan(server: &ProfileItem, stored: &[ProfileItem], config: &AppConfig) -> Result<Plan> {
+fn probe_plan(
+    server: &ProfileItem,
+    stored: &[ProfileItem],
+    subs: &[SubItem],
+    config: &AppConfig,
+) -> Result<Plan> {
     if server.config_type == ConfigType::Group {
         anyhow::bail!("Test the members of a group instead");
     }
-    let (core, nodes) = plan::resolve(server, stored, config.core.default_core)?;
+    let (core, nodes) = plan::resolve(server, stored, subs, config.core.default_core)?;
     if server.raw_config(core).is_some_and(manager::is_full_config) {
         anyhow::bail!("A complete custom config can only be tested by connecting to it");
     }
@@ -372,16 +381,26 @@ pub fn fastest(results: &[(usize, TestResult)]) -> Option<(u32, usize)> {
 
 /// Servers that failed their last test and that nothing else needs. Groups and complete
 /// custom configs stay, because no test can tell whether those are dead.
-pub fn dead_servers<'a>(servers: &'a [ProfileItem], in_use: &[String]) -> Vec<&'a ProfileItem> {
+pub fn dead_servers<'a>(
+    servers: &'a [ProfileItem],
+    subs: &[SubItem],
+    in_use: &[String],
+) -> Vec<&'a ProfileItem> {
     let custom = |s: &ProfileItem| {
         let raw = [&s.raw_xray, &s.raw_singbox];
         raw.into_iter().flatten().any(manager::is_full_config)
     };
-    let is_front = |id: &String| servers.iter().any(|s| s.via.as_ref() == Some(id));
+    let of_servers = servers.iter().map(|s| (&s.via, &s.exit));
+    let of_subs = subs.iter().map(|s| (&s.via, &s.exit));
+    let chained: HashSet<&String> = of_servers
+        .chain(of_subs)
+        .flat_map(|(via, exit)| [via, exit])
+        .flatten()
+        .collect();
     servers
         .iter()
         .filter(|s| s.test_failed && s.config_type != ConfigType::Group && !custom(s))
-        .filter(|s| !in_use.contains(&s.id) && !is_front(&s.id))
+        .filter(|s| !in_use.contains(&s.id) && !chained.contains(&s.id))
         .collect()
 }
 
@@ -522,7 +541,8 @@ pub async fn server_speed(
     config: &AppConfig,
     test_url: Option<&str>,
 ) -> Result<f64> {
-    let plan = probe_plan(server, &storage::load_servers()?, config)?;
+    let (stored, subs) = (storage::load_servers()?, storage::load_subscriptions()?);
+    let plan = probe_plan(server, &stored, &subs, config)?;
     let ports = Ports::reserve(1)?;
     let port = ports.numbers[0];
     let core = plan.core;
@@ -533,7 +553,6 @@ pub async fn server_speed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::sync::Mutex;
 
     #[test]
@@ -550,7 +569,7 @@ mod tests {
             servers.push(ProfileItem::new(ConfigType::VLESS, "[::1]".into(), port));
         }
         let results = Mutex::new(vec![None; servers.len()]);
-        tcp_ping_all(&servers, 2, 1000, |i, ms| {
+        tcp_ping_all(&servers, &[], 2, 1000, |i, ms| {
             results.lock().unwrap()[i] = ms.ok();
         });
         assert!(results.into_inner().unwrap().iter().all(Option::is_some));
@@ -581,9 +600,14 @@ mod tests {
             dead("front"),
             dead("active"),
         ];
-        let found = dead_servers(&servers, &["active".to_string()]);
+        let found = dead_servers(&servers, &[], &["active".to_string()]);
         let names: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(names, ["dead", "chained"]);
+
+        let mut sub = SubItem::new("https://s".into(), "s".into());
+        sub.exit = Some("dead".into());
+        let found = dead_servers(&servers, &[sub], &["active".to_string()]);
+        assert_eq!(found.len(), 1);
     }
 
     #[test]

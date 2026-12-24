@@ -2,6 +2,7 @@ use crate::cli::app::SubCommands;
 use crate::cli::handlers::server::refuse_in_use;
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
+use crate::models::profile::ProfileItem;
 use crate::models::subscription::SubItem;
 use crate::say;
 use crate::services::storage;
@@ -9,7 +10,7 @@ use crate::services::subscription::{self, Route};
 use crate::utils::fail::Fail;
 use crate::utils::fields;
 use crate::utils::text::{format_bytes, short_id};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use serde_json::json;
 
 pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
@@ -38,7 +39,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             sub.filter = filter;
             sub.auto_update_interval = interval;
             sub.user_agent = user_agent;
-            validate(&sub)?;
+            sub.check()?;
 
             let (id, name) = (short_id(&sub.id), &sub.remarks);
             storage::add_subscription(sub.clone())?;
@@ -72,14 +73,17 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
         SubCommands::Set {
             sub: query,
             field,
-            value,
+            mut value,
         } => {
             if field == "id" {
                 bail!("The id of a subscription cannot be changed");
             }
             let mut sub = storage::find_subscription(&query)?;
+            if matches!(field.as_str(), "via" | "exit") && !value.is_empty() {
+                value = storage::find_chain_server(&value, &sub.id)?;
+            }
             fields::set(&mut sub, &field, &value)?;
-            validate(&sub)?;
+            sub.check()?;
             storage::modify_subscription(&sub.id, |s| *s = sub.clone())?;
             say!("{} of '{}' updated", field, sub.remarks);
         }
@@ -163,20 +167,29 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             if let Some(ref filter) = s.filter {
                 say!("Filter:       {}", filter);
             }
+            for url in &s.more_urls {
+                say!("Also from:    {}", url);
+            }
+            if let Some(headers) = &s.headers {
+                say!("Headers:      {}", headers);
+            }
+            let servers = storage::load_servers()?;
+            for (title, id) in [("Through:     ", &s.via), ("Exit server: ", &s.exit)] {
+                if let Some(id) = id {
+                    let server = servers.iter().find(|s| s.id == *id);
+                    say!(
+                        "{} {}",
+                        title,
+                        server.map_or(format!("{} (deleted)", id), ProfileItem::label)
+                    );
+                }
+            }
+            if let Some(note) = &s.note {
+                say!("Note:         {}", note);
+            }
             output::result(serde_json::to_value(&s)?);
         }
     }
 
-    Ok(())
-}
-
-fn validate(sub: &SubItem) -> Result<()> {
-    let url = url::Url::parse(&sub.url).context("Invalid subscription URL")?;
-    if !matches!(url.scheme(), "http" | "https") {
-        bail!("The subscription URL must start with http:// or https://");
-    }
-    if let Some(filter) = &sub.filter {
-        regex::Regex::new(filter).context("Invalid filter regex")?;
-    }
     Ok(())
 }
