@@ -43,7 +43,8 @@ pub fn parse(text: &str) -> Result<(Vec<ProfileItem>, Vec<String>)> {
     let results = if text.starts_with(['[', '{']) {
         parse_json(text)?
     } else if text.contains("://") {
-        text.lines()
+        // Terminals send pasted line breaks as \r
+        text.split(['\n', '\r'])
             .map(str::trim)
             .filter(|l| l.contains("://") && !l.starts_with(['#', '<', '/']))
             .map(share_link::parse)
@@ -371,6 +372,16 @@ mod tests {
     fn test_empty_clipboard() {
         let result = parse_from_clipboard("", &[]);
         assert!(result.errors.iter().any(|e| e.contains("empty")));
+    }
+
+    #[test]
+    fn a_paste_with_carriage_returns_is_several_links() {
+        for end in ["\r", "\r\n", "\n"] {
+            let text = ["trojan://p@h:1#One", "trojan://p@h:2#Two", ""].join(end);
+            let names = parse(&text).unwrap().0;
+            let names: Vec<_> = names.iter().map(|s| s.remarks.as_str()).collect();
+            assert_eq!(names, ["One", "Two"], "{end:?}");
+        }
     }
 
     #[test]
