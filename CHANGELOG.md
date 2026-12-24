@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 - 2026-12-24
+
+### Fixed
+
+- Updates tab: `i` during a download puts the next one in line, and it installs by itself. One that fails does not stop the rest.
+
 ## 0.4.1 - 2026-12-24
 
 ### Fixed

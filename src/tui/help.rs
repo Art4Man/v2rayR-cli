@@ -70,6 +70,7 @@ const TEXTS: &[(&str, Lines)] = &[
         ("C", "core of the server", ""),
         ("l, L", "log below, log on full screen", "In the full log: Tab switches, / searches, y copies, End goes back to the newest line."),
         ("u, Ctrl+U, U", "update subscription", "u this one, Ctrl+U through the connection, U all."),
+        ("u, i, I", "Updates tab: look, install, install newest", "Several installs wait in line and run one after the other."),
         ("?, F1", "all actions, this page", ""),
         ("q, Ctrl+C", "close, you stay connected", ""),
     ]),

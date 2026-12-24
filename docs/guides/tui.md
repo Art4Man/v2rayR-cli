@@ -75,6 +75,14 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `Ctrl+U` | Update only through the connection |
 | `Space` | Turn on or off |
 
+### Updates
+
+| Key | Action |
+|---|---|
+| `u` | Look for new versions |
+| `i` | Install the version v2rayr is tested with. During another download it waits in line and then starts by itself |
+| `I` | Install the newest version |
+
 ## Groups
 
 The row above the list shows `All`, your own groups and your subscriptions, each with its number of servers. `g` goes to the next one, and the list then shows only its servers. The row appears with the first group or subscription.

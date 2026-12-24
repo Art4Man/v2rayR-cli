@@ -23,7 +23,7 @@ use crate::utils::{http, paths, text::printable, text::truncate};
 use anyhow::{bail, ensure, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -326,6 +326,8 @@ pub struct App {
     /// started a connection since this time
     connect_fastest: Option<Option<i64>>,
     pub components: [ComponentState; 3],
+    /// The first one runs, the others wait. The flag takes the newest release
+    installs: VecDeque<(Component, bool)>,
     updating_subs: bool,
     sub_attempts: HashMap<String, Instant>,
     pub log: Log,
@@ -504,6 +506,7 @@ impl App {
             test_thread: None,
             connect_fastest: None,
             components: Default::default(),
+            installs: VecDeque::new(),
             updating_subs: false,
             sub_attempts: HashMap::new(),
             log: Log::default(),
@@ -2001,10 +2004,36 @@ impl App {
     /// `newest` takes the latest upstream release instead of the tested one.
     pub fn install_selected(&mut self, newest: bool) {
         let component = COMPONENTS[self.component_cursor.selected.min(2)];
-        if self.components.iter().any(|c| c.progress.is_some()) {
-            self.notify("Wait for the running download");
-            return;
+        if !self.install(component, newest) {
+            self.notify(format!("{} is in the line already", component.name()));
         }
+    }
+
+    /// Puts an install in line. Returns false when it is there already.
+    fn install(&mut self, component: Component, newest: bool) -> bool {
+        if self.is_installing(component) {
+            return false;
+        }
+        self.installs.push_back((component, newest));
+        match self.installs.len() {
+            1 => self.start_install(),
+            _ => {
+                let text = "Waiting for the running download".to_string();
+                self.components[component as usize].progress = Some(text);
+            }
+        }
+        true
+    }
+
+    fn is_installing(&self, component: Component) -> bool {
+        self.installs.iter().any(|i| i.0 == component)
+    }
+
+    /// Starts the first install in line.
+    fn start_install(&mut self) {
+        let Some(&(component, newest)) = self.installs.front() else {
+            return;
+        };
         self.components[component as usize].progress = Some("Starting...".to_string());
         self.spawn(move |tx| {
             let progress = |message| {
@@ -2017,6 +2046,16 @@ impl App {
             };
             let _ = tx.send(Msg::InstallDone(component, result));
         });
+    }
+
+    fn end_install(&mut self, component: Component, result: Result<String>) {
+        self.installs.retain(|i| i.0 != component);
+        self.components[component as usize].progress = None;
+        let result = result.with_context(|| format!("{} was not installed", component.name()));
+        if let Some(tag) = self.check(result) {
+            self.components[component as usize].available = Some(tag.clone());
+            self.notify(format!("Installed {} {}", component.name(), tag));
+        }
     }
 
     pub fn update_selected_sub(&mut self, use_proxy: bool) {
@@ -2160,18 +2199,17 @@ impl App {
                 self.components[component as usize].installed = version;
             }
             Msg::Available(component, result) => {
-                self.components[component as usize].progress = None;
+                if !self.is_installing(component) {
+                    self.components[component as usize].progress = None;
+                }
                 self.components[component as usize].available = self.check(result);
             }
             Msg::Progress(component, message) => {
                 self.components[component as usize].progress = Some(message);
             }
             Msg::InstallDone(component, result) => {
-                self.components[component as usize].progress = None;
-                if let Some(tag) = self.check(result) {
-                    self.components[component as usize].available = Some(tag.clone());
-                    self.notify(format!("Installed {} {}", component.name(), tag));
-                }
+                self.end_install(component, result);
+                self.start_install();
                 // Installing a core also fetches missing geo files
                 self.detect_installed(component);
                 self.detect_installed(Component::Geo);
@@ -2261,6 +2299,23 @@ mod tests {
         assert!((9000..=10000).contains(&traffic.speed.1));
         traffic.update((0, 0));
         assert_eq!(traffic.speed, (0, 0));
+    }
+
+    #[test]
+    fn installs_wait_in_line() {
+        let mut app = App::empty(AppConfig::default());
+        app.installs.push_back((Component::Geo, false));
+        assert!(app.install(Component::Xray, false));
+        assert!(!app.install(Component::Xray, true));
+        assert!(!app.install(Component::Geo, false));
+        assert!(app.install(Component::Singbox, false));
+        let progress = |app: &App| app.components[Component::Xray as usize].progress.clone();
+        assert!(progress(&app).unwrap().starts_with("Waiting"));
+
+        app.end_install(Component::Geo, Err(anyhow::anyhow!("no internet")));
+        let line: Vec<Component> = app.installs.iter().map(|i| i.0).collect();
+        assert_eq!(line, [Component::Xray, Component::Singbox]);
+        assert!(matches!(&app.status, Some(Status::Error(e)) if e.contains("no internet")));
     }
 
     #[test]

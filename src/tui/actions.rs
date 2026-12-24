@@ -281,7 +281,7 @@ pub fn all(app: &App) -> Vec<Action> {
             add(
                 &section,
                 key('i'),
-                "Install the tested version",
+                "Install the tested version, or put it in line",
                 "v2rayr core install",
             );
             add(
