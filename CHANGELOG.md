@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Pasting several links at once in the terminal app adds every server, not one broken one.
+- The system proxy is shown as it really is. If it cannot be set, the header, `status` and `connect` no longer say it is on, and a failed `proxy on` is not remembered.
+- `disconnect` succeeds with a warning when only the system proxy could not be cleared. The terminal app shows that reason instead of "Disconnected from another window".
+- `d` cancels connecting to the fastest server.
+- A server that stops answering while it is used is shown as failed in the list.
+- A port test (`speed ping`, `Ctrl+R`, `Ctrl+T`) no longer replaces the real delay of a server.
+- The connected server and its subscription cannot be removed from the command line. Disconnect first.
+- Names of servers can no longer send control codes to the terminal.
+
+### Changed
+
+- Servers without an ID, password, host or port are refused, also in subscriptions. The same subscription address or group name cannot be added twice.
+- `status --watch --output json` prints one JSON object per second.
+- `server prune` and `server dedupe` tell in JSON what they found and removed.
+
 ## 0.3.0 - 2026-12-24
 
 ### Faster with dead servers

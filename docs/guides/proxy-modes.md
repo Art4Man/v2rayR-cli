@@ -31,7 +31,7 @@ v2rayr proxy off
 v2rayr proxy status
 ```
 
-It works on macOS, Windows, GNOME and KDE. The choice is remembered: `v2rayr disconnect` clears the system proxy, and the next connect sets it again until you run `v2rayr proxy off`. If the core crashes and cannot be restarted, the monitor clears it, so that your browser does not stay without a connection.
+It works on macOS, Windows, GNOME and KDE. If it cannot be set, v2rayr says so and shows it as off. The choice is remembered: `v2rayr disconnect` clears the system proxy, and the next connect sets it again until you run `v2rayr proxy off`. If the core crashes and cannot be restarted, the monitor clears it, so that your browser does not stay without a connection.
 
 ## TUN mode
 
