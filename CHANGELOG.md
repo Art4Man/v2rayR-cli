@@ -1,0 +1,32 @@
+# Changelog
+
+## 0.3.0 - 2026-12-24
+
+### Faster with dead servers
+
+Measured on a Mac with simulated servers, most of them dead:
+
+| | 0.2.0 | 0.3.0 |
+|---|---|---|
+| Connect to the fastest of 100 servers | 25 s | 3 s |
+| Test 1,000 servers | 5 min | about 1 min |
+| Server stops answering: noticed | 46 s | 35 s |
+| Server stops answering: replaced, with `general.auto_switch` | 67 s | 40 s |
+
+### Lighter
+
+- The connection is tested every 2 minutes while nothing uses it, instead of every 30 seconds. That is about 7 MB of data a day instead of 30 MB. The first site after a pause, waking up from sleep and a new network start a test at once.
+- macOS and Windows: checking whether the core still runs no longer starts another program every 3 seconds.
+- The download is about a quarter smaller.
+
+### Fixed
+
+- Stopping a server test with Ctrl+C could leave a core process and a file with server data behind.
+- Servers that use mKCP or QUIC are no longer pinged over TCP, which made working ones look dead.
+- The SOCKS, HTTP and LAN ports can no longer be set to the port of the traffic counter.
+- A short outage right after waking up is no longer reported as a dead server.
+- Security fix in the library `lru`.
+
+### Changed
+
+- The setting `core.enable_stats_api` is gone. It had no effect, traffic is always counted.
