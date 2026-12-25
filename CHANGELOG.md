@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 - 2026-12-25
+
+### Added
+
+- The Updates tab also shows v2rayr itself: `u` looks for a new version and `i` installs it. Start v2rayr again to use it.
 
 ### Fixed
 
