@@ -26,14 +26,13 @@ pub async fn update(on_progress: impl Fn(String)) -> Result<Option<String>> {
     let exe = process::current_exe()?
         .canonicalize()
         .context("Cannot locate the v2rayr binary")?;
-    if exe.components().any(|c| c.as_os_str() == "Cellar") {
-        bail!("v2rayr was installed with Homebrew. Update it with: brew upgrade v2rayr-cli");
-    }
-
     let client = client()?;
     let release = fetch_release(&client, REPO, None).await?;
     if !is_newer(&release.tag, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
+    }
+    if exe.components().any(|c| c.as_os_str() == "Cellar") {
+        bail!("v2rayr was installed with Homebrew. Update it with: brew upgrade v2rayr-cli");
     }
     let asset = asset_name()?;
     let archive = release.download(&client, &asset, &on_progress).await?;

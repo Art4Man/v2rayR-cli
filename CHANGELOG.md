@@ -1,16 +1,14 @@
 # Changelog
 
-## Unreleased
-
-### Changed
-
-- `S` for the system proxy and `t` for TUN stand under the top bar, on every tab. `t` is no longer in the bottom line. Windows with less than 28 lines have no room for them and show the small top bar.
-
 ## 0.5.2 - 2026-12-25
 
 ### Changed
 
-- The bottom line of the Servers tab shows `t` for TUN on/off, next to `d disconnect`.
+- `S` for the system proxy and `t` for TUN stand under the top bar, on every tab. Windows with less than 28 lines have no room for them and show the small top bar.
+
+### Fixed
+
+- `v2rayr update` says that v2rayr is up to date when Homebrew installed the newest version, instead of asking to upgrade it.
 
 ## 0.5.1 - 2026-12-25
 
