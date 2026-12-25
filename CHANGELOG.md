@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `S` for the system proxy and `t` for TUN stand under the top bar, on every tab. `t` is no longer in the bottom line. Windows with less than 28 lines have no room for them and show the small top bar.
+
 ## 0.5.2 - 2026-12-25
 
 ### Changed

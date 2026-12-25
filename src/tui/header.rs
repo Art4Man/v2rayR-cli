@@ -2,8 +2,8 @@
 
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::routing::RoutingRuleset;
-use crate::tui::app::{App, Phase};
-use crate::tui::ui::{fit, sides, width_of, SLOW_MS};
+use crate::tui::app::{App, Mode, Phase};
+use crate::tui::ui::{fit, keys, sides, width_of, SLOW_MS};
 use crate::utils::text::{format_bytes, printable};
 use ratatui::prelude::*;
 use std::time::{Duration, Instant};
@@ -218,11 +218,20 @@ pub fn draw(app: &mut App, width: usize, is_compact: bool) -> Vec<Line<'static>>
         " ".repeat(port_width.saturating_sub(7) / 2).into(),
     ];
     below.extend(tun);
+    let switches = match app.mode {
+        Mode::Normal => keys(
+            &[("S", "system proxy on or off"), ("t", "TUN on or off")],
+            width,
+        ),
+        _ => Line::default(),
+    };
     vec![
         above,
         label,
         sides(Line::from(bar), right, width - 2),
         Line::from(below),
+        Line::default(),
+        switches,
     ]
 }
 

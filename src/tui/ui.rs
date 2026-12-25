@@ -22,7 +22,7 @@ const RAISED: Color = Color::Indexed(236);
 const ON_RAISED: Color = Color::Indexed(255);
 /// The full top bar needs this much, smaller windows get two plain lines
 const FULL_WIDTH: usize = 88;
-const FULL_HEIGHT: u16 = 26;
+const FULL_HEIGHT: u16 = 28;
 const DAY: i64 = 24 * 60 * 60;
 
 pub fn width_of(text: &str) -> usize {
@@ -149,7 +149,7 @@ fn ago(timestamp: i64) -> String {
 }
 
 /// As many keys as fit. `?` and the last one always stay.
-fn keys(items: &[(&str, &str)], width: usize) -> Line<'static> {
+pub fn keys(items: &[(&str, &str)], width: usize) -> Line<'static> {
     let mut items = items.to_vec();
     let length = |items: &[(&str, &str)]| -> usize {
         let one = |(key, text): &(&str, &str)| width_of(key) + width_of(text) + 3;
@@ -612,7 +612,6 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
         (Mode::Normal, Tab::Servers) if app.phase() == Phase::Disconnected => &[
             ("Enter", "connect"),
             ("f", &fastest),
-            ("t", "TUN on/off"),
             ("/", "search"),
             ("g", "next group"),
             ("a", "add"),
@@ -623,7 +622,6 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("Enter", "connect"),
             ("f", &fastest),
             ("d", "disconnect"),
-            ("t", "TUN on/off"),
             ("/", "search"),
             ("g", "next group"),
             ("v", "columns"),
@@ -1196,12 +1194,15 @@ mod tests {
         assert!(lines[1].contains("Custom port 10808"));
         assert!(lines[2].contains("──   route"));
         assert!(lines[3].contains("TUN off"));
-        assert!(lines[5].starts_with("  Servers   Subscriptions"));
-        assert!(lines[6].starts_with("  ▔▔▔▔▔▔▔") && lines[7].contains("Delay ↑"));
-        assert!(lines[8].starts_with(" ›   Frankfurt 1") && lines[8].ends_with("42 ms"));
-        assert!(lines[9].ends_with("slow 640 ms") && lines[10].ends_with("not tested"));
+        assert!(lines[7].starts_with("  Servers   Subscriptions"));
+        assert!(lines[8].starts_with("  ▔▔▔▔▔▔▔") && lines[9].contains("Delay ↑"));
+        assert!(lines[10].starts_with(" ›   Frankfurt 1") && lines[10].ends_with("42 ms"));
+        assert!(lines[11].ends_with("slow 640 ms") && lines[12].ends_with("not tested"));
         assert!(lines[27].starts_with("  Enter connect") && lines[27].ends_with("q close"));
-        assert!(lines[27].contains("f fastest  t TUN on/off"));
+        let switches = "  S system proxy on or off  t TUN on or off";
+        assert_eq!(lines[5], switches);
+        app.open_groups_panel();
+        assert_eq!(screen(&mut app, 96, 28)[5], "", "other keys work there");
     }
 
     fn with_group() -> App {
@@ -1219,12 +1220,12 @@ mod tests {
     fn a_group_shows_only_its_servers() {
         let mut app = with_group();
         let lines = screen(&mut app, 96, 28);
-        assert_eq!(lines[7], "  All 3  Work 1");
-        assert!(lines[8].is_empty() && lines[9].contains("Name"));
+        assert_eq!(lines[9], "  All 3  Work 1");
+        assert!(lines[10].is_empty() && lines[11].contains("Name"));
         assert_eq!(app.visible.len(), 3, "the group is no row");
         app.next_group(1);
         let lines = screen(&mut app, 96, 28);
-        assert!(lines[10].contains("Amsterdam 2") && lines[11].is_empty());
+        assert!(lines[12].contains("Amsterdam 2") && lines[13].is_empty());
         assert!(lines[27].contains("f fastest of Work"));
         app.next_group(1);
         assert!(app.group_id.is_none());
