@@ -176,11 +176,12 @@ fn text(output: &Output) -> String {
 
 /// Free for TCP and UDP, Windows reserves ranges for only one of them. Below the ports that
 /// systems give to outgoing connections: those of other tests could take one during a reconnect.
+/// The next few stay unused, because a tunnel takes the ports after the one it is given.
 fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     let first = std::process::id() as u16;
     loop {
-        let offset = first.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let offset = first.wrapping_add(NEXT.fetch_add(8, Ordering::Relaxed));
         let port = 20000 + offset % 10000;
         let is_free = TcpListener::bind(("127.0.0.1", port)).is_ok();
         if is_free && UdpSocket::bind(("127.0.0.1", port)).is_ok() {
