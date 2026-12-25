@@ -612,6 +612,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
         (Mode::Normal, Tab::Servers) if app.phase() == Phase::Disconnected => &[
             ("Enter", "connect"),
             ("f", &fastest),
+            ("t", "TUN on/off"),
             ("/", "search"),
             ("g", "next group"),
             ("a", "add"),
@@ -622,6 +623,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("Enter", "connect"),
             ("f", &fastest),
             ("d", "disconnect"),
+            ("t", "TUN on/off"),
             ("/", "search"),
             ("g", "next group"),
             ("v", "columns"),
@@ -1199,6 +1201,7 @@ mod tests {
         assert!(lines[8].starts_with(" ›   Frankfurt 1") && lines[8].ends_with("42 ms"));
         assert!(lines[9].ends_with("slow 640 ms") && lines[10].ends_with("not tested"));
         assert!(lines[27].starts_with("  Enter connect") && lines[27].ends_with("q close"));
+        assert!(lines[27].contains("f fastest  t TUN on/off"));
     }
 
     fn with_group() -> App {
