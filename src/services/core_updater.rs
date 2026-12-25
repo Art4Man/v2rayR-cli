@@ -447,7 +447,7 @@ pub fn replace_binary(dir: &Path, name: &str, data: &[u8], version_arg: &str) ->
     Ok(version)
 }
 
-fn binary_version(binary: &Path, arg: &str) -> Result<String> {
+pub fn binary_version(binary: &Path, arg: &str) -> Result<String> {
     let output = process::run(Command::new(binary).arg(arg))?;
     Ok(output.lines().next().unwrap_or("unknown").to_string())
 }

@@ -9,8 +9,8 @@ use crate::services::monitor::{self, Health, Problem};
 use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
 use crate::services::{
-    app_logger, autostart, config_parser, core_updater, ip_check, routing, share_link, storage,
-    system_proxy, traffic, tun,
+    app_logger, autostart, config_parser, core_updater, ip_check, routing, self_update, share_link,
+    storage, system_proxy, traffic, tun,
 };
 use crate::tui::columns::Column;
 use crate::tui::form::{Form, Target};
@@ -124,18 +124,27 @@ pub struct TreeRow {
     pub count: usize,
 }
 
+pub const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Component {
+    App,
     Xray,
     Geo,
     Singbox,
 }
 
-pub const COMPONENTS: [Component; 3] = [Component::Xray, Component::Geo, Component::Singbox];
+pub const COMPONENTS: [Component; 4] = [
+    Component::App,
+    Component::Xray,
+    Component::Geo,
+    Component::Singbox,
+];
 
 impl Component {
     pub fn name(self) -> &'static str {
         match self {
+            Self::App => "v2rayr",
             Self::Xray => "Xray core",
             Self::Geo => "Geo files (geoip.dat, geosite.dat)",
             Self::Singbox => "sing-box core",
@@ -146,7 +155,7 @@ impl Component {
         match self {
             Self::Xray => Some(CoreType::Xray),
             Self::Singbox => Some(CoreType::Singbox),
-            Self::Geo => None,
+            Self::App | Self::Geo => None,
         }
     }
 
@@ -347,7 +356,7 @@ pub struct App {
     /// Connect to the best server once the running test is done, unless another program
     /// started a connection since this time
     connect_fastest: Option<Option<i64>>,
-    pub components: [ComponentState; 3],
+    pub components: [ComponentState; 4],
     /// The first one runs, the others wait. The flag takes the newest release
     installs: VecDeque<(Component, bool)>,
     waiting: Vec<Waiting>,
@@ -2201,6 +2210,7 @@ impl App {
         self.spawn(move |tx| {
             let version = match component.core() {
                 Some(core) => core_updater::get_installed_version(core, &config),
+                None if component == Component::App => self_update::installed_version(),
                 None => core_updater::get_geo_version(),
             };
             let _ = tx.send(Msg::Installed(component, version));
@@ -2220,7 +2230,10 @@ impl App {
                 None => {
                     state.progress = Some("Checking...".to_string());
                     self.spawn(move |tx| {
-                        let latest = block_on(core_updater::fetch_latest_geo_version());
+                        let latest = match component {
+                            Component::App => block_on(self_update::fetch_latest_version()),
+                            _ => block_on(core_updater::fetch_latest_geo_version()),
+                        };
                         let _ = tx.send(Msg::Available(component, latest));
                     });
                 }
@@ -2230,7 +2243,7 @@ impl App {
 
     /// `newest` takes the latest upstream release instead of the tested one.
     pub fn install_selected(&mut self, newest: bool) {
-        let component = COMPONENTS[self.component_cursor.selected.min(2)];
+        let component = COMPONENTS[self.component_cursor.selected.min(COMPONENTS.len() - 1)];
         if !self.install(component, newest) {
             self.notify(format!("{} is in the line already", component.name()));
         }
@@ -2269,6 +2282,8 @@ impl App {
             let tag = newest.then_some("latest");
             let result = match component.core() {
                 Some(core) => block_on(core_updater::install(core, tag, progress)),
+                None if component == Component::App => block_on(self_update::update(progress))
+                    .map(|new| new.unwrap_or_else(|| RUNNING_VERSION.to_string())),
                 None => block_on(core_updater::update_geo_files(progress)),
             };
             let _ = tx.send(Msg::InstallDone(component, result));
@@ -2281,7 +2296,13 @@ impl App {
         let result = result.with_context(|| format!("{} was not installed", component.name()));
         if let Some(tag) = self.check(result) {
             self.components[component as usize].available = Some(tag.clone());
-            self.notify(format!("Installed {} {}", component.name(), tag));
+            self.notify(match component {
+                Component::App if tag == RUNNING_VERSION => {
+                    format!("v2rayr {} is the newest version", tag)
+                }
+                Component::App => format!("Installed v2rayr {}, start it again to use it", tag),
+                _ => format!("Installed {} {}", component.name(), tag),
+            });
         }
     }
 

@@ -274,6 +274,10 @@ pub fn all(app: &App) -> Vec<Action> {
         }
         Tab::Update => {
             section = "Updates".to_string();
+            let install = match app.component_cursor.selected {
+                0 => "v2rayr update",
+                _ => "v2rayr core install",
+            };
             add(
                 &section,
                 key('u'),
@@ -284,7 +288,7 @@ pub fn all(app: &App) -> Vec<Action> {
                 &section,
                 key('i'),
                 "Install the tested version, or put it in line",
-                "v2rayr core install",
+                install,
             );
             add(
                 &section,

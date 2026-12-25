@@ -1,7 +1,10 @@
 use crate::core::plan::chain;
 use crate::models::profile::{CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
-use crate::tui::app::{count_of, App, Mode, Phase, Status, Tab, COMPONENTS};
+use crate::services::self_update;
+use crate::tui::app::{
+    count_of, App, Component, Mode, Phase, Status, Tab, COMPONENTS, RUNNING_VERSION,
+};
 use crate::tui::columns::Table;
 use crate::tui::form::{Field, Form};
 use crate::tui::settings::Row;
@@ -465,7 +468,11 @@ fn detail(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> 
         })
         .dim(),
         Tab::Help => Line::from(app.help.detail()),
-        Tab::Update => Line::from(format!("Installed in {}", paths::bin_dir().display())).dim(),
+        Tab::Update => Line::from(format!(
+            "Cores and geo files are in {}",
+            paths::bin_dir().display()
+        ))
+        .dim(),
         Tab::Servers => Line::default(),
     }]
 }
@@ -1015,13 +1022,23 @@ fn draw_updates(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(vec![field("Installed"), installed]));
 
         let up_to_date = match (&state.installed, &state.available) {
+            (Some(installed), Some(available)) if component == Component::App => {
+                !self_update::is_newer(available, installed)
+            }
             (Some(installed), Some(available)) => {
                 installed.contains(available.trim_start_matches('v'))
             }
             _ => false,
         };
+        let is_replaced = state
+            .installed
+            .as_deref()
+            .is_some_and(|v| v != RUNNING_VERSION);
         let status = match (&state.progress, &state.available) {
             (Some(progress), _) => Span::from(progress.clone()).yellow(),
+            _ if component == Component::App && is_replaced => {
+                Span::from("start v2rayr again to use it").yellow()
+            }
             (None, Some(_)) if up_to_date => Span::from("up to date"),
             (None, Some(version)) => Span::from(format!("{} available", version)).yellow(),
             (None, None) => Span::from("u looks for new versions").dim(),
@@ -1029,7 +1046,9 @@ fn draw_updates(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(vec![field("Status"), status]));
         lines.push(Line::default());
     }
-    f.render_widget(Paragraph::new(lines), area);
+    let end = (app.component_cursor.selected as u16 + 1) * 4 - 1;
+    let hidden = end.saturating_sub(area.height);
+    f.render_widget(Paragraph::new(lines).scroll((hidden, 0)), area);
 }
 
 /// What a route does, because the top bar only says its name.
@@ -1246,6 +1265,27 @@ mod tests {
             );
             assert!(lines.last().unwrap().contains("q close"));
         }
+    }
+
+    #[test]
+    fn updates_show_the_program_itself() {
+        let mut app = with_group();
+        app.tab = Tab::Update;
+        let mut status = |installed: &str, available: Option<&str>| {
+            let state = &mut app.components[Component::App as usize];
+            state.installed = Some(installed.to_string());
+            state.available = available.map(String::from);
+            screen(&mut app, 96, 28).join("\n")
+        };
+        assert!(status(RUNNING_VERSION, Some("v999.0.0")).contains("v999.0.0 available"));
+        assert!(status(RUNNING_VERSION, Some("v0.0.1")).contains("up to date"));
+        assert!(status("999.0.0", None).contains("start v2rayr again"));
+
+        // The last one is visible in a low window too
+        app.component_cursor.selected = COMPONENTS.len() - 1;
+        assert!(screen(&mut app, 60, 16)
+            .join("\n")
+            .contains("sing-box core"));
     }
 
     #[test]

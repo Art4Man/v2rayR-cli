@@ -80,6 +80,8 @@ If a server needs a core that is not installed yet, `p` downloads it first. Othe
 
 ### Updates
 
+Shows v2rayr itself, the cores and the geo files, each with its installed version. After an update of v2rayr, close it and start it again. If you installed it with Homebrew, use `brew upgrade v2rayr-cli` instead of `i`.
+
 | Key | Action |
 |---|---|
 | `u` | Look for new versions |

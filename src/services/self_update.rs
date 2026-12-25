@@ -1,6 +1,8 @@
 //! Updates v2rayr itself from its GitHub releases.
 
-use crate::services::core_updater::{client, extract, fetch_release, is_older, replace_binary};
+use crate::services::core_updater::{
+    binary_version, client, extract, fetch_release, is_older, replace_binary,
+};
 use crate::services::{app_logger, notify, storage};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
@@ -8,6 +10,16 @@ use std::time::Duration;
 
 const REPO: &str = "Art4Man/v2rayR-cli";
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Version of the program file, which is newer than the running one after an update.
+pub fn installed_version() -> Option<String> {
+    let version = binary_version(&process::current_exe().ok()?, "--version").ok()?;
+    Some(version.trim_start_matches("v2rayr ").to_string())
+}
+
+pub async fn fetch_latest_version() -> Result<String> {
+    Ok(fetch_release(&client()?, REPO, None).await?.tag)
+}
 
 /// Installs the newest release. Returns its version, or `None` when this is the newest.
 pub async fn update(on_progress: impl Fn(String)) -> Result<Option<String>> {
@@ -49,7 +61,7 @@ fn asset_name() -> Result<String> {
     Ok(format!("v2rayr-cli-{}-{}.{}", ARCH, system, extension))
 }
 
-fn is_newer(tag: &str, current: &str) -> bool {
+pub fn is_newer(tag: &str, current: &str) -> bool {
     let parse = |version: &str| -> Option<Vec<u64>> {
         let version = version.trim_start_matches('v');
         version.split('.').map(|part| part.parse().ok()).collect()
