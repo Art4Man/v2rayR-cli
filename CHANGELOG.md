@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 - 2026-12-25
+
+### Changed
+
+- The bottom line of the Servers tab shows `t` for TUN on/off, next to `d disconnect`.
+
 ## 0.5.1 - 2026-12-25
 
 ### Added
