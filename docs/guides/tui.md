@@ -48,7 +48,7 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 
 | Key | Action |
 |---|---|
-| `Ctrl+V` | Paste links, a subscription address, a configuration or v2rayN rules |
+| `Ctrl+V` | Paste links, a WireGuard file, a subscription address, a configuration or v2rayN rules |
 | `a` / `e` / `x` | Add / edit / delete. Only `y` confirms a deletion |
 | `y` / `Q` | Copy the share link / show it as QR code |
 | `Space` / `A` / `Esc` | Mark / mark all shown / clear the marks |

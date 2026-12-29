@@ -364,7 +364,7 @@ v2rayr switch [OPTIONS] <SERVER>
 
 ## v2rayr import
 
-Import share links.
+Import share links and files.
 
 ```sh
 v2rayr import [OPTIONS] [URIS]...
@@ -372,7 +372,7 @@ v2rayr import [OPTIONS] [URIS]...
 
 | Argument | Description |
 |---|---|
-| `[URIS]...` | Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks), or - for stdin |
+| `[URIS]...` | Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks), files such as WireGuard's .conf, or - for stdin |
 | `--clipboard` | Import from clipboard |
 | `--file <FILE>` | Import from file |
 

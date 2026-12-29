@@ -1729,7 +1729,12 @@ impl App {
                 self.open_rulesets();
                 self.import_rulesets(text)
             }
-            Tab::Servers if !is_url => self.import_servers(text),
+            Tab::Servers if !is_url => match dropped_file(text) {
+                Some(path) => std::fs::read_to_string(&path)
+                    .with_context(|| format!("Failed to read {}", path))
+                    .and_then(|content| self.import_servers(&content, &path)),
+                None => self.import_servers(text, ""),
+            },
             Tab::Servers | Tab::Subscriptions => {
                 let sub = SubItem::new(text.trim().to_string(), String::new());
                 self.save_subscription(&Form::subscription(sub.clone(), true), sub)
@@ -1739,7 +1744,8 @@ impl App {
         self.check(result);
     }
 
-    fn import_servers(&mut self, text: &str) -> Result<()> {
+    /// `path` is the file the text comes from, empty for the clipboard.
+    fn import_servers(&mut self, text: &str, path: &str) -> Result<()> {
         if let Some((core, json)) = raw_config(text) {
             let server = self
                 .selected_server()
@@ -1757,7 +1763,7 @@ impl App {
         }
 
         let result = storage::modify_servers(|servers| {
-            let result = config_parser::parse_from_clipboard(text, servers);
+            let result = config_parser::parse_file(text, path, servers);
             servers.extend(result.imported.iter().cloned());
             Ok(result)
         })?;
@@ -2507,6 +2513,32 @@ pub fn count_of(count: usize, what: &str) -> String {
     format!("{} {}{}", count, what, plural)
 }
 
+/// The path of an existing file, typed or dropped on the window. Terminals then paste its path,
+/// in quotes or with a backslash before special characters.
+fn dropped_file(text: &str) -> Option<String> {
+    let text = text.trim();
+    let quoted = ['\'', '"']
+        .iter()
+        .find_map(|q| text.strip_prefix(*q)?.strip_suffix(*q));
+    let path = match quoted {
+        Some(path) => path.to_string(),
+        None if cfg!(windows) => text.to_string(),
+        None => {
+            let mut chars = text.chars();
+            let mut next = || match chars.next() {
+                Some('\\') => chars.next(),
+                c => c,
+            };
+            std::iter::from_fn(&mut next).collect()
+        }
+    };
+    let path = match (path.strip_prefix("~/"), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => path,
+    };
+    std::path::Path::new(&path).is_file().then_some(path)
+}
+
 /// Recognizes a single core outbound, or a complete sing-box config. Xray outbounds with a
 /// server address are imported as normal servers instead, which can then be edited.
 fn raw_config(text: &str) -> Option<(CoreType, serde_json::Value)> {
@@ -2532,6 +2564,23 @@ fn chain_ids(form: &Form, of: &str) -> Result<(Option<String>, Option<String>)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_file_is_found_by_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("my wg.conf");
+        std::fs::write(&file, "").unwrap();
+        let path = file.to_str().unwrap();
+        let mut forms = vec![format!("'{path}'"), format!("\"{path}\" ")];
+        if cfg!(unix) {
+            forms.push(format!("{} ", path.replace(' ', "\\ ")));
+        }
+        for text in forms {
+            assert_eq!(dropped_file(&text).as_deref(), Some(path), "{text}");
+        }
+        assert_eq!(dropped_file("vless://id@h:1#x"), None);
+        assert_eq!(dropped_file("[Interface]\n[Peer]"), None);
+    }
 
     #[test]
     fn window_follows_the_cursor() {

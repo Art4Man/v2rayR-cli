@@ -193,10 +193,10 @@ pub fn all(app: &App) -> Vec<Action> {
             add(
                 &section,
                 ctrl('V'),
-                "Paste links or an address",
+                "Paste links, an address or a WireGuard file",
                 "v2rayr import --clipboard",
             );
-            with_ctrl.push("Paste links or an address");
+            with_ctrl.push("Paste links, an address or a WireGuard file");
             add(&section, key('/'), "Search", "");
             add(&section, key(' '), "Mark, to act on several", "");
             add(&section, key('A'), "Mark all shown", "");

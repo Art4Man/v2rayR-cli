@@ -1,8 +1,9 @@
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
-use crate::services::share_link;
+use crate::services::{share_link, wireguard};
 use crate::utils::base64_util;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::path::Path;
 
 #[derive(Default)]
 pub struct ImportResult {
@@ -12,7 +13,9 @@ pub struct ImportResult {
     pub errors: Vec<String>,
 }
 
-pub fn parse_from_clipboard(text: &str, existing_servers: &[ProfileItem]) -> ImportResult {
+/// `path` tells where the text comes from, empty if it is no file. WireGuard files contain no
+/// name for their server, so it is called like the file.
+pub fn parse_file(text: &str, path: &str, existing_servers: &[ProfileItem]) -> ImportResult {
     let mut result = ImportResult::default();
     let (profiles, errors) = match parse(text) {
         Ok(parsed) => parsed,
@@ -22,7 +25,17 @@ pub fn parse_from_clipboard(text: &str, existing_servers: &[ProfileItem]) -> Imp
         }
     };
     result.errors = errors;
-    for profile in profiles {
+    let name = Path::new(path).file_stem().unwrap_or_default();
+    let name = name.to_string_lossy();
+    let is_one_of_many = profiles.len() > 1;
+    let is_wireguard = wireguard::is_config(text);
+    for mut profile in profiles {
+        if is_wireguard && !name.is_empty() {
+            profile.remarks = match is_one_of_many {
+                true => format!("{} ({})", name, profile.address),
+                false => name.to_string(),
+            };
+        }
         let known = existing_servers.iter().chain(&result.imported);
         if known.into_iter().any(|s| s.same_endpoint(&profile)) {
             result.duplicates.push(profile.label());
@@ -33,14 +46,16 @@ pub fn parse_from_clipboard(text: &str, existing_servers: &[ProfileItem]) -> Imp
     result
 }
 
-/// Parses share links, base64 lists of them, and the known JSON formats.
+/// Parses share links, base64 lists of them, WireGuard files, and the known JSON formats.
 /// Returns at least one server, plus messages about entries that were skipped.
 pub fn parse(text: &str) -> Result<(Vec<ProfileItem>, Vec<String>)> {
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
         bail!("Input is empty");
     }
-    let results = if text.starts_with(['[', '{']) {
+    let results = if wireguard::is_config(text) {
+        wireguard::parse(text)?
+    } else if text.starts_with(['[', '{']) {
         parse_json(text)?
     } else if text.contains("://") {
         // Terminals send pasted line breaks as \r
@@ -51,10 +66,16 @@ pub fn parse(text: &str) -> Result<(Vec<ProfileItem>, Vec<String>)> {
             .collect()
     } else {
         return match base64_util::decode_flexible(text) {
-            Some(decoded) if decoded.contains("://") || decoded.trim().starts_with(['[', '{']) => {
+            Some(decoded)
+                if wireguard::is_config(&decoded)
+                    || decoded.contains("://")
+                    || decoded.trim().starts_with(['[', '{']) =>
+            {
                 parse(&decoded)
             }
-            _ => bail!("Unrecognized format. Expected share links or a JSON config"),
+            _ => bail!(
+                "Unrecognized format. Expected share links, a WireGuard file or a JSON config"
+            ),
         };
     };
 
@@ -347,7 +368,7 @@ mod tests {
     #[test]
     fn test_parse_share_link() {
         let link = "vless://uuid@example.com:443?type=ws&security=tls&sni=example.com#Test";
-        let result = parse_from_clipboard(link, &[]);
+        let result = parse_file(link, "", &[]);
         assert_eq!(result.imported.len(), 1);
         assert_eq!(result.imported[0].config_type, ConfigType::VLESS);
     }
@@ -355,7 +376,7 @@ mod tests {
     #[test]
     fn test_parse_v2rayn_export() {
         let json = r#"[{"_type":"vmess","remarks":"Test","address":"example.com","port":443,"id":"uuid","network":"ws"}]"#;
-        let result = parse_from_clipboard(json, &[]);
+        let result = parse_file(json, "", &[]);
         assert_eq!(result.imported.len(), 1);
         assert_eq!(result.imported[0].remarks, "Test");
     }
@@ -363,14 +384,14 @@ mod tests {
     #[test]
     fn test_parse_xray_outbound() {
         let json = r#"{"protocol":"vmess","settings":{"vnext":[{"address":"example.com","port":443,"users":[{"id":"uuid"}]}]}}"#;
-        let result = parse_from_clipboard(json, &[]);
+        let result = parse_file(json, "", &[]);
         assert_eq!(result.imported.len(), 1);
         assert_eq!(result.imported[0].config_type, ConfigType::VMess);
     }
 
     #[test]
     fn test_empty_clipboard() {
-        let result = parse_from_clipboard("", &[]);
+        let result = parse_file("", "", &[]);
         assert!(result.errors.iter().any(|e| e.contains("empty")));
     }
 
@@ -408,7 +429,7 @@ mod tests {
         let link = "vless://uuid@example.com:443?type=ws&path=/a#One";
         let (existing, _) = parse(link).unwrap();
         let text = format!("{link}\ntrojan://p@h:1#Two\ntrojan://p@h:1#Again\nvless://broken");
-        let result = parse_from_clipboard(&text, &existing);
+        let result = parse_file(&text, "", &existing);
         assert_eq!(result.duplicates, ["One", "Again"]);
         assert_eq!(result.imported.len(), 1);
         assert_eq!(result.errors.len(), 1);

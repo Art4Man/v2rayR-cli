@@ -13,7 +13,7 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Two cores**: [Xray-core](https://github.com/XTLS/Xray-core) and [sing-box](https://github.com/SagerNet/sing-box), chosen automatically, globally or per server
 - **Protocols**: VMess, VLESS (Reality, xtls-rprx-vision), Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS
 - **Transports**: TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP, QUIC
-- **Import and export**: share links, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
+- **Import and export**: share links, WireGuard files, QR codes, SIP008, v2rayN and Xray JSON, clipboard paste
 - **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy, quota and expiry date
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
 - **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), own routes with rules for sites, addresses, ports and programs, import from v2rayN

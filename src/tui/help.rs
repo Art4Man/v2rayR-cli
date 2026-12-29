@@ -17,7 +17,7 @@ type Lines = &'static [(&'static str, &'static str, &'static str)];
 
 const TEXTS: &[(&str, Lines)] = &[
     (FIRST_STEPS, &[
-        ("Add servers", "Ctrl+V", "Copy the links or the address you got from your provider or a friend, then press Ctrl+V on the Servers tab. An address (https://...) becomes a subscription, which can be updated later."),
+        ("Add servers", "Ctrl+V", "Copy the links or the address you got from your provider or a friend, then press Ctrl+V on the Servers tab. An address (https://...) becomes a subscription, which can be updated later. For a WireGuard file, copy its text, or drop the file on this window."),
         ("Connect", "f, or Enter", "f tests the servers and uses the fastest one. Enter connects to the selected one. The first time, the program that makes the connection (the core) is downloaded."),
         ("Use it in your browser", "S", "S turns on the system proxy: browsers and most apps then use the connection. Without it, only programs that you point to the SOCKS or HTTP port use it."),
         ("Use it in every program", "t", "t turns on TUN: all programs use the connection, also those that ignore the system proxy. It asks for administrator rights."),

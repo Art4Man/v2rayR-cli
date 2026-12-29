@@ -735,6 +735,9 @@ fn build_wireguard(profile: &ProfileItem, tag: &str) -> Result<Value> {
     if let Some(psk) = &profile.wg_preshared_key {
         peer["pre_shared_key"] = json!(psk);
     }
+    if let Some(seconds) = profile.wg_keepalive {
+        peer["persistent_keepalive_interval"] = json!(seconds);
+    }
     let reserved = wireguard_reserved(profile)?;
     if !reserved.is_empty() {
         peer["reserved"] = json!(reserved);

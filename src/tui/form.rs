@@ -183,6 +183,7 @@ fn server_rows(config_type: &ConfigType) -> Vec<Row> {
             rows.push(("", "Local address", "wg_address", NO_CHOICE));
             rows.push(("", "Reserved", "wg_reserved", NO_CHOICE));
             rows.push(("", "MTU", "wg_mtu", NO_CHOICE));
+            rows.push(("", "Keepalive seconds", "wg_keepalive", NO_CHOICE));
         }
         ConfigType::Group => {}
     }
