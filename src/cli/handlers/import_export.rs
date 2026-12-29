@@ -5,9 +5,12 @@ use crate::utils::text::printable;
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::io::{IsTerminal, Read};
+use std::path::Path;
 
-/// `-`, or a pipe when nothing else is given, reads from stdin.
+/// `-`, or a pipe when nothing else is given, reads from stdin. Files can stand between the
+/// links, so that `import *.conf` works.
 pub fn handle_import(mut uris: Vec<String>, clipboard: bool, file: Option<String>) -> Result<()> {
+    // Each text with the path of its file
     let mut inputs = Vec::new();
     let nothing_given = uris.is_empty() && !clipboard && file.is_none();
     if uris.iter().any(|u| u == "-") || (nothing_given && !std::io::stdin().is_terminal()) {
@@ -16,30 +19,31 @@ pub fn handle_import(mut uris: Vec<String>, clipboard: bool, file: Option<String
         std::io::stdin()
             .read_to_string(&mut text)
             .context("Failed to read stdin")?;
-        inputs.push(text);
+        inputs.push((text, String::new()));
     }
+    let (files, uris): (Vec<_>, Vec<_>) = uris.into_iter().partition(|u| is_file(u));
     if !uris.is_empty() {
-        inputs.push(uris.join("\n"));
+        inputs.push((uris.join("\n"), String::new()));
     }
     if clipboard {
         let text = arboard::Clipboard::new()
             .and_then(|mut cb| cb.get_text())
             .context("Failed to read clipboard")?;
-        inputs.push(text);
+        inputs.push((text, String::new()));
     }
-    if let Some(path) = file {
+    for path in files.into_iter().chain(file) {
         let content = std::fs::read_to_string(&path)
             .with_context(|| format!("Failed to read file: {}", path))?;
-        inputs.push(content);
+        inputs.push((content, path));
     }
-    if inputs.iter().all(|text| text.trim().is_empty()) {
-        bail!("Nothing to import. Give links, --file, --clipboard, or pipe them in");
+    if inputs.iter().all(|(text, _)| text.trim().is_empty()) {
+        bail!("Nothing to import. Give links, files, --clipboard, or pipe them in");
     }
 
     let (mut imported, mut duplicates, mut errors) = (Vec::new(), 0, Vec::new());
     storage::modify_servers(|servers| {
-        for input in &inputs {
-            let result = config_parser::parse_from_clipboard(input, servers);
+        for (input, path) in &inputs {
+            let result = config_parser::parse_file(input, path, servers);
             for profile in &result.imported {
                 say!("  + {}", printable(&profile.label()));
                 imported.push(json!({ "id": profile.id, "name": profile.label() }));
@@ -67,6 +71,12 @@ pub fn handle_import(mut uris: Vec<String>, clipboard: bool, file: Option<String
     }
     output::result(json!({ "imported": imported, "duplicates": duplicates, "errors": errors }));
     Ok(())
+}
+
+/// A name that ends in `.conf` counts even when the file is missing, for a clear message.
+fn is_file(argument: &str) -> bool {
+    let is_conf = argument.to_lowercase().ends_with(".conf");
+    !argument.contains("://") && (is_conf || Path::new(argument).is_file())
 }
 
 pub fn handle_export(servers: Vec<String>, all: bool, qr: bool) -> Result<()> {

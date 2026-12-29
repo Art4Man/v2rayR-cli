@@ -7,6 +7,7 @@ Commands take a server by its number in `v2rayr server list`, its name, or its I
 ```sh
 v2rayr import "vless://..." "trojan://..."   # share links
 v2rayr import --clipboard                    # whatever you copied
+v2rayr import office.conf home.conf          # WireGuard files
 v2rayr import --file servers.txt             # a file
 v2rayr import - < links.txt                  # standard input
 ```
@@ -19,7 +20,7 @@ v2rayr import - < links.txt                  # standard input
 | Protocols | VMess, VLESS, Shadowsocks, Trojan, SOCKS, HTTP, Hysteria2, TUIC, WireGuard, AnyTLS |
 | Security | TLS, Reality, pinned certificates |
 | Transports | TCP, WebSocket, gRPC, HTTP/2, HTTPUpgrade, XHTTP, mKCP, QUIC |
-| Formats | Share links, SIP008, v2rayN and Xray JSON |
+| Formats | Share links, WireGuard files (`.conf`), SIP008, v2rayN and Xray JSON |
 
 Servers you already have are skipped. Without a link, enter the values yourself:
 
@@ -27,6 +28,26 @@ Servers you already have are skipped. Without a link, enter the values yourself:
 v2rayr server add trojan --address nl.example.com --port 443 \
   --password secret --tls tls --sni nl.example.com --remarks Amsterdam
 ```
+
+## WireGuard files
+
+```sh
+v2rayr import office.conf
+v2rayr connect office
+```
+
+The server is called like the file. In the terminal interface, copy the text of the file and press `Ctrl+V`, or drop the file on the window.
+
+The file works like any other server: apps reach it through the system proxy or the SOCKS and HTTP ports, and every program does with [TUN](proxy-modes.md). You need neither the WireGuard app nor administrator rights, except for TUN. A few entries of the file have no effect:
+
+| Entry | Instead |
+|---|---|
+| `AllowedIPs` | Everything goes through the server unless your [route](routing.md) says otherwise. For a file that only leads to a company network, use a route that sends just its addresses through the server and the rest directly |
+| `DNS` | The DNS servers in the [settings](../reference/settings.md) |
+| `PostUp`, `PreUp`, `PostDown`, `PreDown` | Never run |
+| `Table`, `ListenPort`, `FwMark` | Not needed |
+
+A file with several peers becomes one server for each peer that has an `Endpoint`. AmneziaWG files are refused, because the cores only speak normal WireGuard.
 
 ## Change a server
 

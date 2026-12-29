@@ -15,3 +15,4 @@ pub mod subscription;
 pub mod system_proxy;
 pub mod traffic;
 pub mod tun;
+pub mod wireguard;

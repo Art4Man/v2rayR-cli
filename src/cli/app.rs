@@ -123,9 +123,10 @@ pub enum Commands {
         server: String,
     },
 
-    /// Import share links
+    /// Import share links and files
     Import {
-        /// Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks), or - for stdin
+        /// Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks), files such as
+        /// WireGuard's .conf, or - for stdin
         uris: Vec<String>,
 
         /// Import from clipboard

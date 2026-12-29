@@ -428,6 +428,9 @@ fn wireguard_settings(profile: &ProfileItem) -> Result<Value> {
     if let Some(psk) = &profile.wg_preshared_key {
         peer["preSharedKey"] = json!(psk);
     }
+    if let Some(seconds) = profile.wg_keepalive {
+        peer["keepAlive"] = json!(seconds);
+    }
     let mut settings = json!({
         "secretKey": profile.password,
         "address": wireguard_addresses(profile),

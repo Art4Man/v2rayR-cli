@@ -472,13 +472,16 @@ fn get_through_http_proxy(port: u16) -> String {
 }
 
 fn get_with_header(port: u16, header: &str) -> String {
+    get(port, "probe.test", header)
+}
+
+fn get(port: u16, host: &str, header: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    let request = format!(
-        "GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n{header}Connection: close\r\n\r\n"
-    );
+    let request =
+        format!("GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\n{header}Connection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).unwrap();
     let mut response = Vec::new();
     let _ = stream.read_to_end(&mut response);
@@ -1477,4 +1480,66 @@ fn prune_gives_a_second_chance() {
     let names: Vec<&str> = left.iter().filter_map(|s| s["remarks"].as_str()).collect();
     assert_eq!(names, ["good", "flaky"]);
     assert_ne!(left[1]["test_failed"], true);
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn a_wireguard_file_connects_with_both_cores() {
+    let mut env = Env::new();
+    let origin = start_origin();
+    let keys = || {
+        let pair = env.tool("sing-box", &["generate", "wg-keypair"]);
+        (value_of(&pair, "PrivateKey"), value_of(&pair, "PublicKey"))
+    };
+    let (server_private, server_public) = keys();
+    let (private, public) = keys();
+    // A UDP port cannot be tried with a connection, so the server also has a SOCKS port
+    let (port, ready) = (free_port(), free_port());
+    let config = json!({
+        "log": {"level": "warn"},
+        "inbounds": [{"type": "socks", "listen": "127.0.0.1", "listen_port": ready}],
+        "endpoints": [{"type": "wireguard", "tag": "wg", "address": ["10.8.0.1/24"],
+            "listen_port": port, "private_key": server_private,
+            "peers": [{"public_key": public, "pre_shared_key": server_public,
+                "allowed_ips": ["10.8.0.2/32"]}]}],
+        "outbounds": [{"type": "direct"}],
+        "route": {"rules": [{"inbound": ["wg"], "port": [80], "action": "route-options",
+            "override_address": "127.0.0.1", "override_port": origin}]}
+    });
+    env.start_server("sing-box", config, &[ready]);
+
+    let file = env.file("office.conf");
+    let text = format!(
+        "[Interface]\nPrivateKey = {private}\nAddress = 10.8.0.2/24\nDNS = 10.8.0.1\n\n[Peer]\n\
+         PublicKey = {server_public}\nPresharedKey = {server_public}\nAllowedIPs = 0.0.0.0/0\n\
+         Endpoint = 127.0.0.1:{port}\nPersistentKeepalive = 25\n"
+    );
+    std::fs::write(&file, text).unwrap();
+    env.ok(&["import", path_str(&file)]);
+    // An address in a documentation network: only the tunnel leads to an answer
+    env.ok(&["config", "set", "ping.http_ping_url", "custom"]);
+    env.ok(&[
+        "config",
+        "set",
+        "ping.http_ping_custom_url",
+        "http://203.0.113.7/",
+    ]);
+    env.ok(&["config", "set", "ping.http_ping_timeout_secs", "5"]);
+    for core in ["xray", "singbox"] {
+        env.ok(&["server", "set", "office", "core_override", core]);
+        env.validate("office", false).unwrap();
+        env.validate("office", true).unwrap();
+        let tested = env.ok(&["speed", "ping", "office", "--real"]);
+        let latency = &servers(&env)[0]["latency"];
+        assert!(latency.is_u64(), "{core}: {tested}");
+        env.ok(&["server", "set", "office", "latency", ""]);
+
+        let (socks, http) = (free_port().to_string(), free_port());
+        env.ok(&["config", "set", "inbound.socks_port", &socks]);
+        env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+        env.ok(&["connect", "office"]);
+        let answer = get(http, "203.0.113.7", "");
+        assert!(answer.ends_with("origin"), "{core}: {answer}");
+        env.ok(&["disconnect"]);
+    }
 }

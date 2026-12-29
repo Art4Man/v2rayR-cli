@@ -83,7 +83,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         Line::from("  Welcome to v2rayR").bold(),
         Line::default(),
-        Line::from("  Paste the link or address from your provider or a friend and press Enter."),
+        Line::from("  Paste a link, an address or a WireGuard file and press Enter."),
         Line::default(),
         Line::from(format!("  ┌{}┐", "─".repeat(width))),
         Line::from(format!("  │{}│", pad(&fit_end(&text, width), width))),

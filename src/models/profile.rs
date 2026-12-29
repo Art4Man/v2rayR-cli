@@ -245,6 +245,9 @@ pub struct ProfileItem {
     pub wg_preshared_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wg_mtu: Option<u32>,
+    /// Seconds between packets that keep a NAT mapping open; off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_keepalive: Option<u16>,
     /// Id of a server this one is dialed through (proxy chain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -366,6 +369,7 @@ impl ProfileItem {
             wg_reserved: None,
             wg_preshared_key: None,
             wg_mtu: None,
+            wg_keepalive: None,
             via: None,
             exit: None,
             members: Vec::new(),

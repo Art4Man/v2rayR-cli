@@ -417,6 +417,7 @@ fn parse_wireguard(uri: &str) -> Result<ProfileItem> {
             "address" => profile.wg_address = Some(value),
             "reserved" => profile.wg_reserved = Some(value),
             "mtu" => profile.wg_mtu = value.parse().ok(),
+            "keepalive" => profile.wg_keepalive = value.parse().ok(),
             _ => {}
         }
     }
@@ -440,6 +441,13 @@ fn to_wireguard_link(profile: &ProfileItem) -> Result<String> {
             (
                 "mtu",
                 profile.wg_mtu.map(|m| m.to_string()).unwrap_or_default(),
+            ),
+            (
+                "keepalive",
+                profile
+                    .wg_keepalive
+                    .map(|k| k.to_string())
+                    .unwrap_or_default(),
             ),
         ],
     ))
@@ -522,7 +530,7 @@ fn split_query(s: &str) -> (&str, String) {
     }
 }
 
-fn parse_host_port(s: &str) -> Result<(String, u16)> {
+pub fn parse_host_port(s: &str) -> Result<(String, u16)> {
     let s = s.trim_end_matches('/');
     // Handle [ipv6]:port
     if let Some(rest) = s.strip_prefix('[') {
