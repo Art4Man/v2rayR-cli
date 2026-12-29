@@ -1516,13 +1516,15 @@ fn a_wireguard_file_connects_with_both_cores() {
     );
     std::fs::write(&file, text).unwrap();
     env.ok(&["import", path_str(&file)]);
-    // An address in a documentation network: only the tunnel leads to an answer
+    // The tunnel answers for this address with "origin", the real one never does. It must be a
+    // public one: every route sends private and documentation networks directly.
+    env.ok(&["config", "set", "routing.mode", "global"]);
     env.ok(&["config", "set", "ping.http_ping_url", "custom"]);
     env.ok(&[
         "config",
         "set",
         "ping.http_ping_custom_url",
-        "http://203.0.113.7/",
+        "http://9.9.9.9/",
     ]);
     env.ok(&["config", "set", "ping.http_ping_timeout_secs", "5"]);
     for core in ["xray", "singbox"] {
@@ -1538,7 +1540,36 @@ fn a_wireguard_file_connects_with_both_cores() {
         env.ok(&["config", "set", "inbound.socks_port", &socks]);
         env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
         env.ok(&["connect", "office"]);
-        let answer = get(http, "203.0.113.7", "");
+        let answer = get(http, "9.9.9.9", "");
+        assert!(answer.ends_with("origin"), "{core}: {answer}");
+        env.ok(&["disconnect"]);
+    }
+
+    // The way to a company network that the servers guide describes
+    env.ok(&["routing", "create", "Office", "--final", "direct"]);
+    env.ok(&["routing", "set", "Office"]);
+    env.ok(&[
+        "routing",
+        "rule-add",
+        "--outbound",
+        "proxy",
+        "--ip",
+        "10.20.0.0/16",
+    ]);
+    env.ok(&["config", "set", "routing.mode", "rule"]);
+    env.ok(&[
+        "config",
+        "set",
+        "ping.http_ping_custom_url",
+        "http://10.20.0.5/",
+    ]);
+    for core in ["xray", "singbox"] {
+        env.ok(&["server", "set", "office", "core_override", core]);
+        env.ok(&["connect", "office"]);
+        let port = env.ok(&["config", "show", "--output", "json"]);
+        let port: Value = serde_json::from_str(&port).unwrap();
+        let port = port["inbound"]["http_port"].as_u64().unwrap() as u16;
+        let answer = get(port, "10.20.0.5", "");
         assert!(answer.ends_with("origin"), "{core}: {answer}");
         env.ok(&["disconnect"]);
     }

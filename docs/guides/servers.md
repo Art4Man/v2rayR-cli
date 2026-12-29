@@ -42,10 +42,20 @@ The file works like any other server: apps reach it through the system proxy or 
 
 | Entry | Instead |
 |---|---|
-| `AllowedIPs` | Everything goes through the server unless your [route](routing.md) says otherwise. For a file that only leads to a company network, use a route that sends just its addresses through the server and the rest directly |
+| `AllowedIPs` | Everything goes through the server unless your [route](routing.md) says otherwise. See below for a company network |
 | `DNS` | The DNS servers in the [settings](../reference/settings.md) |
 | `PostUp`, `PreUp`, `PostDown`, `PreDown` | Never run |
 | `Table`, `ListenPort`, `FwMark` | Not needed |
+
+For a file that only leads to a company network, make a route that sends just its addresses through the server:
+
+```sh
+v2rayr routing create Office --final direct
+v2rayr routing set Office
+v2rayr routing rule-add --outbound proxy --ip 10.20.0.0/16
+```
+
+This works through the system proxy and the SOCKS and HTTP ports. TUN always leaves private addresses (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`) out of the connection, whatever the route says.
 
 A file with several peers becomes one server for each peer that has an `Endpoint`. AmneziaWG files are refused, because the cores only speak normal WireGuard.
 
