@@ -56,6 +56,8 @@ pub const COMMON: &[Setting] = &[
         "Browsers and most apps use the connection. Some programs ignore it."),
     setting("Use for all programs (TUN)", "general.tun_mode", BOOL,
         "Every program uses the connection. Asks for administrator rights on every connect."),
+    setting("Persist tunnel", "general.persist_tunnel", BOOL,
+        "Switching servers leaves TUN and the system proxy on, so nothing goes past the connection meanwhile."),
     setting("Switch if a server dies", "general.auto_switch", BOOL,
         "Switch server when it stops answering. May connect you to another country."),
     setting("Route", ROUTE, NO_CHOICE,

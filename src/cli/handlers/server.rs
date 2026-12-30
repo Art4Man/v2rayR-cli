@@ -1,7 +1,8 @@
 use crate::cli::app::{ProtocolArg, ServerCommands};
 use crate::cli::output;
 use crate::core::session::SessionInfo;
-use crate::core::{manager, plan, singbox_config_gen};
+use crate::core::singbox_config_gen::Servers;
+use crate::core::{manager, plan};
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
@@ -228,11 +229,11 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             let mut config = storage::load_config()?;
             let plan = plan::build(&server, &config)?;
             if tun || config.general.tun_mode {
-                manager::add_tunnel_ports(&plan, &mut config)?;
+                manager::add_tunnel_ports(&plan, &mut config, &Default::default())?;
             }
             output::print_json(&if tun {
-                let binary = manager::find_binary(plan.core, &config)?;
-                singbox_config_gen::generate_tun(&plan, &config, &binary)?
+                manager::find_binary(plan.core, &config)?;
+                manager::generate_tun(&plan, &config, Servers::Inside)?
             } else {
                 manager::build_config(&plan, &config)?
             });

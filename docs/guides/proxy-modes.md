@@ -5,7 +5,7 @@ After you connect, the server is available on two local ports. These options dec
 | | Only the ports | System proxy | TUN mode |
 |---|---|---|---|
 | Used by | Programs you set up | Browsers and most apps | Every program |
-| Administrator rights | No | No | On every connect |
+| Administrator rights | No | No | On every connect, except with a [persistent tunnel](#switch-servers-without-a-gap) |
 | Extra program | No | No | sing-box |
 | Key | | `S` | `t` |
 
@@ -50,6 +50,22 @@ It uses sing-box, also when your server runs on Xray. Creating the network card 
 
 > [!NOTE]
 > [Autostart](reliability.md#start-with-the-computer) cannot start TUN mode, because nobody is there to enter the password.
+
+## Switch servers without a gap
+
+When you connect to another server, v2rayr first ends the old connection, with the virtual network card and the system proxy. For about a second, your programs use the internet directly and sites see your own address. To prevent that:
+
+```sh
+v2rayr config set general.persist_tunnel true
+```
+
+Or turn on **Persist tunnel** in the Settings tab. v2rayr then replaces only the server and leaves the rest on:
+
+- Nothing goes past the connection. Programs wait a moment, usually less than a second, and downloads that are running have to start again.
+- TUN mode does not ask for your password again.
+- If the new server does not start, v2rayr goes back to the old one.
+
+v2rayr still makes a completely new connection when more than the server changes, for example after you changed the ports or turned TUN mode on or off. The same goes for connecting to the same server again, which helps when something hangs.
 
 ## Share with the local network
 

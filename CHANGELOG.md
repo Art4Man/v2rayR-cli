@@ -7,6 +7,7 @@
 - WireGuard files: `v2rayr import office.conf`, or copy the text and press `Ctrl+V`, or drop the file on the window. The server is called like the file.
 - `v2rayr import` takes files next to links, also several: `v2rayr import *.conf`.
 - WireGuard servers can have a keepalive (`wg_keepalive`).
+- "Persist tunnel" in the Settings tab, or `v2rayr config set general.persist_tunnel true`: switching servers leaves TUN mode and the system proxy on. Programs that use the connection cannot get past it meanwhile, no password is needed, and when the new server does not start, the old one is used again. It is off by default.
 
 ### Fixed
 

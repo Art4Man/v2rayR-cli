@@ -1165,7 +1165,11 @@ impl App {
 
     fn needs_password(&self, action: &Action) -> bool {
         let wants_tun = matches!(action, Action::Connect(_)) && self.config.general.tun_mode;
-        (wants_tun || tun::is_running()) && tun::needs_password()
+        let keeps_tun = || match action {
+            Action::Connect(server) => manager::keeps_tun(server, &self.config),
+            Action::Disconnect => false,
+        };
+        (wants_tun || tun::is_running()) && tun::needs_password() && !keeps_tun()
     }
 
     fn start_action(&mut self, action: Action) {
@@ -2406,9 +2410,14 @@ impl App {
             }
             Msg::Connected(server, Err(e)) => {
                 self.busy = None;
-                // Problems found before the switch leave the old connection running
-                if manager::get_running_core().is_none() {
-                    self.detach();
+                // The old server is used on, with `persist_tunnel` maybe in a new process
+                match manager::get_running_core() {
+                    None => self.detach(),
+                    Some((core, pid)) => {
+                        if self.connection.as_ref().is_none_or(|c| c.pid != pid) {
+                            self.attach(self.config.general.active_server_id.clone(), core, pid);
+                        }
+                    }
                 }
                 self.close_start();
                 self.error(format!("'{}': {:#}", truncate(&server.label(), 40), e));

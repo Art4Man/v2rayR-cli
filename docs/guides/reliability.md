@@ -30,7 +30,7 @@ v2rayr connect --follow  # stay in the terminal with live logs, Ctrl+C disconnec
 v2rayr config set general.auto_switch true
 ```
 
-When the server stops answering, the monitor tests your other servers, those of the same subscription first, and moves the connection to the fastest one that works. Ports, system proxy and TUN mode stay as they are.
+When the server stops answering, the monitor tests your other servers, those of the same subscription first, and moves the connection to the fastest one that works. Ports, system proxy and TUN mode stay as they are. [Persist tunnel](proxy-modes.md#switch-servers-without-a-gap) does the same when you switch by hand.
 
 > [!NOTE]
 > This is off by default, because the new server may be in another country.

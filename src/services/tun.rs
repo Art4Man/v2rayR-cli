@@ -4,8 +4,8 @@
 use crate::core::manager;
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
-use serde_json::Value;
-use std::net::{Ipv4Addr, UdpSocket};
+use serde_json::{json, Value};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -15,6 +15,12 @@ use std::time::{Duration, Instant};
 pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 18, 0, 1);
 /// sing-box sets up the interface and routes right after launch, or exits
 const START_TIME: Duration = Duration::from_millis(1500);
+
+/// The servers in use by address and by name, as rule sets in files. sing-box reads them again
+/// when they change, so TUN can keep running while another server takes over.
+pub const SERVER_SETS: [&str; 2] = ["server-ips", "server-names"];
+/// sing-box waits 100 ms for further changes before it reads a file again
+const RELOAD_TIME: Duration = Duration::from_millis(300);
 
 #[cfg(unix)]
 fn is_admin() -> bool {
@@ -75,6 +81,69 @@ pub fn is_running() -> bool {
     paths::tun_pid_file().exists() && process::running(&paths::tun_pid_file()).is_some()
 }
 
+pub fn server_set_file(set: &str) -> PathBuf {
+    let dir = paths::config_dir().join("rule-sets");
+    dir.join(format!("{}.json", set))
+}
+
+/// Hosts by the key that sing-box has for them, in the order of `SERVER_SETS`.
+pub fn sort_hosts(hosts: &[String]) -> [(&'static str, Vec<&String>); 2] {
+    let is_ip = |host: &&String| host.parse::<IpAddr>().is_ok();
+    let (ips, names) = hosts.iter().partition(is_ip);
+    [("ip_cidr", ips), ("domain", names)]
+}
+
+/// Hosts that the core may reach past TUN. Only the monitor and those who stopped it change
+/// them, so two never do at the same time.
+pub fn servers() -> Vec<String> {
+    let hosts = SERVER_SETS.into_iter().filter_map(|set| {
+        let json = std::fs::read(server_set_file(set)).ok()?;
+        let json: Value = serde_json::from_slice(&json).ok()?;
+        let rule = json["rules"][0].as_object()?.values().next()?;
+        serde_json::from_value::<Vec<String>>(rule.clone()).ok()
+    });
+    hosts.flatten().collect()
+}
+
+/// Returns whether that changed something.
+pub fn set_servers(hosts: &[String]) -> Result<bool> {
+    let mut changed = false;
+    for (set, (key, mut hosts)) in SERVER_SETS.into_iter().zip(sort_hosts(hosts)) {
+        hosts.sort();
+        hosts.dedup();
+        let rules = match hosts.is_empty() {
+            true => json!([]),
+            false => json!([{ key: hosts }]),
+        };
+        let json = json!({ "version": 3, "rules": rules }).to_string();
+        let path = server_set_file(set);
+        if std::fs::read_to_string(&path).is_ok_and(|old| old == json) {
+            continue;
+        }
+        paths::write_atomic(&path, json.as_bytes())?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// A running TUN knows the new hosts when this returns.
+pub fn add_servers(hosts: &[String]) -> Result<()> {
+    if set_servers(&[&servers(), hosts].concat())? && is_running() {
+        std::thread::sleep(RELOAD_TIME);
+    }
+    Ok(())
+}
+
+fn config_file() -> PathBuf {
+    paths::config_dir().join("tun_config.json")
+}
+
+/// Whether TUN runs with exactly this config.
+pub fn runs_with(config: &Value) -> bool {
+    let json = std::fs::read(config_file()).unwrap_or_default();
+    is_running() && serde_json::from_slice::<Value>(&json).is_ok_and(|c| c == *config)
+}
+
 /// A TUN process that was just launched.
 pub struct Launch {
     at: Instant,
@@ -87,7 +156,7 @@ pub struct Launch {
 /// tunnel opens, sing-box does not see yet which program sends something. It would take the
 /// core's connection to the server for one of the others, and hand it back to the core.
 pub fn start(singbox: &Path, config: &Value) -> Result<Launch> {
-    let config_path = paths::config_dir().join("tun_config.json");
+    let config_path = config_file();
     manager::write_config(&config_path, config)?;
 
     let log = paths::log_dir().join("tun-start.log");

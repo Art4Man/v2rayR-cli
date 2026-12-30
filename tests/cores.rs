@@ -63,7 +63,29 @@ impl Env {
         let mut command = Command::new(env!("CARGO_BIN_EXE_v2rayr"));
         command.args(args);
         command.env("V2RAYR_CONFIG_DIR", self.dir.path());
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = std::iter::once(self.file("tools")).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(dirs).unwrap());
         command
+    }
+
+    /// Puts a program before the real one. It only writes down how it is called.
+    #[cfg(unix)]
+    fn replace_tool(&self, name: &str, output: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.file("tools").join(name);
+        std::fs::create_dir_all(self.file("tools")).unwrap();
+        let calls = self.file("tool-calls");
+        let script = format!(
+            "#!/bin/sh\necho {name} \"$@\" >> '{}'\nprintf '{output}'\n",
+            calls.display()
+        );
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn tool_calls(&self) -> String {
+        std::fs::read_to_string(self.file("tool-calls")).unwrap_or_default()
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -1288,10 +1310,7 @@ fn tunnel_follows_rules_for_programs() {
             (name, "both", "one", true),
             (name, "block", "one", false),
         ] {
-            let socks = free_port();
-            // Held until both configs are made, or they could choose this port too
-            let held = TcpListener::bind("127.0.0.1:0").unwrap();
-            let tunnel = held.local_addr().unwrap().port();
+            let [socks, tunnel] = [free_port(), free_port()];
             env.ok(&["config", "set", "inbound.socks_port", &socks.to_string()]);
             let edit = ["routing", "rule-edit", "0", "--process", process];
             env.ok(&[&edit[..], &["--outbound", outbound]].concat());
@@ -1303,7 +1322,6 @@ fn tunnel_follows_rules_for_programs() {
             tun["inbounds"] = json!([{"type": "http", "tag": "tun-in",
                 "listen": "127.0.0.1", "listen_port": tunnel}]);
             tun["route"]["auto_detect_interface"] = json!(false);
-            drop(held);
             let running = env.servers.len();
             env.start_server("sing-box", tun, &[tunnel]);
             env.start_server(core, main, &[socks]);
@@ -1572,5 +1590,321 @@ fn a_wireguard_file_connects_with_both_cores() {
         let answer = get(port, "10.20.0.5", "");
         assert!(answer.ends_with("origin"), "{core}: {answer}");
         env.ok(&["disconnect"]);
+    }
+}
+
+/// With `persist_tunnel` only the core changes. A server that does not even start is no loss.
+#[test]
+#[ignore = "needs the cores"]
+fn switching_in_place_changes_only_the_server() {
+    let mut env = Env::new();
+    let [fast, slow] = start_fast_and_slow(&mut env);
+    let http = free_port();
+    for (key, port) in [
+        ("inbound.socks_port", free_port()),
+        ("inbound.http_port", http),
+        ("core.stats_api_port", free_port()),
+    ] {
+        env.ok(&["config", "set", key, &port.to_string()]);
+    }
+    let names = [(fast, "one".to_string()), (slow, "two".to_string())];
+    import(&env, names.into_iter());
+    // Xray refuses this key, but not before it starts
+    let options = "security=reality&pbk=bad&sni=h.com";
+    env.ok(&[
+        "import",
+        &format!("vless://{UUID}@127.0.0.1:{fast}?{options}#broken"),
+    ]);
+
+    // Windows changes its settings with a tool that is also needed for other things
+    let has_proxy = cfg!(unix);
+    #[cfg(unix)]
+    {
+        env.replace_tool("gsettings", "");
+        env.replace_tool("networksetup", "All services:\\nWi-Fi\\n");
+        env.ok(&["config", "set", "general.system_proxy_enabled", "true"]);
+    }
+    let run = |args: &[&str]| {
+        let mut command = env.command(args);
+        command.env("XDG_CURRENT_DESKTOP", "GNOME");
+        command.output().unwrap()
+    };
+    let status = || -> Value {
+        serde_json::from_slice(&run(&["status", "--output", "json"]).stdout).unwrap()
+    };
+
+    for persist in [false, true] {
+        let value = persist.to_string();
+        env.ok(&["config", "set", "general.persist_tunnel", &value]);
+        assert!(run(&["connect", "one"]).status.success());
+        for (server, core) in [("two", "singbox"), ("one", "xray")] {
+            env.ok(&["config", "set", "core.default_core", core]);
+            let before = env.tool_calls();
+            let output = run(&["connect", server]);
+            assert!(output.status.success(), "{}", text(&output));
+            assert!(get_through_http_proxy(http).ends_with("origin"));
+            let status = status();
+            assert_eq!(status["server"], server, "{status}");
+            assert_eq!(status["http_port"], http, "{status}");
+            assert_eq!(status["system_proxy"], has_proxy, "{status}");
+            assert_eq!(env.tool_calls() == before, persist || !has_proxy);
+        }
+
+        let output = run(&["connect", "broken"]);
+        assert!(!output.status.success());
+        let error = text(&output);
+        assert_eq!(
+            error.contains("Still connected to 'one'"),
+            persist,
+            "{error}"
+        );
+        let status = status();
+        assert_eq!(status["connected"], persist, "{status}");
+        assert_eq!(status["system_proxy"], persist && has_proxy, "{status}");
+        if persist {
+            assert_eq!(status["server"], "one");
+            assert_eq!(status["reconnect_needed"], false, "{status}");
+            assert!(get_through_http_proxy(http).ends_with("origin"));
+            let config: Value =
+                serde_json::from_str(&env.ok(&["config", "show", "--output", "json"])).unwrap();
+            let one = servers(&env).into_iter().find(|s| s["remarks"] == "one");
+            assert_eq!(config["general"]["active_server_id"], one.unwrap()["id"]);
+        }
+    }
+    assert!(run(&["disconnect"]).status.success());
+    assert!(TcpStream::connect(("127.0.0.1", http)).is_err());
+}
+
+/// TUN with a real device, between two networks that this computer does not notice.
+#[cfg(target_os = "linux")]
+mod tunnel {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::os::fd::AsRawFd;
+    use std::sync::Mutex;
+
+    const HOME: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
+    /// Public, because every route sends private and documentation networks directly
+    const SITE: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
+    const SERVERS: [Ipv4Addr; 2] = [
+        Ipv4Addr::new(203, 0, 113, 10),
+        Ipv4Addr::new(203, 0, 113, 20),
+    ];
+
+    /// A computer at home, and the internet with a site and two servers.
+    struct Network {
+        home: String,
+        internet: String,
+        visitors: Arc<Mutex<Vec<IpAddr>>>,
+    }
+
+    fn ip(args: &str) {
+        let output = Command::new("ip").args(args.split(' ')).output().unwrap();
+        assert!(output.status.success(), "ip {args}: {}", text(&output));
+    }
+
+    /// Runs `what` and the programs it starts in another network.
+    fn inside<T: Send>(network: &str, what: impl FnOnce() -> T + Send) -> T {
+        let file = std::fs::File::open(format!("/run/netns/{network}")).unwrap();
+        std::thread::scope(|threads| {
+            let thread = threads.spawn(|| {
+                // SAFETY: the descriptor is open, and only this thread moves
+                let result = unsafe { libc::setns(file.as_raw_fd(), libc::CLONE_NEWNET) };
+                assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+                what()
+            });
+            thread.join().unwrap()
+        })
+    }
+
+    impl Network {
+        fn new() -> Self {
+            let name = |end: &str| format!("v2rayr-{}-{end}", std::process::id());
+            let network = Self {
+                home: name("home"),
+                internet: name("internet"),
+                visitors: Arc::default(),
+            };
+            let Self { home, internet, .. } = &network;
+            for name in [home, internet] {
+                ip(&format!("netns add {name}"));
+                ip(&format!("-n {name} link set lo up"));
+            }
+            ip(&format!(
+                "-n {home} link add eth0 type veth peer name eth0 netns {internet}"
+            ));
+            for (name, address) in [(home, HOME), (internet, Ipv4Addr::new(10, 0, 0, 1))] {
+                ip(&format!("-n {name} address add {address}/24 dev eth0"));
+                ip(&format!("-n {name} link set eth0 up"));
+            }
+            ip(&format!("-n {home} route add default via 10.0.0.1"));
+            for address in [SITE, SERVERS[0], SERVERS[1]] {
+                ip(&format!("-n {internet} address add {address}/32 dev lo"));
+            }
+            inside(internet, || network.start_site());
+            network
+        }
+
+        /// Tells every visitor its address.
+        fn start_site(&self) {
+            let listener = TcpListener::bind((SITE, 80)).unwrap();
+            let visitors = self.visitors.clone();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let visitor = stream.peer_addr().unwrap().ip();
+                    visitors.lock().unwrap().push(visitor);
+                    std::thread::spawn(move || {
+                        let mut request = [0; 1024];
+                        let _ = stream.read(&mut request);
+                        let body = visitor.to_string();
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", body.len());
+                        let _ = write!(stream, "{head}\r\nConnection: close\r\n\r\n{body}");
+                    });
+                }
+            });
+        }
+
+        /// The address that the site sees, from a program that knows nothing of a proxy.
+        fn visit(&self) -> Option<IpAddr> {
+            inside(&self.home, || {
+                let limit = Duration::from_secs(3);
+                let site = SocketAddr::from((SITE, 80));
+                let mut stream = TcpStream::connect_timeout(&site, limit).ok()?;
+                stream.set_read_timeout(Some(limit)).ok()?;
+                write!(stream, "GET / HTTP/1.1\r\nHost: {SITE}\r\n\r\n").ok()?;
+                let mut response = String::new();
+                stream.read_to_string(&mut response).ok()?;
+                response.lines().last()?.parse().ok()
+            })
+        }
+
+        /// The TUN process and its device.
+        fn tunnel(&self, env: &Env) -> (String, u32) {
+            let index = || unsafe { libc::if_nametoindex(c"tun0".as_ptr()) };
+            let pid = std::fs::read_to_string(env.file("tun.pid")).unwrap_or_default();
+            (pid, inside(&self.home, index))
+        }
+    }
+
+    impl Drop for Network {
+        fn drop(&mut self) {
+            for name in [&self.home, &self.internet] {
+                let _ = Command::new("ip").args(["netns", "del", name]).output();
+            }
+        }
+    }
+
+    /// Sets a flag when it goes, also after a failed check. Threads would wait for ever.
+    struct AtTheEnd<'a>(&'a AtomicBool);
+
+    impl Drop for AtTheEnd<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives this computer two servers. Returns `None` where TUN cannot be tested.
+    fn set_up(test: &str) -> Option<(Env, Network)> {
+        // SAFETY: geteuid() cannot fail and touches no memory
+        if unsafe { libc::geteuid() } != 0 {
+            let cores = std::env::var("V2RAYR_TEST_CORES").unwrap();
+            let program = std::env::current_exe().unwrap();
+            let sudo = |args: &[&str]| Command::new("sudo").arg("-n").args(args).output();
+            if !sudo(&["true"]).is_ok_and(|o| o.status.success()) {
+                eprintln!("Skipped, because it needs root");
+                return None;
+            }
+            let cores = format!("V2RAYR_TEST_CORES={cores}");
+            let test = format!("tunnel::{test}");
+            let args = ["--ignored", "--exact", &test];
+            let output = sudo(&[&["env", &cores, path_str(&program)], &args[..]].concat());
+            let output = output.unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+            return None;
+        }
+        let network = Network::new();
+        let mut env = Env::new();
+        let [first, second] = [free_port(), free_port()];
+        let server = json!({
+            "log": { "level": "warn" },
+            "inbounds": [
+                { "type": "shadowsocks", "tag": "in0", "listen": "0.0.0.0", "listen_port": first,
+                  "method": "aes-128-gcm", "password": UUID },
+                { "type": "vless", "tag": "in1", "listen": "0.0.0.0", "listen_port": second,
+                  "users": [{ "uuid": UUID }] }
+            ],
+            "outbounds": [
+                { "type": "direct", "tag": "out0", "inet4_bind_address": SERVERS[0] },
+                { "type": "direct", "tag": "out1", "inet4_bind_address": SERVERS[1] }
+            ],
+            "route": { "rules": [
+                { "inbound": ["in0"], "outbound": "out0" },
+                { "inbound": ["in1"], "outbound": "out1" }
+            ]}
+        });
+        inside(&network.internet, || {
+            env.start_server("sing-box", server, &[first, second])
+        });
+        let login = base64(format!("aes-128-gcm:{UUID}").as_bytes());
+        // The first one runs with Xray, the second one with sing-box
+        env.ok(&[
+            "import",
+            &format!("ss://{login}@{}:{first}#one", SERVERS[0]),
+            &format!("vless://{UUID}@{}:{second}?type=tcp#two", SERVERS[1]),
+        ]);
+        env.ok(&["server", "set", "two", "core_override", "singbox"]);
+        env.ok(&["config", "set", "general.tun_mode", "true"]);
+        env.ok(&["config", "set", "routing.mode", "global"]);
+        env.ok(&["config", "set", "ping.http_ping_url", "custom"]);
+        let url = format!("http://{SITE}/");
+        env.ok(&["config", "set", "ping.http_ping_custom_url", &url]);
+        Some((env, network))
+    }
+
+    #[test]
+    #[ignore = "needs the cores, and root"]
+    fn stays_while_the_server_changes() {
+        let Some((env, network)) = set_up("stays_while_the_server_changes") else {
+            return;
+        };
+        let connect = |server: &str| inside(&network.home, || env.ok(&["connect", server]));
+        assert_eq!(network.visit(), Some(HOME.into()));
+        connect("one");
+        assert_eq!(network.visit(), Some(SERVERS[0].into()));
+        let before = network.tunnel(&env);
+        connect("two");
+        assert_eq!(network.visit(), Some(SERVERS[1].into()));
+        assert_ne!(network.tunnel(&env), before, "a new tunnel by default");
+
+        env.ok(&["config", "set", "general.persist_tunnel", "true"]);
+        let before = network.tunnel(&env);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            let _stop = AtTheEnd(&stop);
+            network.visitors.lock().unwrap().clear();
+            let visit = || {
+                while !stop.load(Ordering::Relaxed) {
+                    network.visit();
+                }
+            };
+            for _ in 0..3 {
+                threads.spawn(visit);
+            }
+            for (server, address) in [("one", 0), ("two", 1), ("one", 0)] {
+                assert!(connect(server).contains("stayed on"));
+                assert_eq!(network.visit(), Some(SERVERS[address].into()), "{server}");
+                assert_eq!(network.tunnel(&env), before, "{server}");
+            }
+        });
+        let visitors = network.visitors.lock().unwrap().clone();
+        assert!(visitors.len() > 20, "{visitors:?}");
+        assert!(!visitors.contains(&HOME.into()), "past the tunnel");
+
+        // Connecting to the same server again is for when something hangs
+        assert!(!connect("one").contains("stayed on"));
+        assert_ne!(network.tunnel(&env), before);
+        inside(&network.home, || env.ok(&["disconnect"]));
+        assert_eq!(network.tunnel(&env), (String::new(), 0));
+        assert_eq!(network.visit(), Some(HOME.into()));
     }
 }

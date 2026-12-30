@@ -71,7 +71,7 @@ The second one shows the TUN process and needs the installed core.
 
 1. The server, your settings and the active ruleset are turned into a core configuration.
 2. A missing core is downloaded and its SHA-256 is checked.
-3. The TUN process starts if it is on, then the core, then the system proxy if it is on.
+3. The TUN process starts if it is on, then the core, then the system proxy if it is on. With a [persistent tunnel](guides/proxy-modes.md#switch-servers-without-a-gap), another server replaces only the core.
 4. A real request goes through the server. v2rayr reports the delay, or that no traffic gets through.
 5. The monitor takes over, see [Reliability](guides/reliability.md).
 

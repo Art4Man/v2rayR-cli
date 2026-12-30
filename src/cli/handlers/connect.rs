@@ -517,7 +517,8 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
         say!("  System proxy: on");
     }
     if config.general.tun_mode {
-        say!("  TUN:   on");
+        let state = if session.in_place { "stayed on" } else { "on" };
+        say!("  TUN:   {}", state);
     }
     for warning in session.warnings {
         eprintln!("Warning: {}", output::clean(&warning));

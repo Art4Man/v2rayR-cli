@@ -375,6 +375,10 @@ impl Search {
         servers.truncate(CANDIDATES);
         self.tested = start + servers.len();
 
+        if session.tun {
+            // Those of a subscription update since the connection was made, for example
+            tun::add_servers(&manager::server_names()?)?;
+        }
         let results = speed_test::real_delays(&servers, &session.config, true).await?;
         self.pause = (self.pause * 2).clamp(SEARCH_PAUSE, MAX_SEARCH_PAUSE);
         self.next = Some(Instant::now() + self.pause);

@@ -1,5 +1,6 @@
 use crate::core::session::{self, SessionInfo};
-use crate::core::{plan, singbox_config_gen, xray_config_gen};
+use crate::core::singbox_config_gen::{self, Servers};
+use crate::core::{plan, xray_config_gen};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::monitor::Problem;
@@ -7,6 +8,7 @@ use crate::services::{app_logger, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,6 +21,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Session {
     pub core: CoreType,
     pub pid: u32,
+    /// TUN and the system proxy kept running, only the server changed.
+    pub in_place: bool,
     /// Problems that did not prevent the connection itself.
     pub warnings: Vec<String>,
 }
@@ -55,112 +59,137 @@ pub fn find_binary(core: CoreType, config: &AppConfig) -> Result<PathBuf> {
         .with_context(|| format!("{} not found. Install it with: v2rayr {}", core, hint))
 }
 
+/// A connection that is ready to be made. Making the draft itself changes nothing.
+struct Draft {
+    info: SessionInfo,
+    core_config: Value,
+    tun: Option<TunDraft>,
+    /// Hosts that the core has to reach past TUN
+    servers: Vec<String>,
+    warnings: Vec<String>,
+}
+
+struct TunDraft {
+    singbox: PathBuf,
+    config: Value,
+}
+
+impl Draft {
+    fn new(profile: &ProfileItem, config: &AppConfig) -> Result<Self> {
+        let mut config = config.clone();
+        // Traffic is always counted, unless another program has the port
+        let stats_port = config.core.stats_api_port;
+        let ours = get_running_core().and_then(|_| SessionInfo::load()?.stats_port);
+        config.core.enable_stats_api =
+            ours == Some(stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
+
+        let plan = plan::build(profile, &config)?;
+        let core = plan.core;
+        let binary = find_binary(core, &config)?;
+
+        let raw = profile.raw_config(core).filter(|r| is_full_config(r));
+        if config.general.tun_mode && raw.is_none() {
+            let old = running_session().map(|s| s.config.inbound.tunnel_ports);
+            add_tunnel_ports(&plan, &mut config, &old.unwrap_or_default())?;
+        }
+        let config = config;
+        let core_config = match raw {
+            Some(raw) => raw.clone(),
+            None => build_config(&plan, &config)?,
+        };
+        let tun = match config.general.tun_mode {
+            true => Some(TunDraft {
+                singbox: find_binary(CoreType::Singbox, &config)
+                    .context("TUN mode is provided by sing-box")?,
+                config: generate_tun(&plan, &config, Servers::InFiles)?,
+            }),
+            false => None,
+        };
+
+        let mut ports = Vec::new();
+        if raw.is_none() {
+            ports.extend([config.inbound.socks_port, config.inbound.http_port]);
+            ports.extend(config.inbound.lan_login_port());
+        }
+        let info = SessionInfo {
+            server: profile.label(),
+            server_id: profile.id.clone(),
+            settings: session::settings(
+                &storage::load_config()?,
+                &storage::load_routing_rulesets()?,
+            ),
+            core,
+            binary,
+            config_path: config_path(core),
+            socks_port: ports.first().copied(),
+            http_port: ports.get(1).copied(),
+            lan_port: ports.get(2).copied(),
+            open_to_lan: raw.is_none() && config.inbound.is_open_to_lan(),
+            stats_port: (raw.is_none() && config.core.enable_stats_api).then_some(stats_port),
+            tun: config.general.tun_mode,
+            can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
+            started_at: chrono::Utc::now().timestamp(),
+            config,
+        };
+        Ok(Self {
+            info,
+            core_config,
+            tun,
+            servers: past_tun(&plan)?,
+            warnings: plan.warnings,
+        })
+    }
+
+    /// The running connection, if replacing its core is enough to get this one. Everything
+    /// that TUN and other programs rely on is the same then.
+    fn in_place_of(&self) -> Option<SessionInfo> {
+        let new = &self.info;
+        let ports = |s: &SessionInfo| s.socks_port.zip(s.http_port);
+        running_session().filter(|old| {
+            new.config.general.persist_tunnel
+                // Connecting again is what people try when something hangs
+                && old.server_id != new.server_id
+                && ports(old).is_some_and(|old| ports(new) == Some(old))
+                && old.tun == new.tun
+                && self.tun.as_ref().is_none_or(|t| tun::runs_with(&t.config))
+        })
+    }
+}
+
+/// Whether `connect` would leave TUN running. It needs no password then.
+pub fn keeps_tun(profile: &ProfileItem, config: &AppConfig) -> bool {
+    config.general.persist_tunnel
+        && Draft::new(profile, config).is_ok_and(|draft| draft.in_place_of().is_some())
+}
+
 /// Starts the core for `profile`, then applies TUN and the system proxy as configured.
 /// The previous connection is only dropped once the new configuration is known to be buildable.
+/// With `persist_tunnel` only the core is replaced, as long as nothing but the server changed.
 pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
-    let mut config = config.clone();
-    // Traffic is always counted, unless another program has the port
-    let stats_port = config.core.stats_api_port;
-    let ours = get_running_core().and_then(|_| SessionInfo::load()?.stats_port);
-    config.core.enable_stats_api =
-        ours == Some(stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
-
-    let plan = plan::build(profile, &config)?;
-    let core = plan.core;
-    let binary = find_binary(core, &config)?;
-
-    let raw = profile.raw_config(core).filter(|r| is_full_config(r));
-    if config.general.tun_mode && raw.is_none() {
-        add_tunnel_ports(&plan, &mut config)?;
-    }
-    let config = &config;
-    let core_config = match raw {
-        Some(raw) => raw.clone(),
-        None => build_config(&plan, config)?,
-    };
-    let tun = if config.general.tun_mode {
-        let singbox =
-            find_binary(CoreType::Singbox, config).context("TUN mode is provided by sing-box")?;
+    let mut draft = Draft::new(profile, config)?;
+    if draft.tun.is_some() && draft.in_place_of().is_none() {
         tun::ensure_authorized()?;
-        let mut plan = plan.clone();
-        if config.general.auto_switch {
-            // TUN keeps running when the server is replaced, so it has to know every name
-            // that must not be looked up through the proxy
-            let servers = storage::load_servers()?.into_iter();
-            plan.nodes.extend(
-                servers
-                    .filter(|s| s.address.parse::<IpAddr>().is_err() && !s.address.is_empty())
-                    .map(|profile| plan::Node {
-                        profile,
-                        via: None,
-                        exit: None,
-                    }),
-            );
-        }
-        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary)?;
-        Some((singbox, tun_config))
-    } else {
-        None
-    };
-
-    let mut ports = Vec::new();
-    if raw.is_none() {
-        ports.extend([config.inbound.socks_port, config.inbound.http_port]);
-        ports.extend(config.inbound.lan_login_port());
     }
 
     let _lock = session::lock()?;
     // A connection that works must not be stopped for one that cannot start
     let old = get_running_core().and_then(|_| SessionInfo::load());
-    let old_ports = old.map(|s| [s.socks_port, s.http_port, s.lan_port]);
-    for port in &ports {
-        if !old_ports.is_some_and(|old| old.contains(&Some(*port))) {
-            ensure_port_is_free(*port)?;
+    let old_ports = old.map(|s| s.ports());
+    for port in draft.info.ports().into_iter().flatten() {
+        if !old_ports.is_some_and(|old| old.contains(&Some(port))) {
+            ensure_port_is_free(port)?;
         }
     }
 
-    let mut warnings = plan.warnings.clone();
-    // At boot nobody may be allowed to change what the last connection left behind
-    if let Err(e) = stop_everything()?.1 {
-        warnings.push(format!("The old system proxy was not cleared: {:#}", e));
-    }
-
-    let config_path = config_path(core);
-    write_config(&config_path, &core_config)?;
-
-    let info = SessionInfo {
-        server: profile.label(),
-        server_id: profile.id.clone(),
-        config: config.clone(),
-        settings: session::settings(&storage::load_config()?, &storage::load_routing_rulesets()?),
-        core,
-        binary,
-        config_path,
-        socks_port: ports.first().copied(),
-        http_port: ports.get(1).copied(),
-        lan_port: ports.get(2).copied(),
-        open_to_lan: raw.is_none() && config.inbound.is_open_to_lan(),
-        stats_port: (raw.is_none() && config.core.enable_stats_api).then_some(stats_port),
-        tun: config.general.tun_mode,
-        can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
-        started_at: chrono::Utc::now().timestamp(),
+    let mut warnings = std::mem::take(&mut draft.warnings);
+    let in_place_of = draft.in_place_of();
+    let pid = match &in_place_of {
+        Some(old) => switch_in_place(old, &draft)?,
+        None => start(&draft)?,
     };
-    let start = || {
-        let failed = "TUN mode failed to start";
-        let tun = tun.map(|(singbox, config)| tun::start(&singbox, &config));
-        let tun = tun.transpose().context(failed)?;
-        let pid = start_core(&info)?;
-        info.save()?;
-        if let Some(tun) = tun {
-            tun.finish().context(failed)?;
-        }
-        Ok::<_, anyhow::Error>(pid)
-    };
-    let pid = start().inspect_err(|_| {
-        // The user asked for everything to be tunneled; anything less would leak traffic
-        let _ = stop_everything();
-    })?;
 
+    let info = &draft.info;
+    let in_place = in_place_of.is_some();
     if info.open_to_lan {
         warnings.push(
             "Everyone in your network can use this proxy, because LAN sharing has no password. \
@@ -168,10 +197,18 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
                 .to_string(),
         );
     }
-    if config.general.system_proxy_enabled {
-        if let Err(e) = system_proxy::enable(config.inbound.socks_port, config.inbound.http_port) {
-            warnings.push(format!("System proxy was not set: {:#}", e));
-        }
+    let inbound = &info.config.inbound;
+    let proxy = match info.config.general.system_proxy_enabled {
+        true if in_place && system_proxy::is_active() => Ok(()),
+        true => system_proxy::enable(inbound.socks_port, inbound.http_port)
+            .context("System proxy was not set"),
+        // At boot nobody may be allowed to change what the last connection left behind
+        false => system_proxy::disable_if_ours()
+            .map(|_| ())
+            .context("The old system proxy was not cleared"),
+    };
+    if let Err(e) = proxy {
+        warnings.push(format!("{:#}", e));
     }
     Problem::clear();
     if let Err(e) = monitor::start() {
@@ -181,15 +218,92 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         ));
     }
     Ok(Session {
-        core,
+        core: info.core,
         pid,
+        in_place,
         warnings,
     })
 }
 
+/// Ends the old connection and makes a new one.
+fn start(draft: &Draft) -> Result<u32> {
+    let _ = stop_everything()?;
+    write_config(&draft.info.config_path, &draft.core_config)?;
+    let result = start_tun_and_core(draft);
+    if result.is_err() {
+        // The user asked for everything to be tunneled; anything less would leak traffic
+        let _ = stop_everything();
+    }
+    result
+}
+
+fn start_tun_and_core(draft: &Draft) -> Result<u32> {
+    let failed = "TUN mode failed to start";
+    let start_tun = |t: &TunDraft| {
+        tun::set_servers(&draft.servers)?;
+        tun::start(&t.singbox, &t.config)
+    };
+    let tun = draft.tun.as_ref().map(start_tun);
+    let tun = tun.transpose().context(failed)?;
+    let pid = start_core(&draft.info)?;
+    draft.info.save()?;
+    if let Some(tun) = tun {
+        tun.finish().context(failed)?;
+    }
+    Ok(pid)
+}
+
+/// Goes on with another server while TUN and the system proxy stay as they are.
+fn switch_in_place(old: &SessionInfo, draft: &Draft) -> Result<u32> {
+    // It watches the old server, and would take the stopped core for a crash
+    monitor::stop()?;
+    let result = replace_core(old, &draft.info, &draft.core_config, &draft.servers);
+    if result.is_err() {
+        if let Err(e) = monitor::start() {
+            app_logger::error("monitor", &format!("{:#}", e));
+        }
+    }
+    result
+}
+
+/// Hosts that the core has to reach past TUN.
+fn past_tun(plan: &plan::Plan) -> Result<Vec<String>> {
+    let mut hosts = plan.server_addresses();
+    if storage::load_config()?.general.auto_switch {
+        hosts.extend(server_names()?);
+    }
+    Ok(hosts)
+}
+
+/// Names of all servers. Auto-switch tests them while the connection is down, so TUN must not
+/// look them up through it.
+pub fn server_names() -> Result<Vec<String>> {
+    let servers = storage::load_servers()?.into_iter();
+    let addresses = servers.map(|s| s.address.to_lowercase());
+    let is_name = |address: &String| !address.is_empty() && address.parse::<IpAddr>().is_err();
+    Ok(addresses.filter(is_name).collect())
+}
+
+/// The programs of both cores, because the next server may need the other one.
+fn core_binaries(config: &AppConfig) -> Vec<PathBuf> {
+    [CoreType::Xray, CoreType::Singbox]
+        .into_iter()
+        .filter_map(|core| find_binary(core, config).ok())
+        .collect()
+}
+
+pub fn generate_tun(plan: &plan::Plan, config: &AppConfig, servers: Servers) -> Result<Value> {
+    singbox_config_gen::generate_tun(plan, config, &core_binaries(config), servers)
+}
+
 /// The core cannot see which program sent what comes out of the tunnel, so the tunnel applies
 /// the rules for programs. These ports take what they send to a server, past all other rules.
-pub fn add_tunnel_ports(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> {
+/// A server keeps its port of `old`, because a running TUN knows it.
+pub fn add_tunnel_ports(
+    plan: &plan::Plan,
+    config: &mut AppConfig,
+    old: &BTreeMap<String, u16>,
+) -> Result<()> {
     if plan.route.for_routing().any(|r| r.process.is_some()) {
         let inbound = &config.inbound;
         let taken = [
@@ -197,12 +311,14 @@ pub fn add_tunnel_ports(plan: &plan::Plan, config: &mut AppConfig) -> Result<()>
             inbound.lan_port,
             config.core.stats_api_port,
         ];
-        let mut free = (inbound.socks_port..=u16::MAX)
-            .skip(1)
-            .filter(|p| !taken.contains(p) && ensure_port_is_free(*p).is_ok());
+        let mut free = (inbound.socks_port..=u16::MAX).skip(1).filter(|p| {
+            let known = taken.contains(p) || old.values().any(|old| old == p);
+            !known && ensure_port_is_free(*p).is_ok()
+        });
         let ports = plan.exits().map(|exit| {
-            let port = free.next().context("No free port for the tunnel")?;
-            Ok((exit.tag, port))
+            let old = old.get(&exit.tag).filter(|p| !taken.contains(p));
+            let port = old.copied().or_else(|| free.next());
+            Ok((exit.tag, port.context("No free port for the tunnel")?))
         });
         config.inbound.tunnel_ports = ports.collect::<Result<_>>()?;
     }
@@ -232,11 +348,7 @@ fn start_core(info: &SessionInfo) -> Result<u32> {
     // Windows frees the ports of a core a moment after it ended
     let started = Instant::now();
     let tunnel_ports = info.config.inbound.tunnel_ports.values().copied();
-    for port in [info.socks_port, info.http_port, info.lan_port]
-        .into_iter()
-        .flatten()
-        .chain(tunnel_ports)
-    {
+    for port in info.ports().into_iter().flatten().chain(tunnel_ports) {
         while let Err(e) = ensure_port_is_free(port) {
             if started.elapsed() > Duration::from_secs(5) {
                 return Err(e);
@@ -264,8 +376,7 @@ pub fn restart_core(info: &SessionInfo) -> Result<()> {
     start_core(info).map(|_| ())
 }
 
-/// Moves the running connection to another server on the same ports, so TUN, the system
-/// proxy and other programs keep working. The old server is used again if that fails.
+/// Moves the running connection to another server, for the monitor.
 pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<SessionInfo> {
     let plan = plan::build(profile, &info.config)?;
     let new = SessionInfo {
@@ -280,29 +391,70 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
     for warning in &plan.warnings {
         app_logger::warn("route", warning);
     }
-    let set_active = |id: &str| {
+    let _lock = session::lock()?;
+    replace_core(info, &new, &core_config, &past_tun(&plan)?)?;
+    Ok(new)
+}
+
+/// Runs the core with another server on the same ports, so that TUN, the system proxy and other
+/// programs keep working. The old server is used again if that fails.
+fn replace_core(
+    old: &SessionInfo,
+    new: &SessionInfo,
+    core_config: &Value,
+    servers: &[String],
+) -> Result<u32> {
+    let old_config = std::fs::read(&old.config_path)?;
+    let old_active = storage::load_config()?.general.active_server_id;
+    let old_servers = tun::servers();
+    let set_active = |id: Option<&String>| {
         storage::modify_config(|c| {
-            c.general.active_server_id = Some(id.to_string());
+            c.general.active_server_id = id.cloned();
             Ok(())
         })
     };
-
-    let _lock = session::lock()?;
-    let old_config = std::fs::read(&info.config_path)?;
-    process::stop(&paths::pid_file())?;
-    let started = write_config(&new.config_path, &core_config)
-        // Before the new process appears, because the TUI then looks at the active server
-        .and_then(|_| set_active(&new.server_id))
-        .and_then(|_| start_core(&new))
-        .and_then(|_| new.save());
-    if let Err(e) = started {
-        process::stop(&paths::pid_file())?;
-        paths::write_atomic(&info.config_path, &old_config)?;
-        set_active(&info.server_id)?;
-        start_core(info)?;
-        return Err(e);
+    if new.tun {
+        // While the old core still works. Its servers stay, because it may be needed again.
+        tun::add_servers(servers)?;
     }
-    Ok(new)
+    write_config(&new.config_path, core_config)?;
+
+    let start_new = || {
+        process::stop(&paths::pid_file())?;
+        // Before the new process appears, because other windows then look at these
+        set_active(Some(&new.server_id))?;
+        new.save()?;
+        start_core(new)
+    };
+    let go_back = || {
+        paths::write_atomic(&old.config_path, &old_config)?;
+        set_active(old_active.as_ref())?;
+        old.save()?;
+        // It still runs if it could not be stopped
+        if get_running_core().is_none() {
+            start_core(old)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = start_new().map_err(|error| match go_back() {
+        Ok(()) => error.context(format!("Still connected to '{}'", old.server)),
+        Err(e) => error.context(format!("'{}' did not start again: {:#}", old.server, e)),
+    });
+    if new.tun {
+        let in_use = match result {
+            Ok(_) => servers,
+            Err(_) => &old_servers,
+        };
+        if let Err(e) = tun::set_servers(in_use) {
+            app_logger::warn("tun", &format!("{:#}", e));
+        }
+    }
+    result
+}
+
+/// The connection in use, also while the monitor starts its core again.
+fn running_session() -> Option<SessionInfo> {
+    SessionInfo::load().filter(|_| get_running_core().is_some() || monitor::is_running())
 }
 
 /// Undoes everything `connect` did. Returns whether something was running, and a warning

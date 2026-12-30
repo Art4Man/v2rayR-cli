@@ -50,6 +50,11 @@ impl SessionInfo {
         paths::write_atomic(&paths::session_file(), &serde_json::to_vec_pretty(self)?)
     }
 
+    /// The ports that other programs use.
+    pub fn ports(&self) -> [Option<u16>; 3] {
+        [self.socks_port, self.http_port, self.lan_port]
+    }
+
     /// Whether the stored settings changed since, so that only a reconnect applies them.
     pub fn is_outdated(&self, config: &AppConfig, rulesets: &[RoutingRuleset]) -> bool {
         !self.settings.is_null() && self.settings != settings(config, rulesets)
@@ -77,6 +82,10 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
     ] {
         json["general"][live].take();
     }
+    // Connections of older versions do not have it, and must not look outdated
+    if let Some(general) = json["general"].as_object_mut() {
+        general.remove("persist_tunnel");
+    }
     if config.routing.routing_mode == RoutingMode::Rule {
         let active = rulesets
             .iter()
@@ -100,4 +109,21 @@ pub fn lock() -> Result<std::fs::File> {
         .context("Failed to create the connection lock")?;
     file.lock().context("Failed to lock the connection")?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_settings_of_the_connection_ask_for_a_new_one() {
+        let mut config = AppConfig::default();
+        let before = settings(&config, &[]);
+        // Applies to the next switch, and connections of older versions do not know it
+        config.general.persist_tunnel = true;
+        assert_eq!(settings(&config, &[]), before);
+        assert!(!before.to_string().contains("persist_tunnel"));
+        config.general.tun_mode = true;
+        assert_ne!(settings(&config, &[]), before);
+    }
 }

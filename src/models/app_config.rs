@@ -220,6 +220,9 @@ pub struct GeneralConfig {
     pub system_proxy_enabled: bool,
     #[serde(default)]
     pub tun_mode: bool,
+    /// Leave TUN and the system proxy on while another server is chosen
+    #[serde(default)]
+    pub persist_tunnel: bool,
     /// Desktop notifications about the connection
     #[serde(default = "default_true")]
     pub notifications: bool,
@@ -258,6 +261,7 @@ impl Default for GeneralConfig {
             dropped_server: None,
             system_proxy_enabled: false,
             tun_mode: false,
+            persist_tunnel: false,
             auto_switch: false,
             notifications: true,
             auto_update: false,
