@@ -145,8 +145,21 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
         started_at: chrono::Utc::now().timestamp(),
     };
-    let pid = start_core(&info)?;
-    info.save()?;
+    let start = || {
+        let failed = "TUN mode failed to start";
+        let tun = tun.map(|(singbox, config)| tun::start(&singbox, &config));
+        let tun = tun.transpose().context(failed)?;
+        let pid = start_core(&info)?;
+        info.save()?;
+        if let Some(tun) = tun {
+            tun.finish().context(failed)?;
+        }
+        Ok::<_, anyhow::Error>(pid)
+    };
+    let pid = start().inspect_err(|_| {
+        // The user asked for everything to be tunneled; anything less would leak traffic
+        let _ = stop_everything();
+    })?;
 
     if info.open_to_lan {
         warnings.push(
@@ -154,13 +167,6 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
              Set one in the Settings tab or with: v2rayr config set inbound.lan_password <password>"
                 .to_string(),
         );
-    }
-    if let Some((singbox, tun_config)) = tun {
-        if let Err(e) = tun::start(&singbox, &tun_config) {
-            // The user asked for everything to be tunneled; anything less would leak traffic
-            let _ = stop_everything();
-            return Err(e.context("TUN mode failed to start"));
-        }
     }
     if config.general.system_proxy_enabled {
         if let Err(e) = system_proxy::enable(config.inbound.socks_port, config.inbound.http_port) {

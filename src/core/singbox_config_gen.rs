@@ -4,6 +4,7 @@ use crate::core::xray_config_gen::{wireguard_addresses, wireguard_reserved};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::models::routing::RoutingRule;
+use crate::services::tun;
 use crate::utils::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -205,7 +206,7 @@ pub fn generate_tun(
         "inbounds": [{
             "type": "tun",
             "tag": "tun-in",
-            "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
+            "address": [format!("{}/30", tun::ADDRESS), "fdfe:dcba:9876::1/126"],
             "auto_route": true,
             "strict_route": true
         }],

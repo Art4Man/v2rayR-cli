@@ -5,9 +5,16 @@ use crate::core::manager;
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::path::Path;
+use std::net::{Ipv4Addr, UdpSocket};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// This computer's own address in the tunnel
+pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 18, 0, 1);
+/// sing-box sets up the interface and routes right after launch, or exits
+const START_TIME: Duration = Duration::from_millis(1500);
 
 #[cfg(unix)]
 fn is_admin() -> bool {
@@ -68,12 +75,24 @@ pub fn is_running() -> bool {
     paths::tun_pid_file().exists() && process::running(&paths::tun_pid_file()).is_some()
 }
 
-pub fn start(singbox: &Path, config: &Value) -> Result<()> {
+/// A TUN process that was just launched.
+pub struct Launch {
+    at: Instant,
+    log: PathBuf,
+    /// Its other end is gone when the process is
+    alive: Receiver<()>,
+}
+
+/// Returns once programs use the tunnel. The core must not start before: in the moment when the
+/// tunnel opens, sing-box does not see yet which program sends something. It would take the
+/// core's connection to the server for one of the others, and hand it back to the core.
+pub fn start(singbox: &Path, config: &Value) -> Result<Launch> {
     let config_path = paths::config_dir().join("tun_config.json");
     manager::write_config(&config_path, config)?;
 
-    let log_path = paths::log_dir().join("tun-start.log");
-    let log = std::fs::File::create(&log_path)?;
+    let log = paths::log_dir().join("tun-start.log");
+    std::fs::create_dir_all(paths::log_dir())?;
+    let output = std::fs::File::create(&log)?;
     let mut command = if is_admin() {
         Command::new(singbox)
     } else {
@@ -86,8 +105,8 @@ pub fn start(singbox: &Path, config: &Value) -> Result<()> {
         .args(["--disable-color", "run", "-c"])
         .arg(&config_path)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
+        .stdout(output.try_clone()?)
+        .stderr(output);
     process::detach(&mut command);
     let mut child = command.spawn().context("Failed to start the TUN process")?;
     process::write_pid_file(
@@ -97,16 +116,49 @@ pub fn start(singbox: &Path, config: &Value) -> Result<()> {
         Path::new(&program),
     )?;
 
-    // sing-box sets up the interface and routes right after launch, or exits
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(50));
-        if child.try_wait()?.is_some() {
-            let _ = std::fs::remove_file(paths::tun_pid_file());
-            bail!("{}", manager::failure_reason(&log_path));
-        }
+    let (end, alive) = channel();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        drop(end);
+    });
+    let launch = Launch {
+        at: Instant::now(),
+        log,
+        alive,
+    };
+    while !is_open() && launch.at.elapsed() < START_TIME {
+        launch.watch(Duration::from_millis(10))?;
     }
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    // Then sing-box sees programs after 5 ms, on a busy computer after 30 ms
+    launch.watch(Duration::from_millis(50))?;
+    Ok(launch)
+}
+
+impl Launch {
+    /// Fails when the process ends within `time`.
+    fn watch(&self, time: Duration) -> Result<()> {
+        if self.alive.recv_timeout(time) == Err(RecvTimeoutError::Timeout) {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(paths::tun_pid_file());
+        bail!("{}", manager::failure_reason(&self.log))
+    }
+
+    /// Fails when TUN does not stay.
+    pub fn finish(self) -> Result<()> {
+        self.watch(START_TIME.saturating_sub(self.at.elapsed()))
+    }
+}
+
+/// Whether the system sends what programs send into the tunnel.
+fn is_open() -> bool {
+    let route = || {
+        let socket = UdpSocket::bind("0.0.0.0:0")?;
+        // Sends nothing, but picks the address to send from
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    };
+    route().is_ok_and(|from| from.ip() == ADDRESS)
 }
 
 pub fn stop() -> Result<bool> {

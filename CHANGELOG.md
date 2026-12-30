@@ -8,6 +8,10 @@
 - `v2rayr import` takes files next to links, also several: `v2rayr import *.conf`.
 - WireGuard servers can have a keepalive (`wg_keepalive`).
 
+### Fixed
+
+- TUN mode with a server over UDP, such as Hysteria2, TUIC or WireGuard: sometimes no traffic got through after connecting, until the next connect.
+
 ## 0.5.2 - 2026-12-25
 
 ### Changed
