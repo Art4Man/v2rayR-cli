@@ -64,7 +64,7 @@ export default defineConfig({
           { text: 'Subscriptions', link: '/guides/subscriptions', about: 'Updates, filters and quota' },
           { text: 'Routing', link: '/guides/routing', about: 'What goes through, direct or nowhere' },
           { text: 'System proxy, TUN and LAN', link: '/guides/proxy-modes', about: 'For browsers, every program or your network' },
-          { text: 'Reliability', link: '/guides/reliability', about: 'Monitoring, switching and autostart' },
+          { text: 'Reliability', link: '/guides/reliability', about: 'Monitoring, fallback servers and autostart' },
           { text: 'Automation', link: '/guides/automation', about: 'JSON and exit codes for scripts and AI agents' },
         ],
       },

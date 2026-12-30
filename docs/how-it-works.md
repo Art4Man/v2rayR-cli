@@ -18,7 +18,7 @@ flowchart LR
 |---|---|---|
 | `v2rayr` | While you use it | Interface and commands. Closing it does not end the connection |
 | Core (`xray` or `sing-box`) | While connected | Accepts local connections, applies the rules, talks to the server |
-| `v2rayr monitor` | While connected | Checks the connection, restarts a crashed core, sends notifications, does the updates you turned on |
+| `v2rayr monitor` | While connected | Checks the connection, restarts a crashed core, moves to a fallback server, sends notifications, does the updates you turned on |
 | Second `sing-box` | While TUN mode is on | Catches the traffic of all programs and hands it to the core's SOCKS port |
 
 `v2rayr disconnect` ends all of them. They need no administrator rights, except the one for TUN mode.

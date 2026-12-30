@@ -6,7 +6,7 @@ use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
 use crate::services::speed_test::{Failure, TestResult};
-use crate::services::{config_parser, speed_test, storage, traffic};
+use crate::services::{config_parser, fallback, speed_test, storage, traffic};
 use crate::utils::fail::Fail;
 use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
@@ -17,8 +17,13 @@ use std::io::IsTerminal;
 pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
     match cmd {
         ServerCommands::List { sub } => {
-            let servers: Vec<(usize, ProfileItem)> = (1..).zip(storage::load_servers()?).collect();
-            let config = storage::load_config()?;
+            let servers = storage::load_servers()?;
+            let general = storage::load_config()?.general;
+            let order = fallback::order(&general, &servers).into_iter();
+            let order = order.filter(|_| general.fallback);
+            let places: Vec<(usize, String)> =
+                order.map(|(place, s)| (place, s.id.clone())).collect();
+            let servers: Vec<(usize, ProfileItem)> = (1..).zip(servers).collect();
 
             let filtered = if let Some(ref filter) = sub {
                 let filter_lower = filter.to_lowercase();
@@ -60,11 +65,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                     say!("No servers found. Add one with: v2rayr server add");
                 }
             } else {
-                output::print_servers(
-                    &filtered,
-                    config.general.active_server_id.as_deref(),
-                    format,
-                );
+                let active = general.active_server_id.as_deref();
+                output::print_servers(&filtered, active, &places, format);
             }
         }
 
@@ -188,8 +190,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
         }
 
         ServerCommands::Dedupe => {
-            let config = storage::load_config()?;
-            let removed = storage::dedupe_servers(config.general.active_server_id.as_deref())?;
+            let general = storage::load_config()?.general;
+            let removed = storage::dedupe_servers(&fallback::in_use(&general))?;
             for name in &removed {
                 say!("  - {}", name);
             }
@@ -241,7 +243,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
         ServerCommands::Select { server } => {
             let server = find(&server)?;
             storage::modify_config(|config| {
-                config.general.active_server_id = Some(server.id.clone());
+                fallback::make_first(&mut config.general, &server.id);
                 Ok(())
             })?;
             say!("Active server set to: {}", server.label());
@@ -301,7 +303,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
 
     // The user may have connected or edited a server during the test
     let stored = storage::load_servers()?;
-    let in_use = servers_in_use()?;
+    let in_use = fallback::in_use(&storage::load_config()?.general);
     let mut dead = speed_test::dead_servers(
         &stored,
         &storage::load_subscriptions()?,
@@ -381,13 +383,6 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     say!("Removed {} servers", removed);
     report(removed);
     Ok(())
-}
-
-/// The active server and the connected one, which differ after `server select`.
-fn servers_in_use() -> Result<Vec<String>> {
-    let connected = SessionInfo::load().map(|s| s.server_id);
-    let active = storage::load_config()?.general.active_server_id;
-    Ok(connected.into_iter().chain(active).collect())
 }
 
 /// The connection would go on, but could never be made again.

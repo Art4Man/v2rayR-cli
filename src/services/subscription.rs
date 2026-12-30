@@ -2,8 +2,9 @@ use crate::core::manager;
 use crate::models::app_config::{AppConfig, DroppedServer};
 use crate::models::profile::{ProfileItem, SortMode};
 use crate::models::subscription::{Limit, SubItem, Usage};
-use crate::services::{app_logger, config_parser, monitor, storage};
-use crate::utils::{http, text::printable};
+use crate::services::{app_logger, config_parser, fallback, monitor, storage};
+use crate::utils::http;
+use crate::utils::text::{ordinal, printable};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -137,9 +138,29 @@ fn parse_subscription_content(
     Ok(profiles)
 }
 
-/// Replaces the servers of a subscription with freshly fetched ones and returns their number.
-/// Existing servers are only touched once new ones have been parsed.
-pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
+/// What an update did.
+#[derive(Debug, Default)]
+pub struct Update {
+    pub servers: usize,
+    /// Names of the fallback servers that are no longer offered, with the places they had
+    pub lost: Vec<(usize, String)>,
+}
+
+impl Update {
+    /// The user has to choose other ones.
+    pub fn warning(&self) -> Option<String> {
+        let sentence = |(place, name): &(usize, String)| {
+            let (place, name) = (ordinal(*place), printable(name));
+            format!("Your {} server '{}' is no longer offered", place, name)
+        };
+        let sentences: Vec<String> = self.lost.iter().map(sentence).collect();
+        (!sentences.is_empty()).then(|| sentences.join(". "))
+    }
+}
+
+/// Replaces the servers of a subscription with freshly fetched ones. Existing servers are only
+/// touched once new ones have been parsed.
+pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<Update> {
     let (fetched, usage) = fetch_subscription(sub, route).await?;
     let count = fetched.len();
     // Also fails when the subscription was deleted in the meantime
@@ -148,12 +169,18 @@ pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
         s.profile_count = count;
         s.usage = usage;
     })?;
-    let active = storage::load_config()?.general.active_server_id;
-    let dropped = storage::modify_servers(|servers| {
-        let is_active = |s: &&ProfileItem| Some(&s.id) == active.as_ref();
-        let before = servers.iter().find(is_active).cloned();
+    let general = storage::load_config()?.general;
+    let (dropped, lost) = storage::modify_servers(|servers| {
+        let is_active = |s: &&ProfileItem| Some(&s.id) == general.active_server_id.as_ref();
+        let active = servers.iter().find(is_active).cloned();
+        let others = fallback::others(&general, servers, "").into_iter();
+        let others = others.filter(|(place, _)| *place > 1);
+        let others: Vec<(usize, ProfileItem)> = others.map(|(n, s)| (n, s.clone())).collect();
         merge(servers, fetched, &sub.id);
-        Ok(before.filter(|b| !servers.iter().any(|s| s.id == b.id)))
+        let is_gone = |server: &ProfileItem| !servers.iter().any(|s| s.id == server.id);
+        let lost = others.into_iter().filter(|(_, server)| is_gone(server));
+        let lost = lost.map(|(place, server)| (place, server.label()));
+        Ok((active.filter(|s| is_gone(s)), lost.collect()))
     })?;
     if let Some(server) = dropped {
         storage::modify_config(|c| {
@@ -165,20 +192,35 @@ pub async fn update_subscription(sub: &SubItem, route: Route) -> Result<usize> {
             Ok(())
         })?;
     }
-    Ok(count)
+    Ok(Update {
+        servers: count,
+        lost,
+    })
 }
 
-/// The server to use in place of `id` after an update removed it: the fastest known one of
-/// the same subscription. Comes with a message, the user has to know about the change.
+/// The server to use in place of `id`, which no longer exists: the 2nd one if the user chose
+/// fallback servers. After an update removed it also the fastest known one of the same
+/// subscription. Comes with a message, the user has to know about the change.
 pub fn replacement<'a>(
     id: &str,
     config: &AppConfig,
     servers: &'a [ProfileItem],
 ) -> Option<(&'a ProfileItem, String)> {
-    let dropped = config.general.dropped_server.as_ref()?;
-    if dropped.id != id {
-        return None;
+    let dropped = config.general.dropped_server.as_ref();
+    let dropped = dropped.filter(|dropped| dropped.id == id);
+    if let Some((_, server)) = fallback::others(&config.general, servers, id).first() {
+        let what = match dropped {
+            Some(dropped) => format!(
+                "'{}' is no longer in its subscription",
+                printable(&dropped.name)
+            ),
+            None => "Your 1st server no longer exists".to_string(),
+        };
+        let name = printable(&server.label());
+        let message = format!("{}. Using your 2nd server '{}' instead", what, name);
+        return Some((server, message));
     }
+    let dropped = dropped?;
     let server = servers
         .iter()
         .filter(|s| s.subscription_id.as_ref() == Some(&dropped.subscription_id))
@@ -224,10 +266,13 @@ pub async fn run_automatically() {
         };
         for sub in subs {
             match update_subscription(&sub, Route::Automatic).await {
-                Ok(count) => app_logger::info(
-                    "sub_update",
-                    &format!("'{}': {} servers", sub.remarks, count),
-                ),
+                Ok(update) => {
+                    let message = format!("'{}': {} servers", sub.remarks, update.servers);
+                    app_logger::info("sub_update", &message);
+                    if let Some(warning) = update.warning() {
+                        monitor::notify("Choose another fallback server", &warning);
+                    }
+                }
                 Err(e) => app_logger::warn("sub_update", &format!("'{}': {:#}", sub.remarks, e)),
             }
         }
@@ -443,6 +488,25 @@ mod tests {
         );
         assert!(replacement("other", &config, &servers).is_none());
         assert!(replacement("old", &config, &servers[..1]).is_none());
+
+        // The user has chosen what comes next
+        config.general.active_server_id = Some("old".into());
+        config.general.fallback_servers = vec!["gone".into(), servers[2].id.clone()];
+        let (server, _) = replacement("old", &config, &servers).unwrap();
+        assert_eq!(server.remarks, "fast", "still turned off");
+        config.general.fallback = true;
+        let (server, message) = replacement("old", &config, &servers).unwrap();
+        assert_eq!(server.remarks, "slow");
+        assert!(
+            message.contains("Using your 2nd server 'slow'"),
+            "{message}"
+        );
+        // Also when the user has deleted the 1st one
+        config.general.dropped_server = None;
+        assert_eq!(
+            replacement("old", &config, &servers).unwrap().0.id,
+            server.id
+        );
     }
 
     #[test]

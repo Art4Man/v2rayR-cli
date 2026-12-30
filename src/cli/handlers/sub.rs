@@ -44,7 +44,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             let (id, name) = (short_id(&sub.id), &sub.remarks);
             storage::add_subscription(sub.clone())?;
             say!("Subscription added: {} ({})", name, id);
-            let count = subscription::update_subscription(&sub, Route::Direct)
+            let update = subscription::update_subscription(&sub, Route::Direct)
                 .await
                 .map_err(|e| {
                     Fail::new(
@@ -57,6 +57,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                         &format!("v2rayr sub update {}", id),
                     )
                 })?;
+            let count = update.servers;
             say!("{} servers. Connect with: v2rayr connect --fastest", count);
             output::result(json!({ "id": sub.id, "name": name, "servers": count }));
         }
@@ -120,11 +121,17 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                 results.push(json!({
                     "id": sub.id,
                     "name": sub.remarks,
-                    "servers": result.as_ref().ok(),
+                    "servers": result.as_ref().ok().map(|update| update.servers),
                     "error": result.as_ref().err().map(|e| format!("{:#}", e)),
                 }));
                 match result {
-                    Ok(count) => say!("Updated '{}': {} servers", sub.remarks, count),
+                    Ok(update) => {
+                        say!("Updated '{}': {} servers", sub.remarks, update.servers);
+                        if let Some(warning) = update.warning() {
+                            let hint = "Choose another one with: v2rayr fallback add <server>";
+                            eprintln!("Warning: {}. {}", warning, hint);
+                        }
+                    }
                     Err(e) => {
                         failed += 1;
                         let text = format!("Failed to update '{}': {:#}", sub.remarks, e);

@@ -226,6 +226,12 @@ pub struct GeneralConfig {
     /// Use another server when the connected one stops answering
     #[serde(default)]
     pub auto_switch: bool,
+    /// The same with the servers in `fallback_servers`, in their order
+    #[serde(default)]
+    pub fallback: bool,
+    /// Ids of the 2nd server, the 3rd and so on. The 1st is the active server
+    #[serde(default)]
+    pub fallback_servers: Vec<String>,
     /// Install new v2rayr releases in the background
     #[serde(default)]
     pub auto_update: bool,
@@ -259,6 +265,8 @@ impl Default for GeneralConfig {
             system_proxy_enabled: false,
             tun_mode: false,
             auto_switch: false,
+            fallback: false,
+            fallback_servers: Vec::new(),
             notifications: true,
             auto_update: false,
             auto_update_geo: false,

@@ -1123,6 +1123,150 @@ fn silent_servers_cost_little_time() {
     assert!(get_through_http_proxy(http).ends_with("origin"));
 }
 
+/// Waits until the monitor uses this server, while somebody opens sites all the time.
+fn wait_for_server(env: &Env, http: u16, name: &str) -> Value {
+    let started = Instant::now();
+    loop {
+        let json = env.ok(&["status", "--output", "json"]);
+        let status: Value = serde_json::from_str(&json).unwrap();
+        if status["server"] == name && status["working"] == true {
+            return status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(100), "{status}");
+        let request = b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n";
+        let _ = TcpStream::connect(("127.0.0.1", http)).map(|mut s| s.write_all(request));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Three servers in their order, of which the first two can be made silent, and a fourth one
+/// that nobody chose. Returns the HTTP port and the switches.
+fn start_chosen(env: &mut Env) -> (u16, [Arc<AtomicBool>; 2]) {
+    let [fast, slow] = start_fast_and_slow(env);
+    let (socks, http) = (free_port().to_string(), free_port());
+    env.ok(&["config", "set", "inbound.socks_port", &socks]);
+    env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
+    let stats = free_port().to_string();
+    env.ok(&["config", "set", "core.stats_api_port", &stats]);
+
+    let silent = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+    let first = start_relay(fast, silent[0].clone());
+    // The one behind it is faster, but the user wants this one before it
+    let second = start_relay(slow, silent[1].clone());
+    let third = start_relay(fast, Default::default());
+    let servers = [(first, "first"), (second, "second"), (third, "third")];
+    let servers = servers.into_iter().chain([(fast, "not-chosen")]);
+    import(env, servers.map(|(port, name)| (port, name.to_string())));
+    (http, silent)
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn the_chosen_servers_take_over_in_their_order() {
+    let mut env = Env::new();
+    let (http, silent) = start_chosen(&mut env);
+    env.ok(&["connect", "first"]);
+    let chosen = env.ok(&["fallback", "set", "second", "third"]);
+    assert!(!chosen.contains("reconnect"), "used at once: {chosen}");
+    let status = wait_for_server(&env, http, "first");
+    assert!(status["instead_of"].is_null(), "{status}");
+
+    silent[0].store(true, Ordering::Relaxed);
+    let status = wait_for_server(&env, http, "second");
+    assert_eq!(status["instead_of"], "first", "{status}");
+    assert_eq!(status["reconnect_needed"], false, "{status}");
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+    let shown = env.ok(&["status"]);
+    assert!(shown.contains("If down: first, then third"), "{shown}");
+    let json = env.ok(&["fallback", "--output", "json"]);
+    let order: Value = serde_json::from_str(&json).unwrap();
+    let names = [0, 1, 2].map(|i| order["servers"][i]["name"].as_str().unwrap());
+    assert_eq!(names, ["first", "second", "third"], "the order stays");
+    assert_eq!(order["servers"][1]["in_use"], true, "{order}");
+
+    // A changed setting does not go back to a server that may still be down
+    env.ok(&["config", "set", "inbound.sniffing", "false"]);
+    env.ok(&["reconnect"]);
+    let status = wait_for_server(&env, http, "second");
+    assert_eq!(status["instead_of"], "first", "{status}");
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn the_first_server_comes_before_the_others_again() {
+    let mut env = Env::new();
+    let (http, silent) = start_chosen(&mut env);
+    env.ok(&["fallback", "set", "second", "third"]);
+    silent[0].store(true, Ordering::Relaxed);
+    let connected = env.ok(&["connect", "first"]);
+    let expected = "Connected to 'second (instead of first)'";
+    assert!(connected.contains(expected), "{connected}");
+
+    silent[0].store(false, Ordering::Relaxed);
+    silent[1].store(true, Ordering::Relaxed);
+    let status = wait_for_server(&env, http, "first");
+    assert!(status["instead_of"].is_null(), "{status}");
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn servers_that_are_down_from_the_start_are_left_out() {
+    let mut env = Env::new();
+    let (http, silent) = start_chosen(&mut env);
+    env.ok(&["fallback", "set", "second", "third"]);
+    for is_silent in &silent {
+        is_silent.store(true, Ordering::Relaxed);
+    }
+    let connected = env.ok(&["connect", "first"]);
+    assert!(
+        connected.contains("If down: second, then third"),
+        "{connected}"
+    );
+    let expected = "Connected to 'third (instead of first)'";
+    assert!(connected.contains(expected), "{connected}");
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+
+    // Connecting by hand asks for the 1st one
+    silent[0].store(false, Ordering::Relaxed);
+    env.ok(&["connect"]);
+    let status = wait_for_server(&env, http, "first");
+    assert!(status["instead_of"].is_null(), "{status}");
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn a_core_that_keeps_stopping_moves_to_the_next_server() {
+    let mut env = Env::new();
+    let (http, _) = start_chosen(&mut env);
+    env.ok(&["fallback", "set", "second", "third"]);
+    env.ok(&["connect", "first"]);
+    let started = Instant::now();
+    let mut killed = Vec::new();
+    let status = loop {
+        let json = env.ok(&["status", "--output", "json"]);
+        let status: Value = serde_json::from_str(&json).unwrap();
+        if status["server"] == "second" && status["working"] == true {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "{status}");
+        let pid = status["pid"]
+            .as_u64()
+            .filter(|_| status["server"] == "first");
+        if let Some(pid) = pid.filter(|pid| !killed.contains(pid)) {
+            kill(pid);
+            killed.push(pid);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    assert_eq!(status["instead_of"], "first", "{status}");
+    assert!(
+        killed.len() > 1,
+        "it is started again before it is replaced"
+    );
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+}
+
 #[test]
 #[ignore = "needs the cores"]
 fn traffic_is_kept_for_every_server() {

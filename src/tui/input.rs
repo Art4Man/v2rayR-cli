@@ -3,7 +3,7 @@ use crate::services::app_logger;
 use crate::tui::app::{App, Mode, Tab};
 use crate::tui::form::Outcome;
 use crate::tui::routing::{handle_rules, handle_rulesets};
-use crate::tui::{actions, columns, groups, log, start};
+use crate::tui::{actions, columns, fallback, groups, log, start};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 const PAGE: isize = 15;
@@ -88,6 +88,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         Mode::Actions => actions::handle_key(app, key),
         Mode::Groups => groups::handle_key(app, key),
         Mode::Columns => columns::handle_key(app, key),
+        Mode::Fallback => fallback::handle_key(app, key),
         Mode::Log => log::handle_key(app, key),
         Mode::Start => start::handle_key(app, key),
         Mode::Qr(..) => app.mode = Mode::Normal,
@@ -154,6 +155,7 @@ pub fn handle_normal(app: &mut App, key: KeyEvent) {
         KeyCode::Left if on_list => app.next_group(-1),
         KeyCode::Char('n') if on_list => app.open_groups_panel(),
         KeyCode::Char('v') if on_list => app.open_columns(),
+        KeyCode::Char('F') if on_list => app.open_fallback(),
         KeyCode::Home | KeyCode::Char('g') => app.page_cursor(isize::MIN / 2),
         KeyCode::End | KeyCode::Char('G') => app.page_cursor(isize::MAX / 2),
         KeyCode::Esc => app.dismiss(),

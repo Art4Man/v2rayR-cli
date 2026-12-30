@@ -1,13 +1,13 @@
-use crate::core::session::{self, SessionInfo};
+use crate::core::session::{self, Replaced, SessionInfo};
 use crate::core::{plan, singbox_config_gen, xray_config_gen};
-use crate::models::app_config::{AppConfig, RoutingMode};
+use crate::models::app_config::{AppConfig, GeneralConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::monitor::Problem;
-use crate::services::{app_logger, monitor, storage, system_proxy, tun};
+use crate::services::{app_logger, fallback, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -57,7 +57,12 @@ pub fn find_binary(core: CoreType, config: &AppConfig) -> Result<PathBuf> {
 
 /// Starts the core for `profile`, then applies TUN and the system proxy as configured.
 /// The previous connection is only dropped once the new configuration is known to be buildable.
-pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
+/// `instead_of` is the 1st server when `profile` only goes on standing in for it.
+pub fn connect(
+    profile: &ProfileItem,
+    config: &AppConfig,
+    instead_of: Option<Replaced>,
+) -> Result<Session> {
     let mut config = config.clone();
     // Traffic is always counted, unless another program has the port
     let stats_port = config.core.stats_api_port;
@@ -78,25 +83,29 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         Some(raw) => raw.clone(),
         None => build_config(&plan, config)?,
     };
+    let mut tun_names = Vec::new();
     let tun = if config.general.tun_mode {
         let singbox =
             find_binary(CoreType::Singbox, config).context("TUN mode is provided by sing-box")?;
         tun::ensure_authorized()?;
         let mut plan = plan.clone();
-        if config.general.auto_switch {
-            // TUN keeps running when the server is replaced, so it has to know every name
-            // that must not be looked up through the proxy
-            let servers = storage::load_servers()?.into_iter();
-            plan.nodes.extend(
-                servers
-                    .filter(|s| s.address.parse::<IpAddr>().is_err() && !s.address.is_empty())
-                    .map(|profile| plan::Node {
-                        profile,
-                        via: None,
-                        exit: None,
-                    }),
-            );
-        }
+        // TUN keeps running when the server is replaced, so it has to know every name that must
+        // not be looked up through the proxy
+        let servers = storage::load_servers()?;
+        let subs = storage::load_subscriptions()?;
+        let chosen = fallback::hosts(&config.general, &servers, &subs);
+        let may_take_over = |s: &ProfileItem| {
+            chosen.contains(&s.address)
+                || (config.general.auto_switch && fallback::is_name(&s.address))
+        };
+        let servers = servers.into_iter().filter(may_take_over);
+        plan.nodes.extend(servers.map(|profile| plan::Node {
+            profile,
+            via: None,
+            exit: None,
+        }));
+        tun_names = plan.server_addresses();
+        tun_names.retain(|address| fallback::is_name(address));
         let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary)?;
         Some((singbox, tun_config))
     } else {
@@ -144,6 +153,8 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
         tun: config.general.tun_mode,
         can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
         started_at: chrono::Utc::now().timestamp(),
+        instead_of,
+        tun_names: Some(tun_names),
     };
     let pid = start_core(&info)?;
     info.save()?;
@@ -260,7 +271,13 @@ pub fn restart_core(info: &SessionInfo) -> Result<()> {
 
 /// Moves the running connection to another server on the same ports, so TUN, the system
 /// proxy and other programs keep working. The old server is used again if that fails.
-pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<SessionInfo> {
+/// `instead_of` is the 1st server when `profile` only stands in for it. The next connection
+/// then begins with the 1st one again.
+pub fn switch_server(
+    info: &SessionInfo,
+    profile: &ProfileItem,
+    instead_of: Option<Replaced>,
+) -> Result<SessionInfo> {
     let plan = plan::build(profile, &info.config)?;
     let new = SessionInfo {
         server: profile.label(),
@@ -268,31 +285,38 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
         core: plan.core,
         binary: find_binary(plan.core, &info.config)?,
         config_path: config_path(plan.core),
+        instead_of,
         ..info.clone()
     };
     let core_config = build_config(&plan, &info.config)?;
     for warning in &plan.warnings {
         app_logger::warn("route", warning);
     }
-    let set_active = |id: &str| {
-        storage::modify_config(|c| {
-            c.general.active_server_id = Some(id.to_string());
+    let old = storage::load_config()?.general;
+    let change_first = |change: &dyn Fn(&mut GeneralConfig)| match new.instead_of {
+        Some(_) => Ok(()),
+        None => storage::modify_config(|c| {
+            change(&mut c.general);
             Ok(())
-        })
+        }),
     };
 
     let _lock = session::lock()?;
     let old_config = std::fs::read(&info.config_path)?;
     process::stop(&paths::pid_file())?;
     let started = write_config(&new.config_path, &core_config)
-        // Before the new process appears, because the TUI then looks at the active server
-        .and_then(|_| set_active(&new.server_id))
-        .and_then(|_| start_core(&new))
-        .and_then(|_| new.save());
+        // Before the new process appears, because the TUI then looks at these
+        .and_then(|_| new.save())
+        .and_then(|_| change_first(&|g| fallback::make_first(g, &new.server_id)))
+        .and_then(|_| start_core(&new));
     if let Err(e) = started {
         process::stop(&paths::pid_file())?;
         paths::write_atomic(&info.config_path, &old_config)?;
-        set_active(&info.server_id)?;
+        info.save()?;
+        change_first(&|g| {
+            g.active_server_id = old.active_server_id.clone();
+            g.fallback_servers = old.fallback_servers.clone();
+        })?;
         start_core(info)?;
         return Err(e);
     }
@@ -359,6 +383,10 @@ pub fn cleanup_after_crash() {
 /// For the monitor, once restarting the core has failed.
 pub fn give_up() {
     let _lock = session::lock();
+    // It may run again after another server could not take over
+    if let Err(e) = process::stop(&paths::pid_file()) {
+        app_logger::error("cleanup", &format!("{:#}", e));
+    }
     clean_up();
 }
 

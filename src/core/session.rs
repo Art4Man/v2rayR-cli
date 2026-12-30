@@ -38,6 +38,20 @@ pub struct SessionInfo {
     pub can_check: bool,
     /// Unix time in seconds
     pub started_at: i64,
+    /// The 1st server, while a fallback server is used because that one does not answer
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<Replaced>,
+    /// Names of servers that TUN looks up directly, all others go through the proxy. `None` when
+    /// an older version made the connection, whose monitor has no fallback servers
+    #[serde(default)]
+    pub tun_names: Option<Vec<String>>,
+}
+
+/// A server that another one stands in for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Replaced {
+    pub id: String,
+    pub name: String,
 }
 
 impl SessionInfo {
@@ -77,6 +91,10 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
     ] {
         json["general"][live].take();
     }
+    // Left out, so that connections of older versions do not look outdated
+    if let Some(general) = json["general"].as_object_mut() {
+        general.retain(|key, _| !key.starts_with("fallback"));
+    }
     if config.routing.routing_mode == RoutingMode::Rule {
         let active = rulesets
             .iter()
@@ -100,4 +118,20 @@ pub fn lock() -> Result<std::fs::File> {
         .context("Failed to create the connection lock")?;
     file.lock().context("Failed to lock the connection")?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_servers_are_used_without_a_reconnect() {
+        let mut config = AppConfig::default();
+        let before = settings(&config, &[]);
+        config.general.fallback = true;
+        config.general.fallback_servers = vec!["id".to_string()];
+        assert_eq!(settings(&config, &[]), before);
+        config.inbound.sniffing = !config.inbound.sniffing;
+        assert_ne!(settings(&config, &[]), before);
+    }
 }

@@ -1054,3 +1054,139 @@ fn test_subscription_with_several_addresses_headers_and_a_chain() {
     assert!(error.contains("no longer exists"), "{error}");
     cleanup(&home);
 }
+
+/// Nothing is downloaded, started or tested then.
+fn use_no_cores(home: &str) {
+    for core in ["core.xray_path", "core.singbox_path"] {
+        ok(home, &["config", "set", core, "/nonexistent"]);
+    }
+}
+
+/// The names of the fallback servers in their order, the 1st server included.
+fn fallback_order(home: &str) -> Vec<String> {
+    let json = ok(home, &["fallback", "--output", "json"]);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let servers = json["servers"].as_array().unwrap();
+    let place = |s: &serde_json::Value| format!("{} {}", s["place"], s["name"].as_str().unwrap());
+    servers.iter().map(place).collect()
+}
+
+#[test]
+fn test_fallback_servers_are_chosen_in_an_order() {
+    let home = create_test_home();
+    use_no_cores(&home);
+    let link = |number: usize, name: &str| format!("trojan://p@192.0.2.{number}:443#{name}");
+    for (number, name) in (1..).zip(["First", "Second", "Third", "Fourth"]) {
+        ok(&home, &["import", &link(number, name)]);
+    }
+    ok(&home, &["server", "select", "First"]);
+
+    // As long as nobody turns it on, there is nothing to see of it
+    let text = ok(&home, &["fallback"]);
+    assert!(text.starts_with("Fallback servers: off\n1st: First\n"));
+    assert!(text.contains("v2rayr fallback set"), "{text}");
+    assert!(!ok(&home, &["server", "list"]).contains("Place"));
+    let text = ok(&home, &["config", "set", "general.fallback", "true"]);
+    assert!(text.contains("v2rayr fallback set"), "{text}");
+    ok(&home, &["fallback", "off"]);
+
+    // Choosing servers turns it on. The 1st one cannot stand in for itself
+    let output = run_with_home(&home, &["fallback", "set", "First", "Second", "Third"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = stdout(&output);
+    assert!(text.contains("'First' is your 1st server already"));
+    assert!(text.ends_with("Fallback servers: on\n1st: First\n2nd: Second\n3rd: Third\n"));
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("'Second' was not tested"), "{warnings}");
+    let table = ok(&home, &["server", "list"]);
+    assert!(["Place", "1st", "2nd", "3rd"]
+        .iter()
+        .all(|t| table.contains(t)));
+    let plain = ok(&home, &["server", "list", "--output", "plain"]);
+    assert!(!plain.contains("2nd"), "scripts count the columns: {plain}");
+
+    ok(&home, &["fallback", "add", "Fourth"]);
+    ok(&home, &["fallback", "rm", "Second"]);
+    assert_eq!(fallback_order(&home), ["1 First", "2 Third", "3 Fourth"]);
+    // The old 1st server is not lost when another one takes its place
+    ok(&home, &["server", "select", "Fourth"]);
+    assert_eq!(fallback_order(&home), ["1 Fourth", "2 Third", "3 First"]);
+    ok(&home, &["server", "rm", "Third"]);
+    assert_eq!(fallback_order(&home), ["1 Fourth", "2 First"]);
+
+    // The choice stays when it is turned off
+    let text = ok(&home, &["fallback", "off"]);
+    assert!(text.contains("2nd: First"), "{text}");
+    assert!(text.contains("v2rayr fallback on"), "{text}");
+    assert!(!ok(&home, &["server", "list"]).contains("Place"));
+    assert!(ok(&home, &["fallback", "on"]).contains("Fallback servers: on"));
+    cleanup(&home);
+}
+
+#[test]
+fn test_fallback_servers_that_cannot_be_used_are_refused() {
+    let home = create_test_home();
+    use_no_cores(&home);
+    let links = ["trojan://p@192.0.2.1:443#a", "trojan://p@192.0.2.2:443#b"];
+    ok(&home, &["import", links[0], links[1]]);
+    ok(&home, &["server", "select", "a"]);
+    let message = |args: &[&str], exit: i32| {
+        let error = json_error(&home, &[&["fallback"], args].concat(), exit);
+        error["message"].as_str().unwrap().to_string()
+    };
+    assert!(message(&["set", "a"], 1).contains("other servers than the 1st"));
+    assert!(message(&["set", "b", "nowhere"], 5).contains("nowhere"));
+    assert!(message(&["rm", "b"], 1).contains("not one of the chosen"));
+    assert!(message(&["rm", "a"], 1).contains("your 1st server"));
+
+    // Nothing can tell whether the server of a complete configuration works
+    ok(&home, &["import", "trojan://p@192.0.2.3:443#full"]);
+    let raw = r#"{"outbounds": []}"#;
+    ok(&home, &["server", "set", "full", "raw_xray", raw]);
+    assert!(message(&["add", "full"], 1).contains("complete custom config"));
+
+    // Ids in the wrong order are too easy to write by hand
+    let args = ["config", "set", "general.fallback_servers", "b"];
+    assert!(fails(&home, &args).contains("v2rayr fallback set"));
+    assert_eq!(fallback_order(&home), ["1 a"]);
+    cleanup(&home);
+}
+
+#[test]
+fn test_fallback_servers_survive_changes_of_the_list() {
+    let home = create_test_home();
+    use_no_cores(&home);
+    ok(&home, &["config", "set", "general.notifications", "false"]);
+    let url = serve_subscription(&[
+        "trojan://p@h:1#One\ntrojan://p@h:2#Two\ntrojan://p@h:3#Three\n",
+        "trojan://p@h:1#One\ntrojan://p@h:3#Three\n",
+        "trojan://p@h:3#Three\n",
+    ]);
+    ok(&home, &["sub", "add", &url, "--remarks", "s"]);
+    ok(&home, &["server", "select", "One"]);
+    ok(&home, &["fallback", "set", "Two", "Three"]);
+
+    let output = run_with_home(&home, &["sub", "update"]);
+    assert!(output.status.success(), "{output:?}");
+    let warning = String::from_utf8_lossy(&output.stderr);
+    let expected = "Your 2nd server 'Two' is no longer offered";
+    assert!(warning.contains(expected), "{warning}");
+    assert_eq!(fallback_order(&home), ["1 One", "2 Three"]);
+
+    // The next one in the order comes before the fastest of the subscription
+    ok(&home, &["import", "trojan://p@192.0.2.1:443#Own"]);
+    ok(&home, &["fallback", "set", "Own"]);
+    ok(&home, &["sub", "update"]);
+    let output = stdout(&run_with_home(&home, &["reconnect"]));
+    let expected = "'One' is no longer in its subscription. Using your 2nd server 'Own' instead";
+    assert!(output.contains(expected), "{output}");
+
+    // Two subscriptions offer the same server. The chosen one stays
+    let url = serve_subscription(&["trojan://p@h:3#Twin\n"]);
+    ok(&home, &["sub", "add", &url, "--remarks", "other"]);
+    ok(&home, &["server", "select", "Own"]);
+    ok(&home, &["fallback", "set", "Twin"]);
+    assert!(ok(&home, &["server", "dedupe"]).contains("- Three"));
+    assert_eq!(fallback_order(&home), ["1 Own", "2 Twin"]);
+    cleanup(&home);
+}

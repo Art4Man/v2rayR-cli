@@ -54,6 +54,7 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `Space` / `A` / `Esc` | Mark / mark all shown / clear the marks |
 | `g`, `←` `→` | Next / previous group |
 | `n` | Groups of the selected server, or of the marked ones |
+| `F` | Let the selected server take over when the connected one stops answering, see [Fallback servers](#fallback-servers) |
 | `v` | Choose the columns |
 | `p` / `P` | Open a page through the selected server / through all |
 | `Ctrl+R` / `Ctrl+T` | Test only whether the port answers: selected / all |
@@ -69,7 +70,7 @@ If a server needs a core that is not installed yet, `p` downloads it first. Othe
 
 ### Subscriptions
 
-`g`, `n`, `v` and the keys for a server work here as well.
+`g`, `n`, `F`, `v` and the keys for a server work here as well.
 
 | Key | Action |
 |---|---|
@@ -104,6 +105,31 @@ The row above the list shows `All`, your own groups and your subscriptions, each
 | `x` | Delete the group. Its servers stay |
 
 A server can be in several groups. In a group of your own, `f` connects to its fastest server, tests them regularly and changes when another one gets faster.
+
+## Fallback servers
+
+Your 2nd and 3rd server take over when the connected one, your 1st server, stops answering. What exactly happens then is described in [Reliability](reliability.md#fallback-servers).
+
+This is off until you press `F` for the first time and answer `y`. You can also turn it on in the Settings tab, under Common. From then on, a line above the list shows the order, and the servers in it have their number in front of the name. `●` marks the one in use:
+
+```txt
+1 Frankfurt 1 failed → ● 2 Amsterdam 2 → 3 Paris 3
+```
+
+`F` on a server opens the places under the list, with the next free one selected. `Enter` puts the server there. To add several servers at once, mark them with `Space` first.
+
+![Choosing the 3rd server under the list](../public/screenshots/tui-fallback.png)
+
+| Key | Action |
+|---|---|
+| `Enter` | Put the server at the selected place, instead of the one there. On the 1st place: connect to it |
+| `2`…`9` | Put the server at this place at once: `F` `2` makes it your 2nd server |
+| `J` / `K` | Move the server at this place later / earlier |
+| `x` | Take it out, those behind it move up |
+| `o` | Turn fallback servers off. The order is remembered |
+| `Esc` | Done |
+
+The 1st place always belongs to the server you connect to. If you connect to your 2nd server by hand, the two change places.
 
 ## Choose the columns
 

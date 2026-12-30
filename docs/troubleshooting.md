@@ -15,7 +15,7 @@ The core runs, but the server does not answer.
 2. If none works, get new ones: `v2rayr sub update`.
 3. If the update fails as well, the address of your provider may be blocked. Ask the provider for a new one.
 
-To have this handled automatically, turn on [switching](guides/reliability.md#switch-away-from-a-dead-server).
+To have this handled automatically, choose a [2nd and a 3rd server](guides/reliability.md#fallback-servers) that take over, or let v2rayr use [any working server](guides/reliability.md#any-working-server).
 
 ## `No internet`
 

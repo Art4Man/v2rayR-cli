@@ -4,9 +4,19 @@
 
 ### Added
 
+- Fallback servers: choose a 2nd and a 3rd server that take over, in your order, when the connected one stops answering. Off until you turn them on: press `F` on a server in the list, or use "Fallback servers" in the Settings tab. The order then stands above the list and in front of the names.
+- `v2rayr fallback set Amsterdam Paris` does the same in the shell. `status` says when a server stands in for the 1st one (`instead_of` in JSON) and which ones are next. `connect` waits for the next server when the chosen one does not answer.
 - WireGuard files: `v2rayr import office.conf`, or copy the text and press `Ctrl+V`, or drop the file on the window. The server is called like the file.
 - `v2rayr import` takes files next to links, also several: `v2rayr import *.conf`.
 - WireGuard servers can have a keepalive (`wg_keepalive`).
+
+### Changed
+
+- "Switch if a server dies" in the Settings tab is called "Switch to any working server" now, to tell it apart from fallback servers. These are tried first.
+
+### Fixed
+
+- After a crashed core was started again, the terminal app says so instead of "Connected from another window".
 
 ## 0.5.2 - 2026-12-25
 
