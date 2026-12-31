@@ -118,6 +118,8 @@ In TUN mode you still reach your local network, such as a printer. Logins to thi
 **Limits**
 
 - Linux needs the package `nftables`. Most distributions have it already.
+- With TUN mode it needs sing-box 1.14 or newer: `v2rayr core install-singbox`.
+- In TUN mode, programs that connect computers directly to each other have a harder time. Games may call that a strict NAT.
 - Programs that choose their own way, such as another VPN, are blocked in TUN mode, also while the connection works.
 - On Windows, the block ends when somebody ends the process `v2rayr guard`. The monitor starts it again within a few seconds. WSL and virtual machines are not blocked.
 - On macOS, a router in your local network still gets the names of the sites you open if it looks them up for you. While the connection is down it does not.

@@ -288,7 +288,7 @@ impl Launch {
             return Ok(());
         }
         let _ = std::fs::remove_file(paths::tun_pid_file());
-        bail!("{}", manager::failure_reason(&self.log))
+        bail!("{}", failure_reason(&self.log))
     }
 
     /// The guard tells when TUN is open, or that it did not start.
@@ -297,7 +297,7 @@ impl Launch {
             self.watch(Duration::from_millis(10))?;
             match kill_switch::has_opened(&self.log) {
                 Some(true) => return Ok(()),
-                Some(false) => bail!("{}", manager::failure_reason(&self.log)),
+                Some(false) => bail!("{}", failure_reason(&self.log)),
                 None => {}
             }
         }
@@ -309,6 +309,17 @@ impl Launch {
             true => Ok(()),
             false => self.watch(START_TIME.saturating_sub(self.at.elapsed())),
         }
+    }
+}
+
+fn failure_reason(log: &Path) -> String {
+    let reason = manager::failure_reason(log);
+    // Older versions do not know this part of the config, and call it an unknown field
+    match reason.contains("udp_mapping") {
+        true => "The kill switch needs sing-box 1.14 or newer. Install it with: \
+                 v2rayr core install-singbox"
+            .to_string(),
+        false => reason,
     }
 }
 
@@ -431,6 +442,19 @@ mod tests {
         let has_ipv6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok();
         assert_eq!(has_card([nowhere, Ipv6Addr::LOCALHOST.into()]), has_ipv6);
         assert!(!has_card([nowhere, Ipv6Addr::UNSPECIFIED.into()]));
+    }
+
+    #[test]
+    fn an_old_singbox_is_named_as_the_reason() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let reason = |text: &str| {
+            std::fs::write(log.path(), text).unwrap();
+            failure_reason(log.path())
+        };
+        let old = "FATAL[0000] decode config at tun_config.json: inbounds[0].udp_mapping: \
+                   json: unknown field \"udp_mapping\"";
+        assert!(reason(old).contains("needs sing-box 1.14"));
+        assert_eq!(reason("FATAL[0000] broken"), "FATAL[0000] broken");
     }
 
     #[test]

@@ -221,7 +221,7 @@ pub fn generate_tun(
             "output": paths::log_dir().join("tun.log")
         },
         "dns": dns,
-        "inbounds": [build_tun_inbound(ipv6)],
+        "inbounds": [build_tun_inbound(ipv6, config.general.kill_switch)],
         "outbounds": outbounds,
         "route": route
     }))
@@ -255,12 +255,12 @@ fn build_tun_dns(
     Ok(dns)
 }
 
-fn build_tun_inbound(ipv6: Ipv6) -> Value {
+fn build_tun_inbound(ipv6: Ipv6, has_kill_switch: bool) -> Value {
     let mut address = vec![format!("{}/30", tun::ADDRESS)];
     if ipv6 == Ipv6::On {
         address.push(format!("{}/126", tun::ADDRESS6));
     }
-    json!({
+    let mut card = json!({
         "type": "tun",
         "tag": "tun-in",
         "address": address,
@@ -269,7 +269,13 @@ fn build_tun_inbound(ipv6: Ipv6) -> Value {
         // cards that have it. On Linux it does nothing else, so a kernel without IPv6 can do
         // without it. sing-box before 1.14.5 would not start there
         "strict_route": ipv6 != Ipv6::Missing
-    })
+    });
+    if has_kill_switch {
+        // sing-box goes by the port alone for UDP, and remembers for minutes where it leads. The
+        // core goes out directly, and so would a program that gets the port of the core later
+        card["udp_mapping"] = json!("address_and_port_dependent");
+    }
+    card
 }
 
 /// What the tunnel decides itself: everything the programs in the rules do. The rules above
@@ -1017,6 +1023,19 @@ mod tests {
     }
 
     #[test]
+    fn the_kill_switch_does_not_go_by_ports_alone() {
+        let mut config = AppConfig::default();
+        for (is_on, expected) in [
+            (false, Value::Null),
+            (true, json!("address_and_port_dependent")),
+        ] {
+            config.general.kill_switch = is_on;
+            let tun = generate_tun(&plan(), &config, &[], Servers::Inside, Ipv6::On).unwrap();
+            assert_eq!(tun["inbounds"][0]["udp_mapping"], expected);
+        }
+    }
+
+    #[test]
     fn tunnel_gets_by_without_ipv6() {
         let plan = plan();
         let mut config = AppConfig::default();
@@ -1026,7 +1045,7 @@ mod tests {
             (Ipv6::Off, 1, true, "ipv4_only"),
             (Ipv6::Missing, 1, false, "ipv4_only"),
         ] {
-            let card = build_tun_inbound(ipv6);
+            let card = build_tun_inbound(ipv6, false);
             assert_eq!(card["address"].as_array().unwrap().len(), addresses);
             assert_eq!(card["strict_route"], strict);
             let mut sets = RuleSets::default();

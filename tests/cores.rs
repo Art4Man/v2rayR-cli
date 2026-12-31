@@ -1999,6 +1999,7 @@ fn load_page(site: Ipv4Addr) -> std::io::Result<String> {
 #[cfg(target_os = "linux")]
 mod tunnel {
     use super::*;
+    use std::ops::RangeInclusive;
     use std::os::fd::AsRawFd;
 
     pub const HOME: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
@@ -2134,6 +2135,13 @@ mod tunnel {
                 assert_eq!(results, [0; 3], "{}", std::io::Error::last_os_error());
                 command.output().unwrap()
             })
+        }
+
+        /// What programs at home get when they do not ask for a certain port.
+        pub fn give_ports(&self, ports: &RangeInclusive<u16>) {
+            let range = format!("{} {}", ports.start(), ports.end());
+            let file = "/proc/sys/net/ipv4/ip_local_port_range";
+            inside(&self.home, || std::fs::write(file, range).unwrap());
         }
 
         /// Nobody gets an answer from a server that is silent.
@@ -2597,9 +2605,9 @@ mod kill_switch {
         Command::new(program)
     }
 
-    fn answers_over_udp(site: Ipv4Addr, port: u16, question: &[u8]) -> bool {
+    fn answers_over_udp(from: u16, site: Ipv4Addr, port: u16, question: &[u8]) -> bool {
         let ask = || -> std::io::Result<usize> {
-            let socket = UdpSocket::bind("0.0.0.0:0")?;
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, from))?;
             socket.set_read_timeout(Some(Duration::from_secs(1)))?;
             socket.connect((site, port))?;
             socket.send(question)?;
@@ -2624,7 +2632,7 @@ mod kill_switch {
                 Ok(_) => Way::Tunnel,
                 Err(_) => Way::Nowhere,
             },
-            ask: &|| inside(home, || answers_over_udp(SITE, 80, b"hello")),
+            ask: &|| inside(home, || answers_over_udp(0, SITE, 80, b"hello")),
         };
         let _report = Report(&computer);
         what(&computer, &network);
@@ -2642,6 +2650,31 @@ mod kill_switch {
             network.visitors.lock().unwrap().clear();
             computer.stays_protected();
             // Something can get out without an answer
+            let visitors = network.visitors.lock().unwrap().clone();
+            assert!(!visitors.contains(&HOME.into()), "past the tunnel");
+        });
+    }
+
+    /// The core goes out directly, and leaves its ports to other programs when it ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs the cores, and root"]
+    fn a_port_of_the_core_leads_nobody_past_the_tunnel() {
+        let test = "a_port_of_the_core_leads_nobody_past_the_tunnel";
+        at_home(test, |computer, network| {
+            computer.connect();
+            // The core gets one of them, because it asks its server over UDP too
+            let ports = 61000..=61019;
+            network.give_ports(&ports);
+            assert!((computer.ask)());
+            network.give_ports(&(32768..=60999));
+            kill(computer.status()["pid"].as_u64().unwrap());
+            computer.wait_for(Way::Tunnel);
+
+            network.visitors.lock().unwrap().clear();
+            let ask = |port| inside(&network.home, || answers_over_udp(port, SITE, 80, b"hello"));
+            // TUN itself still has some of the ports
+            assert!(ports.filter(|port| ask(*port)).count() > 10);
             let visitors = network.visitors.lock().unwrap().clone();
             assert!(!visitors.contains(&HOME.into()), "past the tunnel");
         });
@@ -2773,7 +2806,7 @@ mod kill_switch {
                 Ok(_) => Way::Past,
                 Err(_) => Way::Nowhere,
             },
-            ask: &|| answers_over_udp(SITE, 53, QUESTION),
+            ask: &|| answers_over_udp(0, SITE, 53, QUESTION),
         };
         let is_done = AtomicBool::new(false);
         std::thread::scope(|threads| {
