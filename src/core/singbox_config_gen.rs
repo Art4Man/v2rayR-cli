@@ -242,7 +242,8 @@ fn build_tun_inbound(ipv6: Ipv6) -> Value {
         "address": address,
         "auto_route": true,
         // Without an IPv6 address this blocks IPv6, or it would leave past the tunnel through
-        // cards that have it. sing-box before 1.14.5 needs a kernel with IPv6 for that
+        // cards that have it. On Linux it does nothing else, so a kernel without IPv6 can do
+        // without it. sing-box before 1.14.5 would not start there
         "strict_route": ipv6 != Ipv6::Missing
     })
 }

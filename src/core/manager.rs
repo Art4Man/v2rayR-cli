@@ -3,6 +3,7 @@ use crate::core::{plan, singbox_config_gen, xray_config_gen};
 use crate::models::app_config::{AppConfig, GeneralConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::monitor::Problem;
+use crate::services::tun::Ipv6;
 use crate::services::{app_logger, fallback, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
@@ -106,8 +107,9 @@ pub fn connect(
         }));
         tun_names = plan.server_addresses();
         tun_names.retain(|address| fallback::is_name(address));
-        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary, tun::ipv6())?;
-        Some((singbox, tun_config))
+        let ipv6 = tun::ipv6();
+        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary, ipv6)?;
+        Some((singbox, tun_config, ipv6))
     } else {
         None
     };
@@ -166,7 +168,16 @@ pub fn connect(
                 .to_string(),
         );
     }
-    if let Some((singbox, tun_config)) = tun {
+    if let Some((singbox, tun_config, ipv6)) = tun {
+        // Now that the old tunnel is gone, its rules no longer hide what the computer has
+        if ipv6 == Ipv6::Off && monitor::has_ipv6() {
+            warnings.push(
+                "IPv6 is blocked while TUN mode is on, also for computers that connect to this \
+                 one, because Linux gives the tunnel no IPv6. To change that: \
+                 sudo sysctl net.ipv6.conf.default.disable_ipv6=0, then connect again"
+                    .to_string(),
+            );
+        }
         if let Err(e) = tun::start(&singbox, &tun_config) {
             // The user asked for everything to be tunneled; anything less would leak traffic
             let _ = stop_everything();

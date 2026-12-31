@@ -93,22 +93,27 @@ impl State {
     }
 }
 
-/// Whether this computer has no way out at all. Asks the system only, nothing is sent.
+/// Whether this computer has no way out at all.
 pub fn is_offline() -> bool {
-    let routed = |bind: &str, target: &str| {
-        UdpSocket::bind(bind).is_ok_and(|socket| socket.connect(target).is_ok())
-    };
-    !routed("0.0.0.0:0", "1.1.1.1:53") && !routed("[::]:0", "[2606:4700:4700::1111]:53")
+    local_address().is_none()
 }
 
-/// The address this computer uses for the internet. Asks the system only, like `is_offline`.
+/// Whether this computer has a way out over IPv6.
+pub fn has_ipv6() -> bool {
+    address_for("[::]:0", "[2606:4700:4700::1111]:53").is_some()
+}
+
+/// The address this computer uses for the internet.
 fn local_address() -> Option<IpAddr> {
-    let address = |bind: &str, target: &str| {
-        let socket = UdpSocket::bind(bind).ok()?;
-        socket.connect(target).ok()?;
-        Some(socket.local_addr().ok()?.ip())
-    };
-    address("0.0.0.0:0", "1.1.1.1:53").or_else(|| address("[::]:0", "[2606:4700:4700::1111]:53"))
+    address_for("0.0.0.0:0", "1.1.1.1:53")
+        .or_else(|| address_for("[::]:0", "[2606:4700:4700::1111]:53"))
+}
+
+/// The own address for this target. Asks the system only, nothing is sent.
+fn address_for(bind: &str, target: &str) -> Option<IpAddr> {
+    let socket = UdpSocket::bind(bind).ok()?;
+    socket.connect(target).ok()?;
+    Some(socket.local_addr().ok()?.ip())
 }
 
 /// Called every few seconds by whatever shows the state, so that the state is fresh.
