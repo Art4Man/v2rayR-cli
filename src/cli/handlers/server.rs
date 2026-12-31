@@ -233,9 +233,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             let server = find(&server)?;
             let mut config = storage::load_config()?;
             let plan = plan::build(&server, &config)?;
-            if tun || config.general.tun_mode {
-                manager::add_tunnel_ports(&plan, &mut config)?;
-            }
+            let for_tun = tun || config.general.tun_mode;
+            manager::find_ports(&plan, &mut config, for_tun)?;
             output::print_json(&if tun {
                 manager::find_binary(plan.core, &config)?;
                 let cores = manager::binaries(&config);

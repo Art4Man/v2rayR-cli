@@ -30,6 +30,7 @@ flowchart LR
 | 10808 | `inbound.socks_port` | This computer: SOCKS5 |
 | 10809 | `inbound.http_port` | This computer: HTTP |
 | 10810 | `inbound.lan_port` | The local network, with a password, only when [sharing](guides/proxy-modes.md#share-with-the-local-network) is on |
+| 10811, or the next free one | none | This computer: v2rayr itself, to test the server past the rules of the route |
 
 > [!WARNING]
 > When sharing is on without a password, the first two ports are open to the whole local network.

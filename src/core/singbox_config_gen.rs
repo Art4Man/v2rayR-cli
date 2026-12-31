@@ -39,9 +39,8 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     if config.inbound.sniffing {
         rules.push(json!({ "action": "sniff" }));
     }
-    for tag in config.inbound.tunnel_ports.keys() {
-        let outbound = plan.tag_or_proxy(tag);
-        rules.push(json!({ "inbound": [format!("tunnel-{}", tag)], "outbound": outbound }));
+    for (tag, _, server) in config.inbound.past_rules() {
+        rules.push(json!({ "inbound": [tag], "outbound": plan.tag_or_proxy(server) }));
     }
     let strategy = plan.route.domain_strategy.as_str();
     let mut resolve = strategy == "IPOnDemand";
@@ -438,16 +437,17 @@ fn build_inbounds(config: &AppConfig) -> Value {
             }]
         }));
     }
-    let tunnel = config.inbound.tunnel_ports.iter().map(|(tag, port)| {
+    let past_rules = config.inbound.past_rules().into_iter();
+    let past_rules = past_rules.map(|(tag, port, _)| {
         json!({
             "type": "socks",
-            "tag": format!("tunnel-{}", tag),
+            "tag": tag,
             "listen": "127.0.0.1",
             "listen_port": port
         })
     });
     if let Some(list) = inbounds.as_array_mut() {
-        list.extend(tunnel);
+        list.extend(past_rules);
     }
     inbounds
 }

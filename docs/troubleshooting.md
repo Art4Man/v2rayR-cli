@@ -32,7 +32,7 @@ v2rayr ip --direct
 
 If they differ, the connection works. Turn on the [system proxy or TUN mode](guides/proxy-modes.md) so that your programs use it.
 
-If only certain sites are blocked, look which way they went with `v2rayr logs`. A site marked as direct needs a [rule](guides/routing.md), or `v2rayr config set routing.routing_mode global`.
+If only certain sites are blocked, look which way they went with `v2rayr logs`. A site marked as direct or blocked needs a [rule](guides/routing.md), or `v2rayr config set routing.routing_mode global`.
 
 ## The delay is shown, but pages do not open
 

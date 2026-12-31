@@ -2261,7 +2261,9 @@ impl App {
     }
 
     pub fn http_ping(&mut self) {
-        let Some(port) = self.socks_port() else {
+        let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
+        let own = session.and_then(SessionInfo::check_port);
+        let Some(port) = own.or_else(|| self.socks_port()) else {
             self.error("Connect to a server first");
             return;
         };

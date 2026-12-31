@@ -64,6 +64,13 @@ impl SessionInfo {
         paths::write_atomic(&paths::session_file(), &serde_json::to_vec_pretty(self)?)
     }
 
+    /// The local port for requests that test the server. Connections of older versions have none
+    /// of its own. `None` when a request would say nothing about the server.
+    pub fn check_port(&self) -> Option<u16> {
+        let own = self.config.inbound.check_port;
+        own.or(self.socks_port).filter(|_| self.can_check)
+    }
+
     /// Whether the stored settings changed since, so that only a reconnect applies them.
     pub fn is_outdated(&self, config: &AppConfig, rulesets: &[RoutingRuleset]) -> bool {
         !self.settings.is_null() && self.settings != settings(config, rulesets)
@@ -123,6 +130,20 @@ pub fn lock() -> Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_have_a_port_of_their_own() {
+        let mut session: SessionInfo = serde_json::from_value(serde_json::json!({
+            "server": "", "core": "xray", "binary": "", "config_path": "", "socks_port": 1,
+            "tun": false, "can_check": true, "started_at": 0,
+        }))
+        .unwrap();
+        assert_eq!(session.check_port(), Some(1), "made by an older version");
+        session.config.inbound.check_port = Some(2);
+        assert_eq!(session.check_port(), Some(2));
+        session.can_check = false;
+        assert_eq!(session.check_port(), None);
+    }
 
     #[test]
     fn fallback_servers_are_used_without_a_reconnect() {

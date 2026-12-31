@@ -1,5 +1,6 @@
 //! The logs of the cores as one line per connection: when, where to, which way.
 
+use crate::models::app_config::CHECK_INBOUND;
 use crate::models::routing::SERVER;
 use crate::services::{app_logger, storage};
 use crate::utils::paths;
@@ -44,6 +45,8 @@ pub struct Visit {
     pub problem: Option<String>,
     /// What the core wrote, for people who help
     pub original: String,
+    /// v2rayr tested the server
+    is_check: bool,
 }
 
 impl Visit {
@@ -127,6 +130,7 @@ fn xray_visit(line: &str) -> Option<Visit> {
         way: way(tag),
         problem: None,
         original: line.to_string(),
+        is_check: route.starts_with(CHECK_INBOUND),
     })
 }
 
@@ -186,6 +190,7 @@ fn add_singbox_line<'a>(
             way: Way::Unknown,
             problem: None,
             original: line.to_string(),
+            is_check: rest.contains(&format!("[{CHECK_INBOUND}]")),
         });
         return;
     }
@@ -218,6 +223,8 @@ pub fn parse(access: &str, core: &str) -> Vec<Visit> {
         }
     }
     add_xray_problems(&mut visits, core.lines());
+    // Nobody opened these, and they take no notice of the route
+    visits.retain(|visit| !visit.is_check);
     visits
 }
 
@@ -332,13 +339,17 @@ mod tests {
 2026/12/23 14:23:46.448430 from tcp:127.0.0.1:64210 accepted tcp:doubleclick.net:80 [socks -> block]
 2026/12/23 14:23:46.458812 from 127.0.0.1:64211 accepted //viahttp.example.com:443 [http >> proxy-2]
 2026/12/23 14:23:47.1 from udp:127.0.0.1:64211 accepted udp:[2001:db8::1]:443 [socks >> mine]
+2026/12/23 14:23:48.2 from tcp:127.0.0.1:64212 accepted tcp:doubleclick.net:80 [v2rayr-check -> proxy]
 ";
         let core = "\
 2026/12/23 14:23:45.426 [Info] [1262399298] app/dispatcher: default route for tcp:nope.example.com:443
 2026/12/23 14:23:45.500 [Info] [7] app/dispatcher: taking detour [direct] for [tcp:127.0.0.1:21900]
 2026/12/23 14:23:46.100 [Info] [1262399298] app/proxyman/outbound: app/proxyman/outbound: failed to process outbound traffic > proxy/trojan: failed to find an available destination > common/retry: [transport/internet/raw: failed to dial to dest > dial tcp 127.0.0.1:9: connect: connection refused] > common/retry: all retry attempts failed
 2026/12/23 14:23:46.200 [Info] [7] app/proxyman/outbound: app/proxyman/outbound: failed to process outbound traffic > proxy/freedom: connection ends > EOF
+2026/12/23 14:23:48.300 [Info] [8] app/dispatcher: taking detour [proxy] for [tcp:doubleclick.net:80]
+2026/12/23 14:23:49.300 [Info] [8] app/proxyman/outbound: app/proxyman/outbound: failed to process outbound traffic > proxy/trojan: failed to find an available destination > dial tcp 127.0.0.1:9: connect: connection refused
 ";
+        // The last one is a test by v2rayr, which failed
         assert_eq!(
             short(&parse(access, core)),
             [
@@ -361,6 +372,8 @@ mod tests {
 +0330 2026-12-23 14:23:53 INFO [3025964722 0ms] outbound/trojan[proxy]: outbound connection to nope.example.com:443
 +0330 2026-12-23 14:23:53 ERROR [3025964722 0ms] connection: open connection to nope.example.com:443 using outbound/trojan[proxy]: dial tcp 127.0.0.1:9: i/o timeout
 +0330 2026-12-23 14:23:54 INFO [2717500458 0ms] inbound/socks[socks-in]: inbound connection to doubleclick.net:80
++0330 2026-12-23 14:23:54 INFO [2717500459 0ms] inbound/socks[v2rayr-check]: inbound connection to doubleclick.net:80
++0330 2026-12-23 14:23:54 INFO [2717500459 0ms] outbound/trojan[proxy]: outbound connection to doubleclick.net:80
 +0330 2026-12-23 14:23:54 INFO sing-box started (0.1s)
 ";
         assert_eq!(

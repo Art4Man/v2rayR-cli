@@ -1062,6 +1062,37 @@ fn use_no_cores(home: &str) {
     }
 }
 
+#[test]
+fn test_no_rule_stands_between_the_test_and_the_server() {
+    let home = create_test_home();
+    ok(&home, &["import", "trojan://p@h:1#One"]);
+    ok(&home, &["routing", "create", "Mine", "--final", "block"]);
+    ok(&home, &["routing", "set", "Mine"]);
+    let config = |args: &[&str]| -> serde_json::Value {
+        let args = [&["server", "config", "One"], args].concat();
+        serde_json::from_str(&ok(&home, &args)).unwrap()
+    };
+    let xray = config(&[]);
+    let own = xray["inbounds"].as_array().unwrap().last().unwrap();
+    assert_eq!(own["listen"], "127.0.0.1", "{own}");
+    let expected = serde_json::json!({ "inboundTag": [own["tag"]], "outboundTag": "proxy" });
+    assert_eq!(xray["routing"]["rules"][0], expected);
+
+    ok(&home, &["config", "set", "core.default_core", "singbox"]);
+    let singbox = config(&[]);
+    let own = singbox["inbounds"].as_array().unwrap().last().unwrap();
+    assert_eq!(own["listen"], "127.0.0.1", "{own}");
+    let rules = singbox["route"]["rules"].as_array().unwrap();
+    let first = rules.iter().find(|rule| rule["action"].is_null()).unwrap();
+    let expected = serde_json::json!({ "inbound": [own["tag"]], "outbound": "proxy" });
+    assert_eq!(*first, expected);
+
+    // Nobody uses the server in direct mode
+    ok(&home, &["config", "set", "routing.routing_mode", "direct"]);
+    assert_eq!(config(&[])["inbounds"].as_array().unwrap().len(), 2);
+    cleanup(&home);
+}
+
 /// The names of the fallback servers in their order, the 1st server included.
 fn fallback_order(home: &str) -> Vec<String> {
     let json = ok(home, &["fallback", "--output", "json"]);

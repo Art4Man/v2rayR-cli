@@ -82,8 +82,9 @@ pub fn connect(
     let binary = find_binary(core, &config)?;
 
     let raw = profile.raw_config(core).filter(|r| is_full_config(r));
-    if config.general.tun_mode && raw.is_none() {
-        add_tunnel_ports(&plan, &mut config)?;
+    if raw.is_none() {
+        let for_tun = config.general.tun_mode;
+        find_ports(&plan, &mut config, for_tun)?;
     }
     let config = &config;
     let core_config = match raw {
@@ -211,23 +212,27 @@ pub fn connect(
     })
 }
 
-/// The core cannot see which program sent what comes out of the tunnel, so the tunnel applies
-/// the rules for programs. These ports take what they send to a server, past all other rules.
-pub fn add_tunnel_ports(plan: &plan::Plan, config: &mut AppConfig) -> Result<()> {
-    if plan.route.for_routing().any(|r| r.process.is_some()) {
-        let inbound = &config.inbound;
-        let taken = [
-            inbound.http_port,
-            inbound.lan_port,
-            config.core.stats_api_port,
-        ];
-        let mut free = (inbound.socks_port..=u16::MAX)
-            .skip(1)
-            .filter(|p| !taken.contains(p) && ensure_port_is_free(*p).is_ok());
-        let ports = plan.exits().map(|exit| {
-            let port = free.next().context("No free port for the tunnel")?;
-            Ok((exit.tag, port))
-        });
+/// Finds ports that lead to a certain server past all rules. One is for the tests, because a
+/// rule may block the test page or open it directly. The others are for a tunnel: the core
+/// cannot see which program sent what comes out of it, so the tunnel applies the rules for
+/// programs.
+pub fn find_ports(plan: &plan::Plan, config: &mut AppConfig, for_tun: bool) -> Result<()> {
+    let inbound = &config.inbound;
+    let taken = [
+        inbound.http_port,
+        inbound.lan_port,
+        config.core.stats_api_port,
+    ];
+    let mut free = (inbound.socks_port..=u16::MAX)
+        .skip(1)
+        .chain((1024..inbound.socks_port).rev())
+        .filter(|p| !taken.contains(p) && ensure_port_is_free(*p).is_ok());
+    let mut next = || free.next().context("There is no free local port");
+    if config.routing.routing_mode != RoutingMode::Direct {
+        config.inbound.check_port = Some(next()?);
+    }
+    if for_tun && plan.route.for_routing().any(|r| r.process.is_some()) {
+        let ports = plan.exits().map(|exit| Ok((exit.tag, next()?)));
         config.inbound.tunnel_ports = ports.collect::<Result<_>>()?;
     }
     Ok(())
@@ -255,11 +260,11 @@ fn config_path(core: CoreType) -> PathBuf {
 fn start_core(info: &SessionInfo) -> Result<u32> {
     // Windows frees the ports of a core a moment after it ended
     let started = Instant::now();
-    let tunnel_ports = info.config.inbound.tunnel_ports.values().copied();
+    let past_rules = info.config.inbound.past_rules().into_iter();
     for port in [info.socks_port, info.http_port, info.lan_port]
         .into_iter()
         .flatten()
-        .chain(tunnel_ports)
+        .chain(past_rules.map(|(_, port, _)| port))
     {
         while let Err(e) = ensure_port_is_free(port) {
             if started.elapsed() > Duration::from_secs(5) {

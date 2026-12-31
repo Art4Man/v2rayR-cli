@@ -113,11 +113,17 @@ pub struct InboundConfig {
     pub sniffing: bool,
     #[serde(default = "default_dest_override")]
     pub dest_override: Vec<String>,
-    /// Not a setting: `manager::add_tunnel_ports` finds free ones for the connection. The keys
-    /// are the tags of the servers.
+    /// Not a setting: `manager::find_ports` finds a free one for the connection. The tests of
+    /// the connected server come in here
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_port: Option<u16>,
+    /// The same for a tunnel. The keys are the tags of the servers
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tunnel_ports: BTreeMap<String, u16>,
 }
+
+/// Tag of the inbound at `check_port`
+pub const CHECK_INBOUND: &str = "v2rayr-check";
 
 impl Default for InboundConfig {
     fn default() -> Self {
@@ -130,12 +136,22 @@ impl Default for InboundConfig {
             lan_password: None,
             sniffing: true,
             dest_override: default_dest_override(),
+            check_port: None,
             tunnel_ports: BTreeMap::new(),
         }
     }
 }
 
 impl InboundConfig {
+    /// Inbounds that lead to a certain server past all rules: tag, port and tag of the server.
+    pub fn past_rules(&self) -> Vec<(String, u16, &str)> {
+        let tunnel = self.tunnel_ports.iter();
+        let tunnel = tunnel.map(|(server, port)| (format!("tunnel-{server}"), *port, &server[..]));
+        let check = self.check_port;
+        let check = check.map(|port| (CHECK_INBOUND.to_string(), port, "proxy"));
+        tunnel.chain(check).collect()
+    }
+
     pub fn lan_login_port(&self) -> Option<u16> {
         (self.allow_lan && self.lan_password.is_some()).then_some(self.lan_port)
     }

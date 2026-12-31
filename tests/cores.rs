@@ -512,11 +512,13 @@ fn lan_address() -> Option<std::net::IpAddr> {
         })
 }
 
-/// Way and problem of the latest connection to `site`, as `v2rayr logs` shows it.
+/// Way and problem of the latest connection to `site`, as `v2rayr logs` shows it. Xray writes
+/// the whole address of what comes in at the HTTP port.
 fn last_visit(env: &Env, site: &str) -> (String, Value) {
     let json = env.ok(&["logs", "-n", "999", "--output", "json"]);
     let visits: Vec<Value> = serde_json::from_str(&json).unwrap();
-    let visit = visits.iter().rev().find(|v| v["site"] == site);
+    let is_same = |visit: &&Value| visit["site"].as_str().unwrap().contains(site);
+    let visit = visits.iter().rev().find(is_same);
     let visit = visit.unwrap_or_else(|| panic!("{site} is not in {json}"));
     (
         visit["way"].as_str().unwrap().to_string(),
@@ -775,7 +777,7 @@ fn traffic_flows_through_real_servers() {
         assert_eq!(status["connected"], true);
         assert_eq!(status["server"], server);
         assert_eq!(status["working"], true);
-        let (way, problem) = last_visit(&env, "probe.test:80");
+        let (way, problem) = last_visit(&env, "probe.test");
         assert_eq!((way.as_str(), problem), ("server", Value::Null), "{server}");
         // Both hops of a chain must have been used, not just the first
         if server == "vmess" {
@@ -868,7 +870,14 @@ fn traffic_flows_through_real_servers() {
     assert_eq!(status["connected"], true);
     assert_eq!(status["working"], false);
     let started = Instant::now();
-    while last_visit(&env, "probe.test:80").1 != "refused" {
+    let mut stream = TcpStream::connect(("127.0.0.1", http)).unwrap();
+    let timeout = Some(Duration::from_secs(10));
+    stream.set_read_timeout(timeout).unwrap();
+    let request = b"CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n";
+    stream.write_all(request).unwrap();
+    // The core says yes first, and hangs up once the server refused
+    let _ = stream.read_to_string(&mut String::new());
+    while last_visit(&env, "site.test").1 != "refused" {
         assert!(
             started.elapsed() < Duration::from_secs(15),
             "no failure logged"
@@ -1407,8 +1416,13 @@ fn routes_follow_their_settings() {
     env.ok(&["config", "set", "inbound.http_port", &http.to_string()]);
     let stats = free_port().to_string();
     env.ok(&["config", "set", "core.stats_api_port", &stats]);
-    let names = [(fast, "one".to_string()), (slow, "two".to_string())];
-    import(&env, names.into_iter());
+    let servers = [(fast, "one"), (slow, "two"), (free_port(), "dead")];
+    import(
+        &env,
+        servers
+            .map(|(port, name)| (port, name.to_string()))
+            .into_iter(),
+    );
     env.ok(&["server", "group", "both", "--members", "one,two"]);
 
     let program = std::env::current_exe().unwrap();
@@ -1442,8 +1456,8 @@ fn routes_follow_their_settings() {
                 _ => [&edit[..5], &[condition, value]].concat(),
             };
             env.ok(&other);
-            // The own check of `connect` is blocked by most of these rules
-            env.run(&["connect", "one"]);
+            // Most of these rules block the test page, but this asks whether the server works
+            env.ok(&["connect", "one"]);
             let response = get_through_http_proxy(http);
             assert_eq!(
                 response.ends_with("origin"),
@@ -1459,7 +1473,7 @@ fn routes_follow_their_settings() {
             ("block", "both", false),
         ] {
             env.ok(&["routing", "edit", "Mine", "--final", last]);
-            env.run(&["connect", server]);
+            env.ok(&["connect", server]);
             let response = get_through_http_proxy(http);
             assert_eq!(
                 response.ends_with("origin"),
@@ -1467,6 +1481,15 @@ fn routes_follow_their_settings() {
                 "{core} {last}: {response}"
             );
         }
+        // A test page that opens directly must not hide that the server is dead
+        env.ok(&["routing", "edit", "Mine", "--final", "direct"]);
+        let url = "ping.http_ping_custom_url";
+        let page = format!("127.0.0.1:{}", start_origin());
+        env.ok(&["config", "set", url, &format!("http://{page}/")]);
+        let output = env.run(&["connect", "dead"]);
+        assert_eq!(output.status.code(), Some(4), "{core}: {}", text(&output));
+        assert!(get(http, &page, "").ends_with("origin"), "{core}");
+        env.ok(&["config", "set", url, "http://probe.test/"]);
         env.ok(&["routing", "rule-enable", "0"]);
     }
 }
@@ -1577,17 +1600,17 @@ fn rules_can_name_a_server() {
         ] {
             env.ok(&["routing", "rule-edit", "0", "--outbound", rule]);
             env.ok(&["routing", "edit", "Mine", "--final", last]);
-            env.run(&["connect", server]);
+            env.ok(&["connect", server]);
             let response = get_through_http_proxy(http);
             assert!(response.ends_with("origin"), "{core} {rule}: {response}");
-            let (way, _) = last_visit(&env, "probe.test:80");
+            let (way, _) = last_visit(&env, "probe.test");
             assert!(ways.contains(&way.as_str()), "{core} {rule}: {way}");
         }
         env.ok(&["routing", "rule-disable", "0"]);
         env.ok(&["routing", "edit", "Mine", "--final", "two"]);
         env.ok(&["connect", "one"]);
         assert!(get_through_http_proxy(http).ends_with("origin"));
-        assert_eq!(last_visit(&env, "probe.test:80").0, "two", "{core}");
+        assert_eq!(last_visit(&env, "probe.test").0, "two", "{core}");
         env.ok(&["routing", "rule-enable", "0"]);
     }
 

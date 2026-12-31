@@ -13,6 +13,7 @@
 ### Changed
 
 - "Switch if a server dies" in the Settings tab is called "Switch to any working server" now, to tell it apart from fallback servers. These are tried first.
+- The connection test no longer follows the route, it always asks the server. A route that blocks the rest showed "No traffic" although the server worked, and one that opens the rest directly never told that the server was down. The test uses a local port of its own, 10811 or the next free one, and no longer appears in the log of opened sites.
 
 ### Fixed
 
