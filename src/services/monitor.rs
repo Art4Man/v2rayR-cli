@@ -9,7 +9,7 @@ use crate::services::{
     subscription, traffic, tun,
 };
 use crate::utils::{paths, process};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, UdpSocket};
 use std::process::{Command, Stdio};
@@ -18,6 +18,10 @@ use std::time::{Duration, Instant, SystemTime};
 /// Sends a request through the connection. Returns the delay in ms, or `None` when a
 /// request would say nothing: in direct mode, or with a raw config of unknown ports.
 pub async fn check(session: &SessionInfo, ping: &PingConfig) -> Result<Option<u32>> {
+    if session.waits_for_tun() {
+        // The core still reaches a server nearby, but programs do not get to the core
+        bail!("TUN mode stopped");
+    }
     let Some(port) = session.socks_port.filter(|_| session.can_check) else {
         return Ok(None);
     };
