@@ -1956,8 +1956,21 @@ impl Drop for AtTheEnd<'_> {
 
 /// Opens a page like a program that knows nothing of a proxy.
 fn open_page(site: Ipv4Addr) -> std::io::Result<String> {
+    let started = Instant::now();
+    let page = load_page(site);
+    if let Err(e) = &page {
+        // What is blocked fails at once, and does not keep a program waiting
+        if started.elapsed() > Duration::from_secs(1) {
+            eprintln!("    no page after {:?}: {e}", started.elapsed());
+        }
+    }
+    page
+}
+
+fn load_page(site: Ipv4Addr) -> std::io::Result<String> {
     let limit = Duration::from_secs(3);
-    let mut stream = TcpStream::connect_timeout(&SocketAddr::from((site, 80)), limit)?;
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from((site, 80)), limit)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("no connection, {e}")))?;
     stream.set_read_timeout(Some(limit))?;
     let request = format!("GET / HTTP/1.1\r\nHost: {site}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes())?;
@@ -2702,7 +2715,7 @@ mod kill_switch {
         const SITE: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
         /// For the address of example.com
         const QUESTION: &[u8] = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
-        const LIMIT: Duration = Duration::from_secs(240);
+        const LIMIT: Duration = Duration::from_secs(300);
         if std::env::var_os("V2RAYR_TEST_KILL_SWITCH").is_none() {
             eprintln!("Skipped, because V2RAYR_TEST_KILL_SWITCH is not set");
             return;
@@ -2765,10 +2778,285 @@ mod kill_switch {
                 }
             });
             let _report = Report(&computer);
+            #[cfg(windows)]
+            explore::without_kill_switch(&computer, SITE);
             computer.connect();
+            #[cfg(windows)]
+            let _firm = explore::with_kill_switch(&computer, SITE);
             computer.stays_protected();
             computer.disconnect();
         });
+    }
+
+    /// Only until it is known why the first pages hang on Windows, see `open_page`. Opens pages
+    /// right after TUN has started, and asks Windows what it dropped inside the tunnel.
+    #[cfg(windows)]
+    mod explore {
+        use super::*;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform as platform;
+
+        const HERE: Ipv4Addr = Ipv4Addr::new(172, 18, 0, 1);
+        const THERE: Ipv4Addr = Ipv4Addr::new(172, 18, 0, 2);
+
+        pub fn without_kill_switch(computer: &Computer, site: Ipv4Addr) {
+            for server in ["one", "two", "one"] {
+                pages(computer, "no kill switch", server, site);
+            }
+            computer.ok(&["disconnect"]);
+            computer.wait_for(Way::Past);
+        }
+
+        /// The result stays for the rest of the test, to see whether that works with it.
+        pub fn with_kill_switch(computer: &Computer, site: Ipv4Addr) -> wfp::FilterEngine {
+            let trace = Trace::start(computer.env);
+            for round in 0..4 {
+                let firm = (round % 2 == 1).then(firm_permit);
+                for server in ["two", "one"] {
+                    let kind = if firm.is_some() { "firm" } else { "usual" };
+                    pages(computer, kind, server, site);
+                }
+                if round == 0 {
+                    trace.stop();
+                }
+            }
+            let adapters = "Get-NetConnectionProfile | Format-List; \
+                 Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction; \
+                 Get-NetTCPSetting | Format-Table SettingName, InitialRto*, MinRto*, MaxSyn*";
+            run("powershell", &["-NoProfile", "-Command", adapters]);
+            what_was_dropped(computer.env);
+            firm_permit()
+        }
+
+        /// Opens one every 100 ms, and tells for each how long it took to connect and to answer.
+        fn pages(computer: &Computer, kind: &str, server: &str, site: Ipv4Addr) {
+            let started = Instant::now();
+            computer.ok(&["connect", server]);
+            let connected = started.elapsed();
+            let started = Instant::now();
+            let results = std::thread::scope(|threads| {
+                let page = |i: u64| {
+                    let at = Duration::from_millis(100 * i);
+                    std::thread::sleep(at.saturating_sub(started.elapsed()));
+                    page(site)
+                };
+                let pages: Vec<_> = (0..16).map(|i| threads.spawn(move || page(i))).collect();
+                let results = pages.into_iter().map(|page| page.join().unwrap());
+                results.collect::<Vec<_>>()
+            });
+            eprintln!("{kind}, {server} in {connected:?}: {}", results.join(", "));
+        }
+
+        fn page(site: Ipv4Addr) -> String {
+            let (started, limit) = (Instant::now(), Duration::from_secs(4));
+            let needed = || started.elapsed().as_millis();
+            let mut stream = match TcpStream::connect_timeout(&(site, 80).into(), limit) {
+                Ok(stream) => stream,
+                Err(e) => return format!("NO CONNECTION {} {:?}", needed(), e.kind()),
+            };
+            let connected = needed();
+            stream.set_read_timeout(Some(limit)).unwrap();
+            let request = format!("GET / HTTP/1.1\r\nHost: {site}\r\nConnection: close\r\n\r\n");
+            let answer = stream.write_all(request.as_bytes());
+            match answer.and_then(|()| stream.read(&mut [0; 512])) {
+                Ok(1..) => format!("{connected}/{}", needed()),
+                Ok(0) => format!("{connected}/CLOSED {}", needed()),
+                Err(e) => format!("{connected}/NO ANSWER {} {:?}", needed(), e.kind()),
+            }
+        }
+
+        fn run(program: &str, args: &[&str]) {
+            let output = Command::new(program).args(args).output().unwrap();
+            eprintln!("--- {program} {}\n{}", args.join(" "), text(&output));
+        }
+
+        /// The connections that sing-box makes inside the tunnel, whatever other filters say.
+        fn firm_permit() -> wfp::FilterEngine {
+            use platform::*;
+            let mut engine = wfp::FilterEngineBuilder::default()
+                .dynamic()
+                .open()
+                .unwrap();
+            let group = wfp::Guid::from_u128(0x5f1d_7a52_9f0e_4c55_8a43_7632_7632_7632);
+            let change = wfp::Transaction::new(&mut engine).unwrap();
+            let layer = wfp::SubLayerBuilder::default().name("v2rayr test");
+            let layer = layer.guid(group).weight(u16::MAX);
+            layer.add(&change).unwrap();
+            change.commit().unwrap();
+
+            let mut name: Vec<u16> = "v2rayr test\0".encode_utf16().collect();
+            let is = |field, address: Ipv4Addr| {
+                let mut condition = FWPM_FILTER_CONDITION0 {
+                    fieldKey: field,
+                    matchType: FWP_MATCH_EQUAL,
+                    ..Default::default()
+                };
+                condition.conditionValue.r#type = FWP_UINT32;
+                condition.conditionValue.Anonymous.uint32 = address.to_bits();
+                condition
+            };
+            let mut conditions = [
+                is(FWPM_CONDITION_IP_LOCAL_ADDRESS, HERE),
+                is(FWPM_CONDITION_IP_REMOTE_ADDRESS, THERE),
+            ];
+            let mut filter = FWPM_FILTER0 {
+                flags: FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT,
+                layerKey: FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+                subLayerKey: group.into(),
+                numFilterConditions: 2,
+                filterCondition: conditions.as_mut_ptr(),
+                ..Default::default()
+            };
+            filter.displayData.name = name.as_mut_ptr();
+            filter.action.r#type = FWP_ACTION_PERMIT;
+            let (engine_handle, nothing) = (engine.as_raw_handle(), std::ptr::null_mut());
+            // SAFETY: everything that `filter` points to lives until the end of this function
+            let result = unsafe { FwpmFilterAdd0(engine_handle, &filter, nothing, nothing.cast()) };
+            eprintln!("firm permit: {result:#x}");
+            engine
+        }
+
+        /// Every packet that opens a connection in the tunnel, and where Windows lost it.
+        struct Trace(PathBuf);
+
+        impl Trace {
+            fn start(env: &Env) -> Self {
+                let file = env.file("trace.etl");
+                let filter = [
+                    "filter",
+                    "add",
+                    "opens",
+                    "-i",
+                    "172.18.0.1",
+                    "-t",
+                    "TCP",
+                    "SYN",
+                ];
+                run("pktmon", &filter);
+                let path = file.to_str().unwrap();
+                let start = ["start", "--capture", "--pkt-size", "0", "--file-name", path];
+                run("pktmon", &start);
+                Self(file)
+            }
+
+            fn stop(&self) {
+                run("pktmon", &["stop"]);
+                run("pktmon", &["filter", "remove"]);
+                let file = self.0.with_extension("txt");
+                let (from, to) = (self.0.to_str().unwrap(), file.to_str().unwrap());
+                run("pktmon", &["etl2txt", from, "--out", to]);
+                let trace = read(&file);
+                let lines: Vec<&str> = trace.lines().collect();
+                eprintln!(
+                    "--- trace, {} lines\n{}",
+                    lines.len(),
+                    lines[..lines.len().min(12)].join("\n")
+                );
+                let mut shown = 0;
+                for (i, line) in lines.iter().enumerate() {
+                    let is_first =
+                        line.contains("Appearance 1,") || line.contains("Appearance: 1,");
+                    if (is_first || line.contains("Drop")) && shown < 250 {
+                        shown += 1;
+                        let packet = lines.get(i + 1).unwrap_or(&"");
+                        eprintln!("{} | {}", line.trim(), packet.trim());
+                    }
+                }
+            }
+        }
+
+        /// Programs of Windows write UTF-8 or UTF-16.
+        fn read(file: &Path) -> String {
+            let bytes = std::fs::read(file).unwrap_or_default();
+            match bytes.strip_prefix(b"\xff\xfe") {
+                Some(bytes) => {
+                    let units = bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| u16::from_le_bytes(*b));
+                    String::from_utf16_lossy(&units.collect::<Vec<_>>())
+                }
+                None => String::from_utf8_lossy(&bytes).into_owned(),
+            }
+        }
+
+        fn show(env: &Env, what: &str) -> String {
+            let file = env.file(&format!("{what}.xml"));
+            let target = format!("file={}", file.display());
+            let output = Command::new("netsh")
+                .args(["wfp", "show", what, &target])
+                .output();
+            let xml = read(&file);
+            eprintln!(
+                "--- {what}, {} bytes, {}",
+                xml.len(),
+                text(&output.unwrap()).trim()
+            );
+            xml
+        }
+
+        /// The texts of all elements with this name.
+        fn all<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+            let (start, end) = (format!("<{name}>"), format!("</{name}>"));
+            let parts = xml.split(&start).skip(1);
+            parts.filter_map(|part| part.split(&end).next()).collect()
+        }
+
+        fn one<'a>(xml: &'a str, name: &str) -> &'a str {
+            all(xml, name).first().copied().unwrap_or("")
+        }
+
+        fn what_was_dropped(env: &Env) {
+            let events = show(env, "netevents");
+            let events: Vec<&str> = events.split("<header>").skip(1).collect();
+            let example: String = events.first().unwrap_or(&"").chars().take(4000).collect();
+            eprintln!("{} events, the first:\n{example}", events.len());
+            let inside = events.iter().filter(|event| {
+                one(event, "remoteAddrV4") == "172.18.0.2"
+                    || one(event, "localAddrV4") == "172.18.0.2"
+            });
+            let inside: Vec<_> = inside.collect();
+            eprintln!("--- {} events inside the tunnel", inside.len());
+            let mut ids = Vec::new();
+            for event in inside.iter().rev().take(150).rev() {
+                let filters = all(event, "filterId");
+                eprintln!(
+                    "{} {} {}:{} {}:{} layer {} {} by {:?} in {:?}",
+                    one(event, "timeStamp"),
+                    one(event, "type"),
+                    one(event, "localAddrV4"),
+                    one(event, "localPort"),
+                    one(event, "remoteAddrV4"),
+                    one(event, "remotePort"),
+                    one(event, "layerId"),
+                    one(event, "msFwpDirection"),
+                    filters,
+                    all(event, "subLayer"),
+                );
+                ids.extend(filters);
+            }
+            ids.sort();
+            ids.dedup();
+
+            let state = show(env, "state");
+            for part in state.split("<subLayerKey>").skip(1) {
+                let key = part.split('<').next().unwrap_or("");
+                let head: String = part.chars().take(1500).collect();
+                let weight = one(&head, "weight").trim();
+                if weight.parse::<u32>().is_ok() {
+                    eprintln!("sublayer {weight} {key} {}", one(&head, "name"));
+                }
+            }
+            for part in state.split("<filterKey>").skip(1) {
+                let id = one(part, "filterId");
+                if ids.contains(&id) {
+                    let names = [one(part, "name"), one(part, "description")];
+                    let (group, layer) = (one(part, "subLayerKey"), one(part, "layerKey"));
+                    eprintln!("filter {id} {names:?} {group} {layer}");
+                }
+            }
+        }
     }
 
     /// Xray refuses its key, but not before it starts.
