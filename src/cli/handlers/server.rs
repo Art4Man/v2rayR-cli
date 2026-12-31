@@ -267,6 +267,10 @@ fn member(query: &str) -> Result<String> {
     Ok(server.id)
 }
 
+/// Servers that `prune` tests again with the dead ones although they answered. When none of
+/// them does so any more, the reason is not the servers. One alone could stop by chance.
+const WITNESSES: usize = 3;
+
 async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     let mut servers = storage::load_servers()?;
     servers.retain(|s| s.config_type != ConfigType::Group);
@@ -278,7 +282,7 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     let config = storage::load_config()?;
     say!("Testing {} servers...", servers.len());
     let results = speed_test::real_delays(&servers, &config, false).await?;
-    let fastest = speed_test::fastest(&results);
+    let answered = speed_test::by_delay(&results);
     let (mut failed, mut untested) = (HashMap::new(), Vec::new());
     for (index, result) in &results {
         let server = &servers[*index];
@@ -302,9 +306,9 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         }
     };
     report_untested(&untested);
-    let Some((_, index)) = fastest else {
+    if answered.is_empty() {
         bail!("No server answered, so none is removed. This computer may be offline");
-    };
+    }
 
     // The user may have connected or edited a server during the test
     let stored = storage::load_servers()?;
@@ -319,11 +323,21 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
     if !dead.is_empty() {
         // One lost packet or a busy computer must not cost a server
         say!("Testing {} that failed once more...", dead.len());
-        let mut again = vec![servers[index].clone()];
+        let witnesses = answered.iter().take(WITNESSES);
+        let mut again: Vec<_> = witnesses.map(|(_, i)| servers[*i].clone()).collect();
+        let witnesses = again.len();
         again.extend(dead.iter().map(|s| (*s).clone()));
         let results = speed_test::real_delays(&again, &config, false).await?;
-        if !results.iter().any(|(i, r)| *i == 0 && r.is_ok()) {
-            bail!("The network went down during the test, so no server is removed");
+        let of = |index| results.iter().find(|(i, _)| *i == index).map(|(_, r)| r);
+        let silent: Vec<_> = (0..witnesses)
+            .filter_map(|i| of(i)?.as_ref().err())
+            .collect();
+        if silent.len() == witnesses {
+            bail!(
+                "'{}' answered before, but not now ({}), so no server is removed. The network may be down",
+                again[0].label(),
+                silent[0]
+            );
         }
         let untested = results.iter().filter_map(|(i, r)| match r {
             Err(e) if !e.is_no_answer() => Some((&again[*i], e.to_string())),

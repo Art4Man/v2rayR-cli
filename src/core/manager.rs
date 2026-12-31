@@ -779,7 +779,14 @@ fn wait_until_ready(mut child: Child, port: Option<u16>, log: &Path) -> Result<(
 
 fn wait_for_port(child: &mut Child, port: Option<u16>, log: &Path) -> Result<()> {
     let started = Instant::now();
-    while !is_ready(child, port, log, started)? {
+    let answers = || match port {
+        Some(port) => {
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
+        }
+        None => started.elapsed() > Duration::from_secs(1),
+    };
+    while !is_ready(child, answers, log, started)? {
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
@@ -788,20 +795,14 @@ fn wait_for_port(child: &mut Child, port: Option<u16>, log: &Path) -> Result<()>
 /// Fails when the core ended or takes too long.
 pub fn is_ready(
     child: &mut Child,
-    port: Option<u16>,
+    answers: impl Fn() -> bool,
     log: &Path,
     started: Instant,
 ) -> Result<bool> {
     if child.try_wait()?.is_some() {
         bail!("{}", failure_reason(log));
     }
-    let ready = match port {
-        Some(port) => {
-            let address = SocketAddr::from(([127, 0, 0, 1], port));
-            TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
-        }
-        None => started.elapsed() > Duration::from_secs(1),
-    };
+    let ready = answers();
     if !ready && started.elapsed() > START_TIMEOUT {
         bail!(
             "No response after {}s. {}",

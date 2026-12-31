@@ -21,13 +21,21 @@ pub fn current_exe() -> Result<PathBuf> {
     )
 }
 
-/// PID files hold `label:pid:process name`; the name guards against PID reuse.
+/// PID files hold `label:pid:process name`; the name guards against PID reuse. So does the time of
+/// the file on Windows: it is the one when the process started.
 pub fn write_pid_file(path: &Path, label: &str, pid: u32, binary: &Path) -> Result<()> {
     let name = binary
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    paths::write_atomic(path, format!("{}:{}:{}", label, pid, name).as_bytes())
+    paths::write_atomic(path, format!("{}:{}:{}", label, pid, name).as_bytes())?;
+    #[cfg(windows)]
+    if let Some(started) = started_at(pid) {
+        // Without it, the file has the time when it was written, which is about the same
+        let file = std::fs::File::options().write(true).open(path);
+        let _ = file.and_then(|file| file.set_modified(started));
+    }
+    Ok(())
 }
 
 fn parse_pid_file(content: &str) -> Option<(String, u32, String)> {
@@ -45,91 +53,74 @@ fn parse_pid_file(content: &str) -> Option<(String, u32, String)> {
     Some((first.to_string(), pid.parse().ok()?, name.to_string()))
 }
 
-/// Only for the experiment on Windows.
-pub fn explore(text: String) {
-    use std::io::Write;
-    let Some(path) = std::env::var_os("EXPLORE_LOG") else {
-        return;
-    };
-    let (now, dir) = (
-        chrono::Utc::now().format("%H:%M:%S%.3f"),
-        paths::config_dir(),
-    );
-    let test = dir
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let line = format!("{now} {test} {}\n", text.replace(['\n', '\r'], " | "));
-    let file = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(path);
-    if let Ok(mut file) = file {
-        let _ = file.write_all(line.as_bytes());
+/// Returns the process a PID file refers to, removing the file if that process is gone.
+pub fn running(pid_file: &Path) -> Option<Running> {
+    let content = std::fs::read_to_string(pid_file).ok()?;
+    if let Some((label, pid, expected)) = parse_pid_file(&content) {
+        let has_name = || {
+            // Anything but an exact match is left to the slower check
+            #[cfg(any(target_os = "macos", windows))]
+            if kernel_name_of(pid).as_ref() == Some(&expected) {
+                return true;
+            }
+            name_of(pid).is_some_and(|actual| same_name(&actual, &expected))
+        };
+        if has_name() && has_age_of(pid_file, pid) {
+            return Some(Running { label, pid });
+        }
     }
+    let _ = std::fs::remove_file(pid_file);
+    None
 }
 
-/// Only for the experiment: seconds from the time the file was written until the process started.
+/// Windows soon gives the number of an ended process to another one, which can be the core of
+/// another program.
 #[cfg(windows)]
-fn younger_by(pid: u32, pid_file: &Path) -> Option<f64> {
-    use std::os::windows::fs::MetadataExt;
+fn has_age_of(pid_file: &Path, pid: u32) -> bool {
+    // Some file systems only keep every other second
+    const PRECISION: Duration = Duration::from_secs(2);
+    let written = pid_file.metadata().and_then(|file| file.modified());
+    let (Some(started), Ok(written)) = (started_at(pid), written) else {
+        return true;
+    };
+    let difference = written.duration_since(started);
+    difference.unwrap_or_else(|e| e.duration()) <= PRECISION
+}
+
+/// Others count up through millions of numbers before they use one again.
+#[cfg(not(windows))]
+fn has_age_of(_pid_file: &Path, _pid: u32) -> bool {
+    true
+}
+
+/// `None` if the process may not be looked at.
+#[cfg(windows)]
+fn started_at(pid: u32) -> Option<std::time::SystemTime> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    let written = pid_file.metadata().ok()?.last_write_time();
-    let mut times = [FILETIME::default(); 4];
-    let [created, exited, kernel, user] = &mut times;
+    let [mut started, mut ended, mut in_system, mut in_program] = [FILETIME::default(); 4];
     // SAFETY: the handle is checked and closed once
     let is_known = unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
             return None;
         }
-        let is_known = GetProcessTimes(process, created, exited, kernel, user) != 0;
+        let is_known = GetProcessTimes(
+            process,
+            &mut started,
+            &mut ended,
+            &mut in_system,
+            &mut in_program,
+        ) != 0;
         CloseHandle(process);
         is_known
     };
-    let created = u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime);
-    is_known.then(|| (created as f64 - written as f64) / 1e7)
-}
-
-#[cfg(not(windows))]
-fn younger_by(_pid: u32, _pid_file: &Path) -> Option<f64> {
-    None
-}
-
-/// Returns the process a PID file refers to, removing the file if that process is gone.
-pub fn running(pid_file: &Path) -> Option<Running> {
-    let found = find(pid_file);
-    if let Some(process) = &found {
-        if let Some(seconds) = younger_by(process.pid, pid_file).filter(|s| *s > 0.0) {
-            explore(format!(
-                "STRANGER: {} has {}, but that process started {seconds:.3} s later. Command: {:?}",
-                pid_file.file_name().unwrap_or_default().to_string_lossy(),
-                process.pid,
-                std::env::args().skip(1).collect::<Vec<_>>()
-            ));
-        }
-    }
-    found
-}
-
-fn find(pid_file: &Path) -> Option<Running> {
-    let content = std::fs::read_to_string(pid_file).ok()?;
-    if let Some((label, pid, expected)) = parse_pid_file(&content) {
-        // Anything but an exact match is left to the slower check
-        #[cfg(any(target_os = "macos", windows))]
-        if kernel_name_of(pid).as_ref() == Some(&expected) {
-            return Some(Running { label, pid });
-        }
-        if name_of(pid).is_some_and(|actual| same_name(&actual, &expected)) {
-            return Some(Running { label, pid });
-        }
-    }
-    let _ = std::fs::remove_file(pid_file);
-    None
+    // In steps of 100 nanoseconds since 1601
+    let steps = u64::from(started.dwHighDateTime) << 32 | u64::from(started.dwLowDateTime);
+    let since_1970 = steps.checked_sub(116_444_736_000_000_000)? * 100;
+    is_known.then(|| std::time::UNIX_EPOCH + Duration::from_nanos(since_1970))
 }
 
 fn same_name(actual: &str, expected: &str) -> bool {
@@ -382,11 +373,6 @@ pub fn stop(pid_file: &Path) -> Result<bool> {
     let Some(process) = running(pid_file) else {
         return Ok(false);
     };
-    explore(format!(
-        "END {} of {}",
-        process.pid,
-        pid_file.file_name().unwrap_or_default().to_string_lossy()
-    ));
     terminate(process.pid, false)?;
     for _ in 0..60 {
         if running(pid_file).is_none() {
@@ -394,7 +380,6 @@ pub fn stop(pid_file: &Path) -> Result<bool> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    explore(format!("END {} by force", process.pid));
     terminate(process.pid, true)?;
     std::thread::sleep(Duration::from_millis(200));
     if running(pid_file).is_some() {
@@ -536,6 +521,31 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         write_pid_file(&file, "xray", std::process::id(), &me).unwrap();
         assert_eq!(running(&file).unwrap().pid, std::process::id());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_reused_pid_is_not_mistaken_for_a_core_of_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.pid");
+        let mut child = Command::new("ping")
+            .args(["-n", "9", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        write_pid_file(&file, "xray", child.id(), Path::new("ping.exe")).unwrap();
+        let written = file.metadata().unwrap().modified().unwrap();
+        assert_eq!(started_at(child.id()), Some(written));
+        assert_eq!(running(&file).unwrap().pid, child.id());
+
+        // As if it was written for a process that ran before
+        let before = written - Duration::from_secs(5);
+        let stored = std::fs::File::options().write(true).open(&file).unwrap();
+        stored.set_modified(before).unwrap();
+        assert!(running(&file).is_none());
+        assert!(!file.exists());
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
