@@ -450,7 +450,19 @@ fn test_routing_rule_add_and_remove() {
     cleanup(&home);
 }
 
-/// Nobody listens there. A port that was free a moment ago can belong to another test by now.
+/// Opens a port for the small server of a test. It is below the ports that the system hands out:
+/// v2rayr takes one of those for a test core, and asks there until anybody answers.
+fn listen() -> std::net::TcpListener {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let first = std::process::id();
+    (0..10000)
+        .map(|_| first.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)))
+        .map(|number| 20000 + (number % 10000) as u16)
+        .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
+        .expect("no free port")
+}
+
+/// Nobody listens there. A port that was free a moment ago can belong to another program by now.
 const DEAD_PORT: &str = "1";
 
 /// Runs a command that has to succeed and returns what it printed.
@@ -601,7 +613,7 @@ fn test_routing_import_and_export() {
     assert_eq!(enabled, [true, false]);
 
     // The same over HTTP
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!(
         "http://{}/lists/work.json?x=1",
         listener.local_addr().unwrap()
@@ -684,7 +696,7 @@ fn test_regional_ruleset_sets_direct_dns() {
 fn test_sub_add_fetches_servers() {
     use std::io::{Read, Write};
     let home = create_test_home();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!("http://{}/sub", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -716,7 +728,7 @@ fn test_sub_add_fetches_servers() {
 #[test]
 fn test_sub_update_proxy_never_goes_directly() {
     let home = create_test_home();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!("http://{}/secret", listener.local_addr().unwrap());
     run_with_home(&home, &["config", "set", "inbound.socks_port", DEAD_PORT]);
 
@@ -741,7 +753,7 @@ fn test_sub_update_proxy_never_goes_directly() {
 /// Answers one request per body, with a quota header, and returns the URL.
 fn serve_subscription(bodies: &'static [&'static str]) -> String {
     use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!("http://{}/sub", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for body in bodies {
@@ -797,7 +809,7 @@ fn test_removed_server_is_replaced_and_quota_shown() {
 fn test_failed_servers_and_sorting() {
     let home = create_test_home();
     let run = |args: &[&str]| run_with_home(&home, args);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let alive = format!("trojan://p@{}#Alive", listener.local_addr().unwrap());
     let dead = format!("trojan://p@127.0.0.1:{DEAD_PORT}#dead");
     run(&["import", &dead, &alive]);
@@ -1017,7 +1029,7 @@ fn test_subscription_with_several_addresses_headers_and_a_chain() {
     let first = serve_subscription(&["trojan://p@h:1#One\n"; 3]);
     ok(&home, &["sub", "add", &first, "--remarks", "s"]);
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let second = format!("http://{}/two", listener.local_addr().unwrap());
     ok(&home, &["sub", "set", "s", "more_urls", &second]);
     fails(&home, &["sub", "set", "s", "headers", "X-HWID: 7"]);
