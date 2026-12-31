@@ -8,6 +8,11 @@
 - `v2rayr import` takes files next to links, also several: `v2rayr import *.conf`.
 - WireGuard servers can have a keepalive (`wg_keepalive`).
 
+### Fixed
+
+- Closing the window during a server test in the terminal app left a core process and a file with server data behind. On Windows, tests in the shell did too.
+- Closing the window while the terminal app connects no longer leaves half a connection behind. It finishes connecting first.
+
 ## 0.5.2 - 2026-12-25
 
 ### Changed

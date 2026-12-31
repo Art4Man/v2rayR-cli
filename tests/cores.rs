@@ -5,6 +5,9 @@
 //!   V2RAYR_CONFIG_DIR=/tmp/cores v2rayr core install-singbox
 //!   V2RAYR_TEST_CORES=/tmp/cores/bin cargo test --test cores -- --ignored
 
+#[cfg(unix)]
+mod window;
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -978,8 +981,10 @@ fn servers(env: &Env) -> Vec<Value> {
 
 /// Config files and processes of server tests that have not been cleaned up.
 fn leftovers(env: &Env) -> Vec<String> {
-    let files = std::fs::read_dir(env.dir.path()).unwrap().flatten();
+    let dirs = [env.dir.path().to_path_buf(), env.file("logs")];
+    let files = dirs.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
     let mut found: Vec<String> = files
+        .flat_map(|files| files.flatten())
         .map(|f| f.file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("probe-"))
         .collect();
@@ -1059,6 +1064,61 @@ fn many_servers_get_their_own_results() {
         test.wait().unwrap();
         let left = leftovers(&env);
         assert!(left.is_empty(), "stopped after {millis} ms: {left:?}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "needs the cores"]
+fn a_closed_window_leaves_nothing_but_the_connection() {
+    let mut env = Env::new();
+    let [fast, _] = start_fast_and_slow(&mut env);
+    let silent = start_relay(fast, Arc::new(AtomicBool::new(true)));
+    let http = free_port();
+    for (key, port) in [
+        ("inbound.socks_port", free_port()),
+        ("inbound.http_port", http),
+        ("core.stats_api_port", free_port()),
+    ] {
+        env.ok(&["config", "set", key, &port.to_string()]);
+    }
+    import(&env, [(fast, "works".to_string())].into_iter());
+    import(&env, (0..5).map(|i| (silent, format!("silent-{i}"))));
+    let open = || {
+        let mut window = window::Window::open(&mut env.command(&[]));
+        window.wait_until(|screen| screen.contains("silent-4"));
+        window
+    };
+
+    // The window closes while the connection still waits for another program
+    let lock = std::fs::File::create(env.file(".connection.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut window = open();
+    window.press("\r");
+    window.wait_until(|screen| screen.contains("Connecting"));
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(lock);
+    });
+    window.close();
+    other.join().unwrap();
+    // The last step of connecting
+    assert!(env.file("monitor.pid").exists());
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+
+    for (keys, closed) in [("P", true), ("Ab", true), ("P", false), ("Ab", false)] {
+        let mut window = open();
+        window.press(keys);
+        window.wait_until(|_| leftovers(&env).len() > 2);
+        match closed {
+            true => window.close(),
+            false => window.kill(),
+        };
+        let left = leftovers(&env);
+        assert!(left.is_empty(), "{keys}, closed: {closed}: {left:?}");
+        assert!(get_through_http_proxy(http).ends_with("origin"));
+        let goodbye = window.screen.contains("Still connected to works");
+        assert_eq!(goodbye, !closed, "{:?}", window.screen);
     }
 }
 

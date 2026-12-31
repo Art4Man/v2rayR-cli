@@ -20,12 +20,13 @@ use crate::tui::help::Help;
 use crate::tui::log::Log;
 use crate::tui::start::Start;
 use crate::tui::{input, ui};
-use crate::utils::{http, paths, text::printable, text::truncate};
+use crate::utils::{http, paths, process, text::printable, text::truncate};
 use anyhow::{bail, ensure, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
@@ -33,6 +34,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Notify;
 
 const TICK: Duration = Duration::from_millis(100);
+/// Longer than a core needs to start. Another program may hold the lock for connections.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(30);
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -373,36 +376,49 @@ pub struct App {
     rx: mpsc::Receiver<Msg>,
 }
 
-pub fn run() -> Result<()> {
+pub async fn run() -> Result<()> {
     let mut app = App::new()?;
     app.start_background_work();
 
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
-    let result = event_loop(&mut app, &mut terminal);
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
-    ratatui::restore();
+    let result = tokio::select! {
+        // First, so that the signal is watched before any test core runs
+        biased;
+        _ = process::end_requested() => None,
+        result = event_loop(&mut app, &mut terminal) => Some(result),
+    };
     app.end_test();
+    // From here on the terminal may be gone
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    let restored = ratatui::try_restore().and_then(|_| terminal.show_cursor());
+    if !matches!(result, Some(Ok(()))) {
+        app.finish_work().await;
+    }
     if let Some(name) = app.connected_name() {
-        println!(
+        let _ = writeln!(
+            std::io::stdout(),
             "Still connected to {}. Stop it with: v2rayr disconnect",
             name
         );
     }
-    result
+    match result {
+        Some(result) if restored.is_ok() => result,
+        // Returning would wait for the thread that reads the keys, which may never end
+        _ => std::process::exit(130),
+    }
 }
 
-fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
+async fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     // Stopping halfway through a connect or disconnect would leave parts of it behind
     while !app.should_quit || (app.is_working() && !app.force_quit) {
         if app.dirty {
             app.dirty = false;
             terminal.draw(|frame| ui::draw(frame, app))?;
         }
-        if event::poll(TICK)? {
-            app.dirty = true;
-            input::handle_events(app, read_burst()?);
-        }
+        let events = next_events().await?;
+        app.dirty |= !events.is_empty();
+        input::handle_events(app, events);
         app.tick();
         if std::mem::take(&mut app.form_needs_terminal) {
             app.dirty = true;
@@ -424,42 +440,67 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<
 
 /// sudo has to talk to the user, so the TUI steps aside for a moment.
 fn outside_tui<T>(terminal: &mut ratatui::DefaultTerminal, work: impl FnOnce() -> T) -> Result<T> {
-    ratatui::restore();
+    ratatui::try_restore()?;
     let result = work();
-    *terminal = ratatui::init();
+    *terminal = ratatui::try_init()?;
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     terminal.clear()?;
     Ok(result)
 }
 
-/// Everything typed since the last draw, so key repeat and pasted text cost one redraw.
-fn read_burst() -> Result<Vec<Event>> {
-    let mut events = vec![event::read()?];
+/// Reads on a thread of its own, because without a terminal that neither ends nor fails.
+async fn next_events() -> Result<Vec<Event>> {
+    let mut events = tokio::task::spawn_blocking(read_burst);
     loop {
+        match tokio::time::timeout(Duration::from_secs(1), &mut events).await {
+            Ok(events) => return events?,
+            // Not every closed window comes with a signal. A long paste takes that time too
+            Err(_) => ensure!(
+                std::io::stdin().is_terminal() || std::io::stdout().is_terminal(),
+                "The terminal was closed"
+            ),
+        }
+    }
+}
+
+/// Everything typed since the last draw, so key repeat and pasted text cost one redraw.
+/// Empty when nothing is typed for a tick.
+fn read_burst() -> Result<Vec<Event>> {
+    let mut events = Vec::new();
+    let mut wait = TICK;
+    while event::poll(wait)? {
+        events.push(event::read()?);
         // The rest of a long paste may still be on its way
-        let wait = match input::typed_paste(&events) {
+        wait = match input::typed_paste(&events) {
             Some(_) => Duration::from_millis(30),
             None => Duration::ZERO,
         };
-        if !event::poll(wait)? {
-            return Ok(events);
-        }
-        events.push(event::read()?);
     }
+    Ok(events)
 }
 
 /// Runs a future on the calling (background) thread.
 fn block_on<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?
-        .block_on(future)
+        .build()?;
+    let result = runtime.block_on(future);
+    // Dropping it would wait for names that are still being looked up
+    runtime.shutdown_background();
+    result
 }
 
 async fn until_stopped(stop: &Notify, work: impl Future<Output = Result<()>>) -> Result<()> {
     tokio::select! {
         result = work => result,
         _ = stop.notified() => Ok(()),
+    }
+}
+
+/// Also ends the test when a bug ends the app.
+impl Drop for App {
+    fn drop(&mut self) {
+        self.end_test();
     }
 }
 
@@ -1154,6 +1195,21 @@ impl App {
 
     fn is_working(&self) -> bool {
         self.busy.is_some() || self.queued.is_some()
+    }
+
+    /// Ends what `is_working` once there is no terminal any more. Nobody can type a password
+    /// or see the result of a test, so only what needs neither goes on.
+    async fn finish_work(&mut self) {
+        let started = Instant::now();
+        while self.is_working() && started.elapsed() < FINISH_TIMEOUT {
+            self.forget_choices();
+            self.waiting.clear();
+            self.tick();
+            match self.next_action().filter(|a| !self.needs_password(a)) {
+                Some(action) => self.start_action(action),
+                None => tokio::time::sleep(TICK).await,
+            }
+        }
     }
 
     fn next_action(&mut self) -> Option<Action> {

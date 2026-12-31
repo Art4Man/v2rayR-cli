@@ -175,7 +175,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
 
         Commands::Tui => {
-            tui::run()?;
+            tui::run().await?;
         }
 
         Commands::Speed { command } => {

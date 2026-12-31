@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod window;
+
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,20 +23,26 @@ fn cleanup(home: &str) {
     let _ = std::fs::remove_dir_all(home);
 }
 
-/// Helper: run the v2rayr binary with args using a specific HOME
-fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
+/// Helper: the v2rayr binary with args using a specific HOME
+fn command_with_home(home: &str, args: &[&str]) -> Command {
     let xdg_config_home = format!("{home}/.config");
     let appdata = format!("{home}/AppData/Roaming");
     let localappdata = format!("{home}/AppData/Local");
     let config_dir = format!("{home}/v2rayr-cli-config");
 
-    Command::new(binary_path())
+    let mut command = Command::new(binary_path());
+    command
         .args(args)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", &xdg_config_home)
         .env("APPDATA", &appdata)
         .env("LOCALAPPDATA", &localappdata)
-        .env("V2RAYR_CONFIG_DIR", &config_dir)
+        .env("V2RAYR_CONFIG_DIR", &config_dir);
+    command
+}
+
+fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
+    command_with_home(home, args)
         .stdin(std::process::Stdio::null())
         .output()
         .expect("Failed to execute binary")
@@ -1053,4 +1062,85 @@ fn test_subscription_with_several_addresses_headers_and_a_chain() {
     let error = fails(&home, &["server", "config", "Two"]);
     assert!(error.contains("no longer exists"), "{error}");
     cleanup(&home);
+}
+
+/// Files that the tests of servers left behind.
+#[cfg(unix)]
+fn probe_files(home: &str) -> Vec<String> {
+    ["", "/logs"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(format!("{home}/v2rayr-cli-config{dir}")).ok())
+        .flat_map(|files| files.flatten())
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("probe-"))
+        .collect()
+}
+
+/// Stands in for a core. A test waits for it until somebody ends the test.
+#[cfg(unix)]
+struct FakeCore {
+    path: String,
+}
+
+#[cfg(unix)]
+impl FakeCore {
+    /// `behavior` is what the shell runs in place of a test core.
+    fn install(home: &str, name: &str, setting: &str, behavior: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let path = format!("{home}/{name}");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *probe-*) echo $$ > \"$0.pid\"; {behavior};; esac\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        let executable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&path, executable).unwrap();
+        ok(home, &["config", "set", setting, &path]);
+        Self { path }
+    }
+
+    fn pid(&self) -> Option<i32> {
+        let pid = std::fs::read_to_string(format!("{}.pid", self.path)).ok()?;
+        pid.trim().parse().ok()
+    }
+
+    fn is_running(&self) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists
+        self.pid()
+            .is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
+    }
+}
+
+/// A core that never gets ready, and one server for it.
+#[cfg(unix)]
+fn install_silent_core(home: &str) -> FakeCore {
+    let id = "a1b2c3d4-e5f6-7890-abcd-ef0123456789";
+    let link = format!("vless://{id}@192.0.2.1:443?security=tls#silent");
+    ok(home, &["import", &link]);
+    // Ends by itself, in case that v2rayr does not do it
+    FakeCore::install(home, "xray", "core.xray_path", "exec sleep 60")
+}
+
+#[test]
+#[cfg(unix)]
+fn a_closed_window_ends_the_test_that_runs_in_it() {
+    for (key, closed) in [("P", true), ("b", true), ("P", false), ("b", false)] {
+        let home = create_test_home();
+        let core = install_silent_core(&home);
+        let mut window = window::Window::open(&mut command_with_home(&home, &[]));
+        window.wait_until(|screen| screen.contains("silent"));
+        window.press(key);
+        window.wait_until(|_| core.is_running());
+        assert!(!probe_files(&home).is_empty());
+
+        let status = match closed {
+            true => window.close(),
+            false => window.kill(),
+        };
+        assert_eq!(status.code(), Some(130), "{key}, closed: {closed}");
+        assert!(!core.is_running(), "{key}, closed: {closed}");
+        assert_eq!(probe_files(&home), Vec::<String>::new());
+        let leave_alternate_screen = "\x1b[?1049l";
+        assert_eq!(window.screen.contains(leave_alternate_screen), !closed);
+        cleanup(&home);
+    }
 }
