@@ -1328,6 +1328,12 @@ fn a_core_that_keeps_stopping_moves_to_the_next_server() {
     assert_eq!(status["instead_of"], "first", "{status}");
     assert!(get_through_http_proxy(http).ends_with("origin"));
 
+    kill(status["pid"].as_u64().unwrap());
+    let status: Value = serde_json::from_str(&env.ok(&["status", "--output", "json"])).unwrap();
+    assert_eq!(status["state"], "restarting", "{status}");
+    assert_eq!(status["server"], "second", "{status}");
+    assert_eq!(status["instead_of"], "first", "{status}");
+
     // The first one is not asked again, or this would never end
     let status = kill_until("second", |status| status["monitored"] == false);
     assert_eq!(status["connected"], false, "{status}");

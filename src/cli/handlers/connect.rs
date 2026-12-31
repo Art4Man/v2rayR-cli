@@ -235,11 +235,15 @@ impl Status {
             let server = storage::find_server(&id).ok()?;
             Some((server.id.clone(), server.label()))
         };
-        let (server_id, server) = info
+        // While its core is started again, a connection still belongs to its server
+        let restarting = (self.state == State::Restarting).then(SessionInfo::load);
+        let restarting = restarting.flatten();
+        let used = info.or(restarting.as_ref());
+        let (server_id, server) = used
             .map(|i| (i.server_id.clone(), i.server.clone()))
             .or_else(active)
             .unzip();
-        let first = info.and_then(|i| i.instead_of.as_ref());
+        let first = used.and_then(|i| i.instead_of.as_ref());
         serde_json::json!({
             "state": self.state,
             "connected": self.running.is_some(),

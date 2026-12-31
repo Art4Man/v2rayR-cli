@@ -323,10 +323,14 @@ pub fn switch_server(
 
     let _lock = session::lock()?;
     let old_config = std::fs::read(&info.config_path)?;
-    process::stop(&paths::pid_file())?;
+    // Before the old process is gone, or the TUI takes this for a crash
+    new.save()?;
+    if let Err(e) = process::stop(&paths::pid_file()) {
+        info.save()?;
+        return Err(e);
+    }
     let started = write_config(&new.config_path, &core_config)
-        // Before the new process appears, because the TUI then looks at these
-        .and_then(|_| new.save())
+        // Before the new process appears, because the TUI then looks at this
         .and_then(|_| change_first(&|g| fallback::make_first(g, &servers, &new.server_id)))
         .and_then(|_| start_core(&new));
     if let Err(e) = started {

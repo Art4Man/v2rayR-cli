@@ -16,7 +16,7 @@
 
 ### Fixed
 
-- After a crashed core was started again, the terminal app says so instead of "Connected from another window".
+- After a crashed core was started again, the terminal app says so instead of "Connected from another window". It no longer says "Connection lost" for a moment when v2rayr changes the server.
 - TUN mode starts on Linux systems with IPv6 turned off. It failed with "operation not supported" or "permission denied". The tunnel only has IPv4 there, and blocks IPv6 instead of letting it past. `connect` warns you when another network card still has IPv6.
 
 ## 0.5.2 - 2026-12-25
