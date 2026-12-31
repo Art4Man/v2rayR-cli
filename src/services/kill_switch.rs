@@ -179,6 +179,7 @@ fn say(text: &str) {
 }
 
 fn launch(singbox: &Path, config: &Path) -> Result<Child> {
+    tun::wait_for_old_card();
     let mut command = tun::command(Command::new(singbox), config);
     platform::prepare(&mut command);
     tokio::process::Command::from(command)

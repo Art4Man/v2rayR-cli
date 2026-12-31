@@ -2413,6 +2413,15 @@ mod kill_switch {
             eprintln!("    {way:?} after {:?}", started.elapsed());
         }
 
+        /// One page is not enough, because Windows still works on the new network card.
+        fn stays_open(&self) {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                assert_eq!((self.visit)(), Way::Tunnel, "{:?}", started.elapsed());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
         fn stays_blocked(&self) {
             let started = Instant::now();
             while started.elapsed() < Duration::from_secs(1) {
@@ -2431,7 +2440,7 @@ mod kill_switch {
             self.wait_for(Way::Past);
 
             self.ok(&["connect", "one"]);
-            assert_eq!((self.visit)(), Way::Tunnel);
+            self.stays_open();
             let status = self.status();
             assert_eq!(status["kill_switch"], true, "{status}");
             assert_eq!(status["state"], "connected", "{status}");
@@ -2489,7 +2498,7 @@ mod kill_switch {
 
                 now("another server");
                 self.ok(&["connect", "two"]);
-                assert_eq!((self.visit)(), Way::Tunnel);
+                self.stays_open();
 
                 now("a server that cannot work");
                 assert!(!self.app(&["connect", "broken"]).status.success());

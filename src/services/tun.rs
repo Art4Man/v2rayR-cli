@@ -233,7 +233,10 @@ pub fn start(singbox: &Path, config: &Value, protection: Protection) -> Result<L
     let is_guarded = protection != Protection::None;
     let mut command = match is_guarded {
         true => kill_switch::guard(singbox, &config_path, protection == Protection::Stay)?,
-        false => command(as_admin(singbox), &config_path),
+        false => {
+            wait_for_old_card();
+            command(as_admin(singbox), &config_path)
+        }
     };
     let program = command.get_program().to_owned();
     command
@@ -309,6 +312,54 @@ impl Launch {
     }
 }
 
+/// Windows removes the network card of a TUN process a moment after its end. Before that, sing-box
+/// fails because the address is in use, and `is_open` is about the old tunnel.
+pub fn wait_for_old_card() {
+    #[cfg(windows)]
+    {
+        const LIMIT: Duration = Duration::from_secs(10);
+        let started = Instant::now();
+        while has_card([ADDRESS.into(), ADDRESS6.into()]) && started.elapsed() < LIMIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Whether a network card has one of these addresses, also one that is not connected.
+#[cfg(windows)]
+fn has_card(addresses: [IpAddr; 2]) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetUnicastIpAddressTable, MIB_UNICASTIPADDRESS_ROW,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
+    let is_wanted = |row: &MIB_UNICASTIPADDRESS_ROW| {
+        // SAFETY: the family says which address is there
+        let address: IpAddr = unsafe {
+            match row.Address.si_family {
+                AF_INET => {
+                    let address = row.Address.Ipv4.sin_addr.S_un.S_addr;
+                    Ipv4Addr::from(address.to_ne_bytes()).into()
+                }
+                AF_INET6 => Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte).into(),
+                _ => return false,
+            }
+        };
+        addresses.contains(&address)
+    };
+    let mut table = std::ptr::null_mut();
+    // SAFETY: on success there is a table with `NumEntries` rows, which is freed once
+    unsafe {
+        if GetUnicastIpAddressTable(AF_UNSPEC, &mut table) != 0 {
+            return false;
+        }
+        let rows = std::ptr::addr_of!((*table).Table).cast();
+        let rows = std::slice::from_raw_parts(rows, (*table).NumEntries as usize);
+        let has_card = rows.iter().any(is_wanted);
+        FreeMibTable(table.cast());
+        has_card
+    }
+}
+
 /// Whether the system sends what programs send into the tunnel.
 pub fn is_open() -> bool {
     let route = || {
@@ -371,6 +422,16 @@ pub fn stop() -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn cards_are_found_by_their_address() {
+        let nowhere = IpAddr::from(*NOWHERE.ip());
+        assert!(has_card([nowhere, Ipv4Addr::LOCALHOST.into()]));
+        let has_ipv6 = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok();
+        assert_eq!(has_card([nowhere, Ipv6Addr::LOCALHOST.into()]), has_ipv6);
+        assert!(!has_card([nowhere, Ipv6Addr::UNSPECIFIED.into()]));
+    }
 
     #[test]
     fn new_cards_can_be_without_ipv6() {
