@@ -17,6 +17,7 @@
 ### Fixed
 
 - After a crashed core was started again, the terminal app says so instead of "Connected from another window".
+- TUN mode starts on Linux systems with IPv6 turned off. It failed with "operation not supported" or "permission denied". The tunnel only has IPv4 there, and blocks IPv6 instead of letting it past.
 
 ## 0.5.2 - 2026-12-25
 

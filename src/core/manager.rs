@@ -106,7 +106,7 @@ pub fn connect(
         }));
         tun_names = plan.server_addresses();
         tun_names.retain(|address| fallback::is_name(address));
-        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary)?;
+        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary, tun::ipv6())?;
         Some((singbox, tun_config))
     } else {
         None

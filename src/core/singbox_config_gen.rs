@@ -4,6 +4,7 @@ use crate::core::xray_config_gen::{wireguard_addresses, wireguard_reserved};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::models::routing::RoutingRule;
+use crate::services::tun::Ipv6;
 use crate::utils::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -131,22 +132,10 @@ pub fn generate_tun(
     plan: &Plan,
     config: &AppConfig,
     core_binary: &std::path::Path,
+    ipv6: Ipv6,
 ) -> Result<Value> {
     let mut rule_sets = RuleSets::default();
-    let mut dns = build_dns(plan, config, &mut rule_sets)?;
-    if config.dns.fake_ip {
-        if let Some(servers) = dns["servers"].as_array_mut() {
-            servers.push(json!({
-                "type": "fakeip",
-                "tag": "fakeip",
-                "inet4_range": "198.18.0.0/15",
-                "inet6_range": "fc00::/18"
-            }));
-        }
-        if let Some(rules) = dns["rules"].as_array_mut() {
-            rules.push(json!({ "query_type": ["A", "AAAA"], "server": "fakeip" }));
-        }
-    }
+    let dns = build_tun_dns(plan, config, ipv6, &mut rule_sets)?;
 
     let addresses = plan.server_addresses();
     let (ips, domains) = split_hosts(&addresses);
@@ -202,13 +191,7 @@ pub fn generate_tun(
             "output": paths::log_dir().join("tun.log")
         },
         "dns": dns,
-        "inbounds": [{
-            "type": "tun",
-            "tag": "tun-in",
-            "address": ["172.18.0.1/30", "fdfe:dcba:9876::1/126"],
-            "auto_route": true,
-            "strict_route": true
-        }],
+        "inbounds": [build_tun_inbound(ipv6)],
         "outbounds": outbounds,
         "route": {
             "rules": rules,
@@ -219,6 +202,49 @@ pub fn generate_tun(
             "default_domain_resolver": "direct-dns"
         }
     }))
+}
+
+fn build_tun_dns(
+    plan: &Plan,
+    config: &AppConfig,
+    ipv6: Ipv6,
+    rule_sets: &mut RuleSets,
+) -> Result<Value> {
+    let mut dns = build_dns(plan, config, rule_sets)?;
+    if config.dns.fake_ip {
+        if let Some(servers) = dns["servers"].as_array_mut() {
+            servers.push(json!({
+                "type": "fakeip",
+                "tag": "fakeip",
+                "inet4_range": "198.18.0.0/15",
+                "inet6_range": "fc00::/18"
+            }));
+        }
+        if let Some(rules) = dns["rules"].as_array_mut() {
+            rules.push(json!({ "query_type": ["A", "AAAA"], "server": "fakeip" }));
+        }
+    }
+    if ipv6 != Ipv6::On {
+        // Programs would try addresses that they cannot reach, with FakeIP for every name
+        dns["strategy"] = json!("ipv4_only");
+    }
+    Ok(dns)
+}
+
+fn build_tun_inbound(ipv6: Ipv6) -> Value {
+    let mut address = vec!["172.18.0.1/30"];
+    if ipv6 == Ipv6::On {
+        address.push("fdfe:dcba:9876::1/126");
+    }
+    json!({
+        "type": "tun",
+        "tag": "tun-in",
+        "address": address,
+        "auto_route": true,
+        // Without an IPv6 address this blocks IPv6, or it would leave past the tunnel through
+        // cards that have it. sing-box before 1.14.5 needs a kernel with IPv6 for that
+        "strict_route": ipv6 != Ipv6::Missing
+    })
 }
 
 /// What the tunnel decides itself: everything the programs in the rules do. The rules above
@@ -858,6 +884,8 @@ fn build_tls(profile: &ProfileItem, config: &AppConfig, quic: bool) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::plan::Route;
+    use crate::models::profile::CoreType;
 
     #[test]
     fn dns_addresses_become_typed_servers() {
@@ -927,6 +955,34 @@ mod tests {
         assert_eq!(out["rules"][1]["ip_cidr"], json!(["10.0.0.0/8"]));
         assert_eq!(out["rules"][1]["ip_is_private"], true);
         assert_eq!(ip_matcher(&ips[..1], sets).unwrap()["invert"], true);
+    }
+
+    #[test]
+    fn tunnel_gets_by_without_ipv6() {
+        let plan = Plan {
+            core: CoreType::Xray,
+            nodes: Vec::new(),
+            targets: Vec::new(),
+            route: Route {
+                rules: Vec::new(),
+                last: "proxy".to_string(),
+                domain_strategy: "AsIs".to_string(),
+            },
+            warnings: Vec::new(),
+        };
+        let mut config = AppConfig::default();
+        config.dns.query_strategy = "UseIPv6".to_string();
+        for (ipv6, addresses, strict, strategy) in [
+            (Ipv6::On, 2, true, "ipv6_only"),
+            (Ipv6::Off, 1, true, "ipv4_only"),
+            (Ipv6::Missing, 1, false, "ipv4_only"),
+        ] {
+            let card = build_tun_inbound(ipv6);
+            assert_eq!(card["address"].as_array().unwrap().len(), addresses);
+            assert_eq!(card["strict_route"], strict);
+            let dns = build_tun_dns(&plan, &config, ipv6, &mut RuleSets::default()).unwrap();
+            assert_eq!(dns["strategy"], strategy);
+        }
     }
 
     #[test]

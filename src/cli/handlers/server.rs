@@ -6,7 +6,7 @@ use crate::models::app_config::OutputFormat;
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
 use crate::services::speed_test::{Failure, TestResult};
-use crate::services::{config_parser, fallback, speed_test, storage, traffic};
+use crate::services::{config_parser, fallback, speed_test, storage, traffic, tun};
 use crate::utils::fail::Fail;
 use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
@@ -234,7 +234,7 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             }
             output::print_json(&if tun {
                 let binary = manager::find_binary(plan.core, &config)?;
-                singbox_config_gen::generate_tun(&plan, &config, &binary)?
+                singbox_config_gen::generate_tun(&plan, &config, &binary, tun::ipv6())?
             } else {
                 manager::build_config(&plan, &config)?
             });
