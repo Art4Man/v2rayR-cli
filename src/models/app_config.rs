@@ -236,6 +236,12 @@ pub struct GeneralConfig {
     pub system_proxy_enabled: bool,
     #[serde(default)]
     pub tun_mode: bool,
+    /// Leave TUN and the system proxy on while another server is chosen
+    #[serde(default)]
+    pub persist_tunnel: bool,
+    /// Block what would go past a connection that dropped, and bring it back until `disconnect`
+    #[serde(default)]
+    pub kill_switch: bool,
     /// Desktop notifications about the connection
     #[serde(default = "default_true")]
     pub notifications: bool,
@@ -280,6 +286,8 @@ impl Default for GeneralConfig {
             dropped_server: None,
             system_proxy_enabled: false,
             tun_mode: false,
+            persist_tunnel: false,
+            kill_switch: false,
             auto_switch: false,
             fallback: false,
             fallback_servers: Vec::new(),

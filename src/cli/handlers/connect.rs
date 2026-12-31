@@ -172,6 +172,10 @@ struct Status {
     state: State,
     running: Option<(CoreType, u32)>,
     info: Option<SessionInfo>,
+    /// What stopped and is being started again
+    restarting: Option<&'static str>,
+    /// What the kill switch blocks meanwhile
+    blocked: Option<&'static str>,
     /// `None` while not connected. `Some(None)`: not tested
     delay: Option<Result<Option<u32>>>,
     checked_at: Option<i64>,
@@ -193,17 +197,19 @@ impl Status {
             _ => None,
         };
         let stored = (storage::load_config()?, storage::load_routing_rulesets()?);
-        let (servers, subs) = (storage::load_servers()?, storage::load_subscriptions()?);
+        let restarting = monitor::restarting(running.is_some(), info.as_ref());
+        let servers = storage::load_servers()?;
         let general = &stored.0.general;
         Ok(Self {
             state: State::new(
                 running.is_some(),
+                restarting.is_some(),
                 answers,
                 answers == Some(false) && monitor::is_offline(),
             ),
             outdated: info.as_ref().is_some_and(|i| {
                 i.is_outdated(&stored.0, &stored.1)
-                    || fallback::needs_reconnect(i, general, &servers, &subs)
+                    || fallback::needs_reconnect(i, general, &servers)
             }),
             next: info
                 .as_ref()
@@ -213,6 +219,8 @@ impl Status {
                 .and_then(|i| i.instead_of.as_ref())
                 .is_some_and(|first| servers.iter().any(|s| s.id == first.id && s.test_failed)),
             checked_at: answers.map(|_| chrono::Utc::now().timestamp()),
+            blocked: manager::blocked(),
+            restarting,
             running,
             info,
             delay,
@@ -267,7 +275,8 @@ impl Status {
             "lan_port": info.and_then(|i| i.lan_port),
             "open_to_lan": info.is_some_and(|i| i.open_to_lan),
             "system_proxy": system_proxy::is_active(),
-            "tun": tun::is_running(),
+            "tun": self.has_tun(),
+            "kill_switch": manager::has_kill_switch(),
             "route_mode": config.routing.routing_mode,
             "ruleset_id": config.routing.active_ruleset,
             "reconnect_needed": self.outdated,
@@ -277,8 +286,15 @@ impl Status {
         })
     }
 
+    /// Whether programs use it right now.
+    fn has_tun(&self) -> bool {
+        tun::is_running() && !self.info.as_ref().is_some_and(|i| i.waits_for_tun())
+    }
+
     /// The state as an error with its exit code, unless the connection works.
     fn check(&self) -> Result<()> {
+        let restarting = self.restarting.unwrap_or_default();
+        let restarting = format!("Not connected, {} and is started again", restarting);
         let (code, exit, message, hint) = match self.state {
             State::Connected => return Ok(()),
             State::NoTraffic => (
@@ -296,7 +312,7 @@ impl Status {
             State::Restarting => (
                 "restarting",
                 fail::NOT_CONNECTED,
-                "The core stopped and is being restarted",
+                restarting.as_str(),
                 "v2rayr status",
             ),
             State::Disconnected => (
@@ -331,16 +347,24 @@ pub async fn handle_status(check: bool) -> Result<()> {
 }
 
 fn print_status(status: &Status) {
+    let restarting = format!("Restarting, {}", status.restarting.unwrap_or_default());
     println!(
         "Status:  {}",
         match status.state {
-            State::Restarting => "Restarting, the core stopped",
+            State::Restarting => restarting.as_str(),
             State::Disconnected => "Disconnected",
             State::Offline => "Connected, but this computer has no internet",
             State::NoTraffic => "Connected, but no traffic gets through",
             State::Connected => "Connected",
         }
     );
+    print_details(status);
+    if let Some(blocked) = status.blocked {
+        println!("{}. Turn it off with: v2rayr disconnect", blocked);
+    }
+}
+
+fn print_details(status: &Status) {
     let Some((core, pid)) = status.running else {
         if let Some(problem) = Problem::load() {
             let at = local_time(Some(problem.at), "%Y-%m-%d %H:%M");
@@ -369,7 +393,10 @@ fn print_status(status: &Status) {
     }
     println!("Core:    {} (PID {})", core, pid);
     println!("Proxy:   {}", on_off(system_proxy::is_active()));
-    println!("TUN:     {}", on_off(tun::is_running()));
+    println!("TUN:     {}", on_off(status.has_tun()));
+    if manager::has_kill_switch() {
+        println!("Kill switch: on");
+    }
     let alerts = status.config.general.notifications && monitor::is_running();
     println!("Alerts:  {}", on_off(alerts));
     if status.outdated {
@@ -460,11 +487,12 @@ pub async fn handle_watch() -> Result<()> {
 }
 
 fn watch_line(info: Option<&SessionInfo>, health: Option<&Health>, running: bool) -> String {
+    if let Some(what) = monitor::restarting(running, info) {
+        let blocked = manager::blocked().map_or(String::new(), |text| format!(". {}", text));
+        return format!("◌ Restarting, {}{}", what, blocked);
+    }
     if !running {
-        return match monitor::is_running() {
-            true => "◌ Restarting, the core stopped".to_string(),
-            false => "○ Disconnected".to_string(),
-        };
+        return "○ Disconnected".to_string();
     }
     let state = match health.map(|h| h.delay_ms) {
         Some(Some(ms)) => format!("● Connected  {} ms", ms),
@@ -562,8 +590,15 @@ async fn connect(
         install_missing(missing).await?;
     }
     say!("Connecting to '{}'...", profile.label());
+    let was_active = manager::is_active();
     let is_first = instead_of.is_none();
-    let session = manager::connect(profile, config, instead_of)?;
+    let make = || manager::connect(profile, config, instead_of);
+    let (session, is_cancelled) = process::undisturbed(make).await;
+    let session = session?;
+    if is_cancelled && !was_active {
+        manager::disconnect()?;
+        std::process::exit(130);
+    }
     let general = storage::modify_config(|c| {
         if is_first {
             fallback::make_first(&mut c.general, &storage::load_servers()?, &profile.id);
@@ -582,7 +617,11 @@ async fn connect(
         say!("  System proxy: on");
     }
     if config.general.tun_mode {
-        say!("  TUN:   on");
+        let state = if session.in_place { "stayed on" } else { "on" };
+        say!("  TUN:   {}", state);
+    }
+    if config.general.kill_switch {
+        say!("  Kill switch: on");
     }
     let servers = storage::load_servers()?;
     let next = info.as_ref().map(|i| fallback::next(&general, &servers, i));
@@ -594,17 +633,11 @@ async fn connect(
         eprintln!("Warning: {}", output::clean(&warning));
     }
     if let Some(info) = info {
-        let started = Instant::now();
-        let mut result = monitor::check(&info, &config.ping).await;
-        // A group needs a moment to find a working member
-        while result.is_err() && started.elapsed().as_secs() < 4 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            result = monitor::check(&info, &config.ping).await;
-        }
+        let mut result = process::stoppable(first_check(&info, config)).await;
         say!("{}", describe_check(&result));
         if result.is_err() && next.is_some() && !monitor::is_offline() {
             say!("Trying your other servers...");
-            if let Some(new) = wait_for_other(&info).await {
+            if let Some(new) = process::stoppable(wait_for_other(&info)).await {
                 let name = printable(&new.server);
                 match &new.instead_of {
                     Some(first) => {
@@ -613,7 +646,7 @@ async fn connect(
                     }
                     None => say!("Connected to '{}'", name),
                 }
-                result = monitor::check(&new, &config.ping).await;
+                result = process::stoppable(monitor::check(&new, &config.ping)).await;
                 say!("{}", describe_check(&result));
             }
         }
@@ -622,6 +655,17 @@ async fn connect(
         return status.check();
     }
     Ok(())
+}
+
+async fn first_check(info: &SessionInfo, config: &AppConfig) -> Result<Option<u32>> {
+    let started = Instant::now();
+    let mut result = monitor::check(info, &config.ping).await;
+    // A group needs a moment to find a working member
+    while result.is_err() && started.elapsed().as_secs() < 4 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        result = monitor::check(info, &config.ping).await;
+    }
+    result
 }
 
 /// Waits until the monitor has tried the other servers. `None` when no server answers.

@@ -5,7 +5,7 @@ After you connect, the server is available on two local ports. These options dec
 | | Only the ports | System proxy | TUN mode |
 |---|---|---|---|
 | Used by | Programs you set up | Browsers and most apps | Every program |
-| Administrator rights | No | No | On every connect |
+| Administrator rights | No | No | On every connect, except with a [persistent tunnel](#switch-servers-without-a-gap) |
 | Extra program | No | No | sing-box |
 | Key | | `S` | `t` |
 
@@ -31,7 +31,7 @@ v2rayr proxy off
 v2rayr proxy status
 ```
 
-It works on macOS, Windows, GNOME and KDE. If it cannot be set, v2rayr says so and shows it as off. The choice is remembered: `v2rayr disconnect` clears the system proxy, and the next connect sets it again until you run `v2rayr proxy off`. If the core crashes and cannot be restarted, the monitor clears it, so that your browser does not stay without a connection.
+It works on macOS, Windows, GNOME and KDE. If it cannot be set, v2rayr says so and shows it as off. The choice is remembered: `v2rayr disconnect` clears the system proxy, and the next connect sets it again until you run `v2rayr proxy off`. If the core crashes and cannot be restarted, the monitor clears it, so that your browser does not stay without a connection. With the [kill switch](reliability.md#kill-switch) it stays set.
 
 ## TUN mode
 
@@ -52,6 +52,26 @@ IPv6 goes through the tunnel as well. On Linux systems with IPv6 turned off, the
 
 > [!NOTE]
 > [Autostart](reliability.md#start-with-the-computer) cannot start TUN mode, because nobody is there to enter the password.
+
+If TUN mode stops, programs use the internet directly. The [kill switch](reliability.md#kill-switch) blocks them until it is back.
+
+## Switch servers without a gap
+
+When you connect to another server, v2rayr first ends the old connection, with the virtual network card and the system proxy. For about a second, your programs use the internet directly and sites see your own address. To prevent that:
+
+```sh
+v2rayr config set general.persist_tunnel true
+```
+
+Or turn on **Persist tunnel** in the Settings tab. v2rayr then replaces only the server and leaves the rest on:
+
+- Nothing goes past the connection. Programs wait a moment, usually less than a second, and downloads that are running have to start again.
+- TUN mode does not ask for your password again.
+- If the new server does not start, v2rayr goes back to the old one.
+
+The [kill switch](reliability.md#kill-switch) closes this gap too, and protects you when the connection stops by itself. You can use both.
+
+v2rayr still makes a completely new connection when more than the server changes, for example after you changed the ports or turned TUN mode on or off. The same goes for connecting to the same server again, which helps when something hangs.
 
 ## Share with the local network
 

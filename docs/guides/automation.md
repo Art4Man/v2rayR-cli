@@ -70,13 +70,14 @@ Important fields of `v2rayr status --output json`:
 
 | Field | Content |
 |---|---|
-| `state` | `connected`, `no_traffic`, `offline`, `restarting` or `disconnected` |
+| `state` | `connected`, `no_traffic`, `offline`, `restarting` (it stopped, and v2rayr starts it again) or `disconnected` |
 | `working` | `true`, `false`, or `null` when it was not tested |
 | `delay_ms` | Delay of the last test |
 | `server`, `server_id` | The server in use, or the one used by the next connect |
 | `instead_of`, `instead_of_id` | Your 1st server, while a [fallback server](reliability.md#fallback-servers) is used in its place, otherwise `null` |
 | `socks_port`, `http_port` | Where the proxy listens |
 | `system_proxy`, `tun` | Who uses the connection |
+| `kill_switch` | Programs are blocked when the connection drops, or right now because it did |
 | `reconnect_needed` | Settings were changed after the connection was started |
 
 ## Recipes

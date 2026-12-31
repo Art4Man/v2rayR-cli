@@ -12,7 +12,6 @@ use crate::services::{app_logger, storage};
 use crate::utils::text::ordinal;
 use anyhow::{bail, ensure, Result};
 use std::cell::RefCell;
-use std::net::IpAddr;
 use std::pin::pin;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -192,37 +191,27 @@ pub fn replaced(
     })
 }
 
-/// The hosts that this computer talks to when one of the chosen servers takes over. TUN goes on
-/// running then, so it has to know them from the start.
+/// The hosts that this computer talks to when one of the chosen servers takes over. They have to
+/// be reached past TUN, also by the tests before that.
 pub fn hosts(general: &GeneralConfig, servers: &[ProfileItem], subs: &[SubItem]) -> Vec<String> {
     let find = |id: &String| servers.iter().find(|s| s.id == *id);
     let others = others(general, servers, "").into_iter();
     let parts = others.flat_map(|(_, server)| parts(server, servers));
     let hosts = parts.map(|part| {
         let front = chain(&part, None, subs).0.and_then(find);
-        front.unwrap_or(&part).address.clone()
+        front.unwrap_or(&part).address.to_lowercase()
     });
     hosts.collect()
 }
 
-/// Whether an address has to be looked up.
-pub fn is_name(address: &str) -> bool {
-    !address.is_empty() && address.parse::<IpAddr>().is_err()
-}
-
-/// Whether the running connection could not use the chosen servers: TUN does not know the name
-/// of one, or an older version that has no fallback servers made the connection.
+/// Whether the running connection cannot use the chosen servers, because an older version that
+/// has no fallback servers made it.
 pub fn needs_reconnect(
     session: &SessionInfo,
     general: &GeneralConfig,
     servers: &[ProfileItem],
-    subs: &[SubItem],
 ) -> bool {
-    let Some(known) = &session.tun_names else {
-        return !others(general, servers, &session.server_id).is_empty();
-    };
-    let is_new = |host: &String| is_name(host) && !known.contains(host);
-    session.tun && hosts(general, servers, subs).iter().any(is_new)
+    !session.has_fallback && !others(general, servers, &session.server_id).is_empty()
 }
 
 /// The servers to test for a list of servers and groups. A group works when a member does.
@@ -383,7 +372,7 @@ mod tests {
     fn session(server: &str) -> SessionInfo {
         serde_json::from_value(serde_json::json!({
             "server": "", "server_id": server, "core": "xray", "binary": "", "config_path": "",
-            "tun": false, "can_check": true, "started_at": 0, "tun_names": [],
+            "tun": false, "can_check": true, "started_at": 0, "has_fallback": true,
         }))
         .unwrap()
     }
@@ -516,27 +505,15 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnect_is_only_needed_for_what_the_connection_does_not_know() {
-        let mut servers = servers();
-        servers[2].address = "192.0.2.1".to_string();
-        let session = |tun: bool, names: Option<&[&str]>| SessionInfo {
-            tun,
-            tun_names: names.map(|names| names.iter().map(|n| n.to_string()).collect()),
-            ..session("a")
-        };
-        let general = general(Some("a"), &["b", "c"]);
-        let needed = |session: SessionInfo| needs_reconnect(&session, &general, &servers, &[]);
-        assert!(!needed(session(false, Some(&[]))));
-        assert!(!needed(session(true, Some(&["a.example", "b.example"]))));
-        assert!(needed(session(true, Some(&["a.example"]))));
-        assert!(needed(session(false, None)), "made by an older version");
-
-        let off = GeneralConfig {
-            fallback: false,
-            ..general.clone()
-        };
-        let older = session(false, None);
-        assert!(!needs_reconnect(&older, &off, &servers, &[]));
+    fn only_the_connection_of_an_older_version_needs_a_reconnect() {
+        let servers = servers();
+        let mut general = general(Some("a"), &["b", "c"]);
+        let mut session = session("a");
+        assert!(!needs_reconnect(&session, &general, &servers));
+        session.has_fallback = false;
+        assert!(needs_reconnect(&session, &general, &servers));
+        general.fallback = false;
+        assert!(!needs_reconnect(&session, &general, &servers));
     }
 
     #[test]
@@ -544,6 +521,7 @@ mod tests {
         let mut servers = servers();
         // Reached through "d", so only that one is looked up here
         servers[1].via = Some("d".to_string());
+        servers[3].address = "D.Example".to_string();
         servers[2].address = "192.0.2.1".to_string();
         let general = general(Some("a"), &["b", "c"]);
         let hosts = hosts(&general, &servers, &[]);

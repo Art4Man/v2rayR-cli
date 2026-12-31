@@ -4,12 +4,13 @@ use crate::core::xray_config_gen::{wireguard_addresses, wireguard_reserved};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::models::routing::RoutingRule;
-use crate::services::tun::Ipv6;
+use crate::services::kill_switch;
+use crate::services::tun::{self, Ipv6};
 use crate::utils::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const PROBE_INTERVAL: &str = "1m";
 
@@ -34,7 +35,8 @@ pub fn generate(plan: &Plan, config: &AppConfig) -> Result<Value> {
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
     let mut rule_sets = RuleSets::default();
-    let dns = build_dns(plan, config, &mut rule_sets)?;
+    let [_, names] = server_matchers(plan);
+    let dns = build_dns(plan, config, names, &mut rule_sets)?;
     let mut rules = Vec::new();
     if config.inbound.sniffing {
         rules.push(json!({ "action": "sniff" }));
@@ -126,19 +128,39 @@ pub fn generate_probe(plans: &[(Plan, u16)], config: &AppConfig) -> Result<Value
     }))
 }
 
+/// How TUN knows the servers, which the core has to reach past it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Servers {
+    /// They are part of the config, which only fits the servers of this plan.
+    Inside,
+    /// They are in the files that `tun::set_servers` writes. The config is the same for every
+    /// server then, so TUN can keep running when another one is used.
+    InFiles,
+}
+
 /// System-wide TUN front end. It hands all traffic to the local SOCKS port of whichever core
 /// is running, which keeps TUN independent of the server's protocol and identical on every OS.
 pub fn generate_tun(
     plan: &Plan,
     config: &AppConfig,
     cores: &[PathBuf],
+    servers: Servers,
     ipv6: Ipv6,
 ) -> Result<Value> {
     let mut rule_sets = RuleSets::default();
-    let dns = build_tun_dns(plan, config, ipv6, &mut rule_sets)?;
+    let [ips, names] = match servers {
+        Servers::Inside => server_matchers(plan),
+        Servers::InFiles => tun::SERVER_SETS.map(|tag| {
+            rule_sets.add_file(tag, &tun::server_set_file(tag));
+            Some(json!({ "rule_set": [tag] }))
+        }),
+    };
+    let dns = build_tun_dns(plan, config, names.clone(), ipv6, &mut rule_sets)?;
 
-    let addresses = plan.server_addresses();
-    let (ips, domains) = split_hosts(&addresses);
+    let direct = |mut rule: Value| {
+        rule["outbound"] = json!("direct");
+        rule
+    };
     let mut rules = vec![
         // Traffic of the core itself must bypass the tunnel or it would loop forever
         json!({
@@ -147,9 +169,7 @@ pub fn generate_tun(
         }),
         json!({ "process_path": cores, "outbound": "direct" }),
     ];
-    if !ips.is_empty() {
-        rules.push(json!({ "ip_cidr": ips, "outbound": "direct" }));
-    }
+    rules.extend(ips.map(direct));
     rules.push(json!({ "action": "sniff" }));
     rules.push(json!({
         "type": "logical",
@@ -157,9 +177,7 @@ pub fn generate_tun(
         "rules": [{ "protocol": "dns" }, { "port": 53 }],
         "action": "hijack-dns"
     }));
-    if !domains.is_empty() {
-        rules.push(json!({ "domain": domains, "outbound": "direct" }));
-    }
+    rules.extend(names.map(direct));
     rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
 
     let mut outbounds = vec![
@@ -184,6 +202,18 @@ pub fn generate_tun(
         }));
     }
 
+    let mut route = json!({
+        "rules": rules,
+        "rule_set": rule_sets.0,
+        "final": "proxy",
+        "auto_detect_interface": true,
+        "find_process": true,
+        "default_domain_resolver": "direct-dns"
+    });
+    if config.general.kill_switch && cfg!(target_os = "linux") {
+        route["default_mark"] = json!(kill_switch::MARK);
+    }
+
     Ok(json!({
         "log": {
             "level": "warn",
@@ -191,26 +221,20 @@ pub fn generate_tun(
             "output": paths::log_dir().join("tun.log")
         },
         "dns": dns,
-        "inbounds": [build_tun_inbound(ipv6)],
+        "inbounds": [build_tun_inbound(ipv6, config.general.kill_switch)],
         "outbounds": outbounds,
-        "route": {
-            "rules": rules,
-            "rule_set": rule_sets.0,
-            "final": "proxy",
-            "auto_detect_interface": true,
-            "find_process": true,
-            "default_domain_resolver": "direct-dns"
-        }
+        "route": route
     }))
 }
 
 fn build_tun_dns(
     plan: &Plan,
     config: &AppConfig,
+    names: Option<Value>,
     ipv6: Ipv6,
     rule_sets: &mut RuleSets,
 ) -> Result<Value> {
-    let mut dns = build_dns(plan, config, rule_sets)?;
+    let mut dns = build_dns(plan, config, names, rule_sets)?;
     if config.dns.fake_ip {
         if let Some(servers) = dns["servers"].as_array_mut() {
             servers.push(json!({
@@ -231,12 +255,12 @@ fn build_tun_dns(
     Ok(dns)
 }
 
-fn build_tun_inbound(ipv6: Ipv6) -> Value {
-    let mut address = vec!["172.18.0.1/30"];
+fn build_tun_inbound(ipv6: Ipv6, has_kill_switch: bool) -> Value {
+    let mut address = vec![format!("{}/30", tun::ADDRESS)];
     if ipv6 == Ipv6::On {
-        address.push("fdfe:dcba:9876::1/126");
+        address.push(format!("{}/126", tun::ADDRESS6));
     }
-    json!({
+    let mut card = json!({
         "type": "tun",
         "tag": "tun-in",
         "address": address,
@@ -245,7 +269,13 @@ fn build_tun_inbound(ipv6: Ipv6) -> Value {
         // cards that have it. On Linux it does nothing else, so a kernel without IPv6 can do
         // without it. sing-box before 1.14.5 would not start there
         "strict_route": ipv6 != Ipv6::Missing
-    })
+    });
+    if has_kill_switch {
+        // sing-box goes by the port alone for UDP, and remembers for minutes where it leads. The
+        // core goes out directly, and so would a program that gets the port of the core later
+        card["udp_mapping"] = json!("address_and_port_dependent");
+    }
+    card
 }
 
 /// What the tunnel decides itself: everything the programs in the rules do. The rules above
@@ -272,8 +302,10 @@ fn program_rules(rules: &[RoutingRule], rule_sets: &mut RuleSets) -> Result<Vec<
     Ok(result)
 }
 
-fn split_hosts(hosts: &[String]) -> (Vec<&String>, Vec<&String>) {
-    hosts.iter().partition(|h| h.parse::<IpAddr>().is_ok())
+/// What matches the servers by address and by name. `None` when there are no such servers.
+fn server_matchers(plan: &Plan) -> [Option<Value>; 2] {
+    tun::sort_hosts(&plan.server_addresses())
+        .map(|(key, hosts)| (!hosts.is_empty()).then(|| json!({ key: hosts })))
 }
 
 fn push_node(
@@ -371,14 +403,19 @@ fn dns_server(tag: &str, address: &str) -> Result<Value> {
     Ok(server)
 }
 
-fn build_dns(plan: &Plan, config: &AppConfig, rule_sets: &mut RuleSets) -> Result<Value> {
+/// `names` matches the names of the servers, which cannot be looked up through a server.
+fn build_dns(
+    plan: &Plan,
+    config: &AppConfig,
+    names: Option<Value>,
+    rule_sets: &mut RuleSets,
+) -> Result<Value> {
     let mut servers = vec![bootstrap_server(config)?];
     let mut rules = Vec::new();
 
-    let hosts = plan.server_addresses();
-    let (_, domains) = split_hosts(&hosts);
-    if !domains.is_empty() {
-        rules.push(json!({ "domain": domains, "server": "direct-dns" }));
+    if let Some(mut rule) = names {
+        rule["server"] = json!("direct-dns");
+        rules.push(rule);
     }
     let proxied = config.routing.routing_mode != RoutingMode::Direct;
     let remote = config.dns.remote_dns.trim();
@@ -459,14 +496,18 @@ impl RuleSets {
     fn add(&mut self, reference: &str) -> Result<String> {
         let tag = reference.replace(':', "-");
         if !self.0.iter().any(|r| r["tag"] == tag.as_str()) {
-            self.0.push(json!({
-                "type": "local",
-                "tag": tag,
-                "format": "source",
-                "path": geodat::rule_set_file(reference)?
-            }));
+            self.add_file(&tag, &geodat::rule_set_file(reference)?);
         }
         Ok(tag)
+    }
+
+    fn add_file(&mut self, tag: &str, path: &Path) {
+        self.0.push(json!({
+            "type": "local",
+            "tag": tag,
+            "format": "source",
+            "path": path
+        }));
     }
 }
 
@@ -886,7 +927,7 @@ fn build_tls(profile: &ProfileItem, config: &AppConfig, quic: bool) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::plan::Route;
+    use crate::core::plan::{self, Route};
     use crate::models::profile::CoreType;
 
     #[test]
@@ -976,8 +1017,22 @@ mod tests {
     #[test]
     fn tunnel_lets_both_cores_through() {
         let cores = ["/opt/xray-linux-64", "/usr/bin/sing-box"].map(PathBuf::from);
-        let tun = generate_tun(&plan(), &AppConfig::default(), &cores, Ipv6::On).unwrap();
+        let config = AppConfig::default();
+        let tun = generate_tun(&plan(), &config, &cores, Servers::Inside, Ipv6::On).unwrap();
         assert_eq!(tun["route"]["rules"][1]["process_path"], json!(cores));
+    }
+
+    #[test]
+    fn the_kill_switch_does_not_go_by_ports_alone() {
+        let mut config = AppConfig::default();
+        for (is_on, expected) in [
+            (false, Value::Null),
+            (true, json!("address_and_port_dependent")),
+        ] {
+            config.general.kill_switch = is_on;
+            let tun = generate_tun(&plan(), &config, &[], Servers::Inside, Ipv6::On).unwrap();
+            assert_eq!(tun["inbounds"][0]["udp_mapping"], expected);
+        }
     }
 
     #[test]
@@ -990,10 +1045,11 @@ mod tests {
             (Ipv6::Off, 1, true, "ipv4_only"),
             (Ipv6::Missing, 1, false, "ipv4_only"),
         ] {
-            let card = build_tun_inbound(ipv6);
+            let card = build_tun_inbound(ipv6, false);
             assert_eq!(card["address"].as_array().unwrap().len(), addresses);
             assert_eq!(card["strict_route"], strict);
-            let dns = build_tun_dns(&plan, &config, ipv6, &mut RuleSets::default()).unwrap();
+            let mut sets = RuleSets::default();
+            let dns = build_tun_dns(&plan, &config, None, ipv6, &mut sets).unwrap();
             assert_eq!(dns["strategy"], strategy);
         }
     }
@@ -1024,6 +1080,52 @@ mod tests {
         assert_eq!(out[1]["outbound"], "to-proxy");
         assert!(out[1]["inbound"].is_null());
         assert_eq!(out[2]["action"], "reject");
+    }
+
+    /// Otherwise TUN could not stay while another server is chosen.
+    #[test]
+    fn the_tunnel_is_the_same_for_every_server() {
+        let mut config = AppConfig::default();
+        config.routing.routing_mode = RoutingMode::Global;
+        let tunnel = |address: &str, servers: Servers| {
+            let server = ProfileItem::new(ConfigType::Trojan, address.into(), 443);
+            let (core, nodes) = plan::resolve(&server, &[], &[], CoreType::Xray).unwrap();
+            let plan = Plan {
+                core,
+                nodes,
+                targets: Vec::new(),
+                route: Route {
+                    rules: Vec::new(),
+                    last: "proxy".into(),
+                    domain_strategy: "AsIs".into(),
+                },
+                warnings: Vec::new(),
+            };
+            let cores = [PathBuf::from("/bin/xray")];
+            generate_tun(&plan, &config, &cores, servers, Ipv6::On).unwrap()
+        };
+        let [name, address] = ["Server.example", "192.0.2.1"];
+        let same = tunnel(name, Servers::InFiles);
+        assert_eq!(same, tunnel(address, Servers::InFiles));
+        let sets = same["route"]["rule_set"].as_array().unwrap();
+        for (set, tag) in sets.iter().zip(tun::SERVER_SETS) {
+            assert_eq!(set["tag"], tag);
+            let direct = json!({ "rule_set": [tag], "outbound": "direct" });
+            assert!(same["route"]["rules"].as_array().unwrap().contains(&direct));
+        }
+        let lookup = json!([{ "rule_set": ["server-names"], "server": "direct-dns" }]);
+        assert_eq!(same["dns"]["rules"], lookup);
+
+        // One that is only shown needs no files. sing-box knows names in small letters
+        let shown = [name, address].map(|a| tunnel(a, Servers::Inside));
+        assert!(shown.iter().all(|t| t["route"]["rule_set"] == json!([])));
+        for (tunnel, rule) in shown.iter().zip([
+            json!({ "domain": ["server.example"], "outbound": "direct" }),
+            json!({ "ip_cidr": ["192.0.2.1"], "outbound": "direct" }),
+        ]) {
+            let rules = tunnel["route"]["rules"].as_array().unwrap();
+            assert!(rules.contains(&rule), "{rules:?}");
+        }
     }
 
     #[test]

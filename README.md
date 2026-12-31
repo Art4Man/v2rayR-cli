@@ -17,8 +17,9 @@ A terminal-based V2Ray/Xray client for macOS, Linux, and Windows, inspired by [v
 - **Subscriptions**: automatic updates, regex filter, own user agent, direct or through the proxy, quota and expiry date
 - **Server groups and chains**: a group always uses its fastest server; a server can dial through another one
 - **Routing**: rule/global/direct modes, presets (bypass China/Iran/Russia, global proxy), own routes with rules for sites, addresses, ports and programs, import from v2rayN
-- **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box
+- **TUN mode**: system-wide proxying on macOS, Linux and Windows, provided by sing-box. It can stay on while you switch servers
 - **Fallback servers**: choose a 2nd and a 3rd server that take over when the first one stops answering, or let v2rayr use any that works
+- **Kill switch**: if the connection drops, programs are blocked until it is back instead of using the internet directly
 - **Connection monitor**: desktop notifications when the connection drops or returns, restarts a crashed core
 - **System proxy**: macOS, Windows, GNOME and KDE
 - **Tests**: TCP ping, real delay through the server, download speed of the connection or of many servers

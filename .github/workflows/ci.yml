@@ -54,11 +54,24 @@ jobs:
           cargo run --locked -- core install
           cargo run --locked -- core install-singbox
 
+      - name: Install nftables for the kill switch
+        if: runner.os == 'Linux'
+        run: command -v nft || sudo apt-get install -y nftables
+
       - name: Test with the real cores
         timeout-minutes: 10
         env:
           V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
         run: cargo test --locked --test cores -- --ignored
+
+      # On Linux the tests above do that in networks of their own
+      - name: Test the kill switch with the network of this computer
+        if: runner.os != 'Linux'
+        timeout-minutes: 6
+        env:
+          V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
+          V2RAYR_TEST_KILL_SWITCH: "1"
+        run: cargo test --locked --test cores -- --ignored --nocapture this_computer
 
       - name: Build release
         run: cargo build --locked --release

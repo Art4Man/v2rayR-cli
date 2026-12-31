@@ -14,6 +14,8 @@ You do not have to learn the keys. `?` lists everything you can do on the curren
 | `Connected` | The last test request came through |
 | `No traffic` | The core runs, but the server does not answer |
 | `No internet` | This computer has no network, the server is not the reason |
+| `Restarting` | The core or TUN mode stopped, and v2rayr starts it again |
+| `internet blocked` | The [kill switch](reliability.md#kill-switch) blocks your programs. `d` turns it off |
 | `Custom port 10808` | Only programs that you set to this port use the connection |
 | `System port 10808` | Browsers and most apps use it too. `S` changes this |
 | `TUN on` | Every program uses the connection. `t` changes this |

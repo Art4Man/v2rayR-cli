@@ -5,11 +5,11 @@ use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
 use crate::services::{
-    app_logger, conn_log, core_updater, fallback, notify, self_update, speed_test, storage,
-    subscription, traffic, tun,
+    app_logger, conn_log, core_updater, fallback, kill_switch, notify, self_update, speed_test,
+    storage, subscription, traffic, tun,
 };
 use crate::utils::{paths, process, text::ordinal};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, UdpSocket};
 use std::process::{Command, Stdio};
@@ -18,6 +18,10 @@ use std::time::{Duration, Instant, SystemTime};
 /// Sends a request through the connection. Returns the delay in ms, or `None` when a
 /// request would say nothing: in direct mode, or with a raw config of unknown ports.
 pub async fn check(session: &SessionInfo, ping: &PingConfig) -> Result<Option<u32>> {
+    if session.waits_for_tun() {
+        // The core still reaches a server nearby, but programs do not get to the core
+        bail!("TUN mode stopped");
+    }
     let Some(port) = session.check_port() else {
         return Ok(None);
     };
@@ -44,6 +48,7 @@ const FAILURES_UNTIL_DOWN: u32 = 4;
 const FAILING_UNTIL_DOWN: Duration = Duration::from_secs(15);
 /// Percent of the timeout that each check gets until then
 const PATIENCE: [u64; 4] = [50, 50, 80, 100];
+/// Seconds before each attempt. Only the kill switch goes on after the last one.
 const RESTART_DELAYS: [u64; 3] = [0, 2, 10];
 /// A core that ran this long is not considered to be crashing in a loop.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
@@ -80,11 +85,20 @@ pub enum State {
     Disconnected,
 }
 
+/// What stopped and is being started again.
+pub fn restarting(is_core_running: bool, session: Option<&SessionInfo>) -> Option<&'static str> {
+    let waits_for_tun = || session.is_some_and(|s| s.waits_for_tun()) && tun::is_running();
+    match is_core_running {
+        false => is_running().then_some("the core stopped"),
+        true => waits_for_tun().then_some("TUN mode stopped"),
+    }
+}
+
 impl State {
     /// `answers` is the last test result, `None` when there is none.
-    pub fn new(running: bool, answers: Option<bool>, offline: bool) -> Self {
+    pub fn new(running: bool, restarting: bool, answers: Option<bool>, offline: bool) -> Self {
         match (running, answers) {
-            (false, _) if is_running() => Self::Restarting,
+            _ if restarting => Self::Restarting,
             (false, _) => Self::Disconnected,
             (true, Some(false)) if offline => Self::Offline,
             (true, Some(false)) => Self::NoTraffic,
@@ -274,48 +288,68 @@ async fn watch() -> Result<()> {
     tokio::spawn(core_updater::update_geo_automatically());
     tokio::spawn(traffic::save_automatically());
     let mut tracker = Tracker::default();
-    let mut tun_up = session.tun;
+    let mut tunnel = Tunnel::default();
     let mut next_check = Instant::now();
     let mut last_check = next_check;
     let mut visit = last_visit();
     let mut address = local_address();
     let mut last_tick = SystemTime::now();
-    let mut started = Instant::now();
+    // Since when the core runs. `None` after an attempt to start it again failed
+    let mut started = Some(Instant::now());
     let mut crashes = Crashes::default();
     let mut search = Search::default();
     loop {
         if manager::get_running_core().is_none() {
-            if started.elapsed() > STABLE_AFTER {
-                crashes = Crashes::default();
+            if started.take().is_some() {
+                let reason = manager::fatal_error(&paths::xray_log_file()).unwrap_or_default();
+                app_logger::error("monitor", &format!("{} exited. {}", session.core, reason));
+                crashes.reason = reason;
             }
-            if let Err(reason) = restart(&session, &mut crashes.restarts).await {
+            if !restart(&session, &mut crashes).await {
                 // It may only stop with this server
-                crashes.servers.push(session.server_id.clone());
-                let rescue = search.rescue(&session, &mut crashes.servers).await;
-                let rescue = rescue.unwrap_or_else(|e| {
-                    app_logger::error("monitor", &format!("{:#}", e));
-                    None
-                });
-                let Some((new, found)) = rescue else {
-                    give_up(&session, &reason);
-                    return Ok(());
+                let Some((new, found)) = search.rescue(&session, &mut crashes).await else {
+                    if !session.has_kill_switch() {
+                        give_up(&session, &crashes.reason);
+                        return Ok(());
+                    }
+                    // The last attempt is made again and again. TUN may need help meanwhile
+                    crashes.restarts = RESTART_DELAYS.len() - 1;
+                    tunnel.is_closed(&session);
+                    // It runs again when another server could not take over
+                    started = manager::get_running_core().map(|_| Instant::now());
+                    continue;
                 };
-                let trouble = format!("{} keeps stopping with {}", session.core, session.server);
-                announce_switch(&trouble, &found);
+                if !crashes.is_hopeless {
+                    let core = session.core;
+                    announce_switch(
+                        &format!("{} keeps stopping with {}", core, session.server),
+                        &found,
+                    );
+                    crashes.is_told = false;
+                }
                 session = new;
                 crashes.restarts = 0;
                 tracker = Tracker::working();
             }
-            started = Instant::now();
-            next_check = started;
+            started = Some(Instant::now());
+            next_check = Instant::now();
         }
-        if tun_up && !tun::is_running() {
-            tun_up = false;
-            Problem::save("tun_stopped", "TUN mode stopped");
-            notify(
-                "TUN mode stopped",
-                "Traffic no longer goes through the proxy. Reconnect to turn it on again.",
-            );
+        if started.is_some_and(|at| at.elapsed() > STABLE_AFTER) {
+            if crashes.is_told {
+                // Nobody knows yet that it works again. The next test tells it
+                tracker.up = Some(false);
+                next_check = Instant::now();
+            }
+            crashes = Crashes::default();
+        }
+        if tunnel.is_closed(&session) {
+            // That says nothing about the server
+            tracker.failures = 0;
+            tracker.failing_since = None;
+            next_check = Instant::now();
+            last_tick = SystemTime::now();
+            tokio::time::sleep(TICK).await;
+            continue;
         }
         // The clock for intervals stands still during sleep on some systems, this one does not
         let slept = last_tick.elapsed().is_ok_and(|e| e > TICK * 4);
@@ -341,17 +375,19 @@ async fn watch() -> Result<()> {
                 if tracker.failures == 0 || tracker.up == Some(false) || first {
                     Health::save(result.as_ref().ok().copied());
                 }
+                crashes.is_told &= change.is_none();
                 announce(&session, change, result);
             }
             let mut was_replaced = false;
-            if tracker.failures == 0 || is_offline() {
+            if (tracker.failures == 0 && !crashes.is_hopeless) || is_offline() {
                 search = Search::default();
             } else if tracker.up == Some(false) {
                 match search.replace(&session).await {
                     Ok(Some((new, found))) => {
                         announce_switch(&format!("{} does not answer", session.server), &found);
+                        crashes.is_told = false;
                         session = new;
-                        started = Instant::now();
+                        started = Some(Instant::now());
                         tracker = Tracker::working();
                         was_replaced = true;
                     }
@@ -376,13 +412,88 @@ async fn watch() -> Result<()> {
     }
 }
 
+/// Tells what becomes of TUN.
+#[derive(Default)]
+struct Tunnel {
+    /// How often in a row it was not there
+    misses: u32,
+    told: Option<&'static str>,
+    /// When its guard may be started again, and why that failed
+    retry: Option<Instant>,
+    error: String,
+}
+
+impl Tunnel {
+    /// Returns whether the kill switch blocks everything right now, also the core.
+    fn is_closed(&mut self, session: &SessionInfo) -> bool {
+        if !session.tun {
+            return false;
+        }
+        let is_early = self.retry.is_some_and(|at| Instant::now() < at);
+        if session.has_kill_switch() && !tun::is_running() && !is_early {
+            // Somebody ended the guard, which would start TUN again otherwise
+            if !tun::needs_password() {
+                let error = manager::restart_tun(session).err();
+                let error = error.map_or(String::new(), |e| format!("{:#}", e));
+                if !error.is_empty() && error != self.error {
+                    app_logger::error("monitor", &error);
+                }
+                self.error = error;
+            }
+            self.retry = Some(Instant::now() + RETRY_INTERVAL);
+        }
+        let is_running = tun::is_running();
+        let is_closed = session.waits_for_tun();
+        // On macOS TUN goes on without its guard, and the block around it stays
+        if !is_closed && (is_running || kill_switch::is_on()) {
+            if self.told.take().is_some() {
+                Problem::clear();
+                notify("TUN mode is back", "Programs can use the internet again.");
+            }
+            self.misses = 0;
+            if is_running {
+                self.retry = None;
+            }
+            return false;
+        }
+        self.misses += 1;
+        let (code, consequence) = match (is_running, is_closed && kill_switch::is_on()) {
+            // The guard starts it again, mostly before anybody notices
+            (true, _) if self.misses < 2 => return is_closed,
+            (true, _) => ("tun_restarting", session.blocked()),
+            (false, true) => (
+                "tun_stopped",
+                "The kill switch blocks the internet until you connect again",
+            ),
+            (false, false) => (
+                "tun_stopped",
+                "Traffic no longer goes through the proxy. Reconnect to turn it on again",
+            ),
+        };
+        if self.told.replace(code) != Some(code) {
+            Problem::save(code, "TUN mode stopped");
+            notify("TUN mode stopped", &format!("{}.", consequence));
+            if is_closed {
+                Health::save(None);
+            }
+        }
+        is_closed
+    }
+}
+
 /// What is remembered while a core stops again and again, until one has run for a while.
 #[derive(Default)]
 struct Crashes {
-    /// With the current server
+    /// Attempts with the current server
     restarts: usize,
-    /// Servers that were left because of it, or they would take turns forever
+    /// Why it stopped, or did not start
+    reason: String,
+    /// Servers that were left because of it
     servers: Vec<String>,
+    /// No server helped. Only the kill switch goes on then, and tries them all again
+    is_hopeless: bool,
+    /// The last news was that nothing works. That is not told again with every attempt
+    is_told: bool,
 }
 
 /// Time between two rounds of tests, doubled up to a maximum until the connection works.
@@ -448,25 +559,41 @@ impl Search {
         self.switch(session, found)
     }
 
-    /// One of the chosen servers in place of one that the core cannot run with. `unfit` are
-    /// all that it cannot run with, and there may be more of them afterwards.
+    /// One of the chosen servers in place of one that the core cannot run with. Each gets one
+    /// chance, or they would take turns forever. Only the kill switch lets them, after a pause.
     async fn rescue(
         &mut self,
         session: &SessionInfo,
-        unfit: &mut Vec<String>,
-    ) -> Result<Option<(SessionInfo, Found)>> {
-        while let Some(found) = self.find_chosen(session, unfit).await? {
+        crashes: &mut Crashes,
+    ) -> Option<(SessionInfo, Found)> {
+        let is_early = crashes.is_hopeless && !self.chosen.is_over();
+        // The tests do not get out either while TUN is closed
+        if is_early || session.waits_for_tun() {
+            return None;
+        }
+        crashes.servers.push(session.server_id.clone());
+        loop {
+            let found = match self.find_chosen(session, &crashes.servers).await {
+                Ok(Some(found)) => found,
+                Ok(None) => break,
+                Err(e) => {
+                    app_logger::error("monitor", &format!("{:#}", e));
+                    break;
+                }
+            };
             let id = found.server.id.clone();
             match self.switch(session, found) {
                 Ok(None) => {}
-                Ok(new) => return Ok(new),
+                Ok(new) => return new,
                 Err(e) => {
                     app_logger::error("monitor", &format!("{:#}", e));
-                    unfit.push(id);
+                    crashes.servers.push(id);
                 }
             }
         }
-        Ok(None)
+        crashes.is_hopeless = true;
+        crashes.servers.clear();
+        None
     }
 
     /// When a server was last tried, for an order that begins with those that never were.
@@ -487,6 +614,7 @@ impl Search {
         }
         others.sort_by_key(|(_, server)| self.last_try(server));
         let servers: Vec<&ProfileItem> = others.iter().map(|(_, server)| server).collect();
+        let_tests_out(session);
         let first = fallback::first_working(&servers, &session.config).await;
         self.chosen.begin(MAX_FALLBACK_PAUSE);
         let Some((index, delay)) = first? else {
@@ -517,6 +645,7 @@ impl Search {
         servers.truncate(CANDIDATES);
         self.tested = start + servers.len();
 
+        let_tests_out(session);
         let results = speed_test::real_delays(&servers, &session.config, true).await;
         self.any.begin(MAX_SEARCH_PAUSE);
         let working = results?.into_iter().filter_map(|(i, r)| Some((i, r.ok()?)));
@@ -552,6 +681,8 @@ impl Search {
             fallback::replaced(&general, &servers, server).filter(|_| general.fallback);
         let new = manager::switch_server(session, server, instead_of)
             .with_context(|| format!("Failed to switch to '{}'", server.label()))?;
+        Health::save(Some(found.delay));
+        Problem::clear();
         let found = Found {
             server: server.clone(),
             place,
@@ -569,9 +700,18 @@ fn others(session: &SessionInfo) -> Result<Vec<(usize, ProfileItem)>> {
     Ok(others.map(|(place, s)| (place, s.clone())).collect())
 }
 
+/// Tells TUN about servers that were chosen since the connection was made, or came with an
+/// update of a subscription.
+fn let_tests_out(session: &SessionInfo) {
+    if !session.tun {
+        return;
+    }
+    if let Err(e) = manager::other_servers().and_then(|hosts| tun::add_servers(&hosts)) {
+        app_logger::warn("monitor", &format!("{:#}", e));
+    }
+}
+
 fn announce_switch(trouble: &str, found: &Found) {
-    Health::save(Some(found.delay));
-    Problem::clear();
     let title = match found.place {
         Some(1) => "Back on your 1st server".to_string(),
         Some(place) => format!("Switched to your {} server", ordinal(place)),
@@ -642,28 +782,43 @@ fn announce(session: &SessionInfo, change: Option<Change>, result: Result<u32>) 
     }
 }
 
-/// Fails with the reason when the core stops again and again.
-async fn restart(session: &SessionInfo, crashes: &mut usize) -> std::result::Result<(), String> {
-    let mut reason = manager::fatal_error(&paths::xray_log_file()).unwrap_or_default();
-    app_logger::error("monitor", &format!("{} exited. {}", session.core, reason));
-    while let Some(delay) = RESTART_DELAYS.get(*crashes) {
-        *crashes += 1;
+/// Returns false when the core stops again and again.
+async fn restart(session: &SessionInfo, crashes: &mut Crashes) -> bool {
+    while let Some(delay) = RESTART_DELAYS.get(crashes.restarts) {
+        crashes.restarts += 1;
+        // The last one takes so long that people want to know why nothing works
+        let is_blocked = session.has_kill_switch() && crashes.restarts == RESTART_DELAYS.len();
+        if is_blocked {
+            let text = format!("{} keeps stopping. {}", session.core, crashes.reason);
+            Problem::save("core_restarting", &text);
+            if !std::mem::replace(&mut crashes.is_told, true) {
+                notify("Not connected", &format!("{}. {}", session.blocked(), text));
+            }
+        }
         tokio::time::sleep(Duration::from_secs(*delay)).await;
         match manager::restart_core(session) {
             Ok(()) => {
-                notify(
-                    "Connection restarted",
-                    &format!("{} had stopped. {}", session.core, reason),
-                );
-                return Ok(());
+                if is_blocked {
+                    Problem::clear();
+                }
+                if !crashes.is_told && crashes.servers.is_empty() {
+                    notify(
+                        "Connection restarted",
+                        &format!("{} had stopped. {}", session.core, crashes.reason),
+                    );
+                }
+                return true;
             }
             Err(e) => {
-                reason = format!("{:#}", e);
-                app_logger::error("monitor", &reason);
+                let reason = format!("{:#}", e);
+                if reason != crashes.reason {
+                    app_logger::error("monitor", &reason);
+                }
+                crashes.reason = reason;
             }
         }
     }
-    Err(reason)
+    false
 }
 
 /// Ends the connection and clears the system proxy.

@@ -377,6 +377,10 @@ fn footer(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> 
             app.waiting_text().map(|text| line(&text).yellow())
         }
         (None, None) => match (phase, &app.problem) {
+            (Phase::Restarting | Phase::Disconnected, _) if app.blocked.is_some() => {
+                let text = format!("{}. d turns it off.", app.blocked.unwrap_or_default());
+                Some(line(&text).yellow())
+            }
             (Phase::Disconnected, Some(problem)) => {
                 let text = format!("{} ({})", problem.message, ago(problem.at));
                 Some(line(&text).yellow())
@@ -385,7 +389,11 @@ fn footer(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> 
                 Some(line("This computer has no network. The connection waits for it.").yellow())
             }
             (_, Some(problem)) if problem.code == "tun_stopped" => {
-                Some(line("TUN stopped. Enter on the server in use starts it again.").yellow())
+                let text = match app.blocked {
+                    Some(_) => "TUN stopped, and the internet is blocked. Enter on the server in use starts it again.",
+                    None => "TUN stopped. Enter on the server in use starts it again.",
+                };
+                Some(line(text).yellow())
             }
             (Phase::NoTraffic, _) if app.next_text().is_some() => {
                 app.next_text().map(|text| line(&text).yellow())
@@ -1316,7 +1324,7 @@ mod tests {
             let session = serde_json::json!({
                 "server": server.label(), "server_id": server.id, "core": "xray", "binary": "",
                 "config_path": "", "tun": false, "can_check": true, "started_at": 0,
-                "tun_names": [], "instead_of": Some(first).filter(|f| f["id"] != server.id),
+                "has_fallback": true, "instead_of": Some(first).filter(|f| f["id"] != server.id),
             });
             serde_json::from_value(session).unwrap()
         };
