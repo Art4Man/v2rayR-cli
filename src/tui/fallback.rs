@@ -123,9 +123,9 @@ impl App {
 
     /// What comes next while the server in use does not answer.
     pub fn next_text(&self) -> Option<String> {
-        let current = self.connection.as_ref()?.server_id.as_ref()?;
-        let others = fallback::others(&self.config.general, &self.servers, current);
-        let (place, _) = others.first()?;
+        let session = self.connection.as_ref()?.session.as_ref()?;
+        let next = fallback::next(&self.config.general, &self.servers, session);
+        let (place, _) = next.first()?;
         Some(match &self.problem {
             Some(problem) => format!("{}.", problem.message),
             None => {
@@ -412,7 +412,11 @@ pub fn line(app: &App, width: usize) -> Line<'static> {
         line
     };
     let all = servers.len();
+    let session = app.connection.as_ref().and_then(|c| c.session.as_ref());
     let hint = match has_others {
+        true if session.is_some_and(|s| !s.can_check) => {
+            Line::from(Span::from("not used with this connection  ").dim())
+        }
         true => Line::from(Span::from("F changes it  ").dim()),
         false => Line::default(),
     };

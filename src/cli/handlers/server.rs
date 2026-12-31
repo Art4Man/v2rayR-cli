@@ -237,8 +237,9 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 manager::add_tunnel_ports(&plan, &mut config)?;
             }
             output::print_json(&if tun {
-                let binary = manager::find_binary(plan.core, &config)?;
-                singbox_config_gen::generate_tun(&plan, &config, &binary, tun::ipv6())?
+                manager::find_binary(plan.core, &config)?;
+                let cores = manager::binaries(&config);
+                singbox_config_gen::generate_tun(&plan, &config, &cores, tun::ipv6())?
             } else {
                 manager::build_config(&plan, &config)?
             });

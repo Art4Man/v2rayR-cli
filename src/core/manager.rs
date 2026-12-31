@@ -56,6 +56,12 @@ pub fn find_binary(core: CoreType, config: &AppConfig) -> Result<PathBuf> {
         .with_context(|| format!("{} not found. Install it with: v2rayr {}", core, hint))
 }
 
+/// The cores on this computer.
+pub fn binaries(config: &AppConfig) -> Vec<PathBuf> {
+    let cores = [CoreType::Xray, CoreType::Singbox].into_iter();
+    cores.flat_map(|core| find_binary(core, config)).collect()
+}
+
 /// Starts the core for `profile`, then applies TUN and the system proxy as configured.
 /// The previous connection is only dropped once the new configuration is known to be buildable.
 /// `instead_of` is the 1st server when `profile` only goes on standing in for it.
@@ -108,7 +114,9 @@ pub fn connect(
         tun_names = plan.server_addresses();
         tun_names.retain(|address| fallback::is_name(address));
         let ipv6 = tun::ipv6();
-        let tun_config = singbox_config_gen::generate_tun(&plan, config, &binary, ipv6)?;
+        // Another server may need the other core
+        let cores = binaries(config);
+        let tun_config = singbox_config_gen::generate_tun(&plan, config, &cores, ipv6)?;
         Some((singbox, tun_config, ipv6))
     } else {
         None

@@ -1354,6 +1354,15 @@ mod tests {
         let off = screen(&mut app, 96, 28);
         assert_eq!(off, screen(&mut super::tests::app(), 96, 28));
         assert!(off[27].contains("F 2nd server"), "{}", off[27]);
+
+        // Nothing can test such a connection
+        app.config.general.fallback = true;
+        connect(&mut app, 0, None);
+        let session = app.connection.as_mut().unwrap().session.as_mut();
+        session.unwrap().can_check = false;
+        let line = screen(&mut app, 96, 28)[9].clone();
+        assert!(line.contains("1 Frankfurt 1 → 2 Paris 3"), "{line}");
+        assert!(line.ends_with("not used with this connection"), "{line}");
     }
 
     #[test]

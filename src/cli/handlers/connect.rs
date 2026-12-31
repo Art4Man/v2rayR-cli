@@ -207,7 +207,7 @@ impl Status {
             }),
             next: info
                 .as_ref()
-                .and_then(|i| fallback::names(&fallback::others(general, &servers, &i.server_id))),
+                .and_then(|i| fallback::names(&fallback::next(general, &servers, i))),
             first_failed: info
                 .as_ref()
                 .and_then(|i| i.instead_of.as_ref())
@@ -581,7 +581,8 @@ async fn connect(
         say!("  TUN:   on");
     }
     let servers = storage::load_servers()?;
-    let next = fallback::names(&fallback::others(&general, &servers, &profile.id));
+    let next = info.as_ref().map(|i| fallback::next(&general, &servers, i));
+    let next = next.and_then(|servers| fallback::names(&servers));
     if let Some(next) = &next {
         say!("  If down: {}", next);
     }

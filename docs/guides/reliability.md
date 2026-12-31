@@ -73,10 +73,10 @@ Good to know:
 
 - Connecting to your 2nd or 3rd server by hand makes it the 1st one, and the old 1st gets its place.
 - There is room for eight servers behind the 1st. A [group](servers.md#groups) can be one of them: `v2rayr fallback add Europe`. It works as long as one of its servers does.
-- They also help when the core keeps stopping with one server.
+- They also help when the core keeps stopping with one server. If it does so with each of them, v2rayr disconnects.
 - When a subscription no longer offers one of them, v2rayr tells you.
 - In TUN mode, v2rayr may ask to reconnect after you choose a server, because TUN has to know its address before.
-- A complete custom configuration cannot take over, because nothing can test it.
+- A complete custom configuration cannot take over, because nothing can test it. For the same reason, no other server takes over from it.
 
 ### Any working server
 

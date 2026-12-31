@@ -61,6 +61,19 @@ pub fn others<'a>(
     order
 }
 
+/// The servers to try when the one of this connection stops answering. None when nothing can
+/// tell whether it still does.
+pub fn next<'a>(
+    general: &GeneralConfig,
+    servers: &'a [ProfileItem],
+    session: &SessionInfo,
+) -> Vec<(usize, &'a ProfileItem)> {
+    match session.can_check {
+        true => others(general, servers, &session.server_id),
+        false => Vec::new(),
+    }
+}
+
 /// "your 2nd and 3rd server" when these have a place, to say what is lost with them.
 pub fn places(
     general: &GeneralConfig,
@@ -164,7 +177,8 @@ pub fn in_use(general: &GeneralConfig) -> Vec<String> {
     connected.into_iter().chain(chosen).collect()
 }
 
-/// What `new` stands in for: the 1st server, unless it is that one itself.
+/// What `new` stands in for: the 1st server, unless it is that one itself. Also while fallback
+/// servers are turned off, so that a reconnect does not make the stand-in the 1st for good.
 pub fn replaced(
     general: &GeneralConfig,
     servers: &[ProfileItem],
@@ -172,7 +186,7 @@ pub fn replaced(
 ) -> Option<Replaced> {
     let first = general.active_server_id.as_ref();
     let first = servers.iter().find(|s| Some(&s.id) == first)?;
-    (general.fallback && first.id != new.id).then(|| Replaced {
+    (first.id != new.id).then(|| Replaced {
         id: first.id.clone(),
         name: first.label(),
     })
@@ -366,6 +380,14 @@ mod tests {
         }
     }
 
+    fn session(server: &str) -> SessionInfo {
+        serde_json::from_value(serde_json::json!({
+            "server": "", "server_id": server, "core": "xray", "binary": "", "config_path": "",
+            "tun": false, "can_check": true, "started_at": 0, "tun_names": [],
+        }))
+        .unwrap()
+    }
+
     fn places(general: &GeneralConfig) -> Vec<String> {
         let servers = servers();
         let order = order(general, &servers);
@@ -389,13 +411,17 @@ mod tests {
     fn everybody_but_the_current_server_can_take_over() {
         let servers = servers();
         let ids = |general: &GeneralConfig, current| -> Vec<&str> {
-            let others = others(general, &servers, current).into_iter();
-            others.map(|(_, s)| s.id.as_str()).collect()
+            let next = next(general, &servers, &session(current)).into_iter();
+            next.map(|(_, s)| s.id.as_str()).collect()
         };
         let mut general = general(Some("a"), &["b", "c"]);
         assert_eq!(ids(&general, "a"), ["b", "c"]);
         assert_eq!(ids(&general, "b"), ["a", "c"], "the 1st one first");
         assert_eq!(ids(&general, "d"), ["a", "b", "c"]);
+        // Like a complete custom config, of which nobody knows whether it still works
+        let mut unknown = session("a");
+        unknown.can_check = false;
+        assert!(next(&general, &servers, &unknown).is_empty());
         general.fallback = false;
         assert!(ids(&general, "a").is_empty());
     }
@@ -479,6 +505,12 @@ mod tests {
         };
         assert_eq!(replaced(&general, 1).as_deref(), Some("A"));
         assert_eq!(replaced(&general, 0), None, "it is back");
+        general.fallback = false;
+        assert_eq!(
+            replaced(&general, 1).as_deref(),
+            Some("A"),
+            "off for a while"
+        );
         general.active_server_id = Some("gone".to_string());
         assert_eq!(replaced(&general, 1), None);
     }
@@ -487,12 +519,10 @@ mod tests {
     fn a_reconnect_is_only_needed_for_what_the_connection_does_not_know() {
         let mut servers = servers();
         servers[2].address = "192.0.2.1".to_string();
-        let session = |tun: bool, names: Option<&[&str]>| -> SessionInfo {
-            serde_json::from_value(serde_json::json!({
-                "server": "A", "server_id": "a", "core": "xray", "binary": "", "config_path": "",
-                "tun": tun, "can_check": true, "started_at": 0, "tun_names": names,
-            }))
-            .unwrap()
+        let session = |tun: bool, names: Option<&[&str]>| SessionInfo {
+            tun,
+            tun_names: names.map(|names| names.iter().map(|n| n.to_string()).collect()),
+            ..session("a")
         };
         let general = general(Some("a"), &["b", "c"]);
         let needed = |session: SessionInfo| needs_reconnect(&session, &general, &servers, &[]);

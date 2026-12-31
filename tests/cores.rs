@@ -1110,16 +1110,9 @@ fn silent_servers_cost_little_time() {
     }
     is_silent.store(true, Ordering::Relaxed);
     let died = Instant::now();
-    while state(&env)["server"] == "first" {
-        assert!(died.elapsed() < Duration::from_secs(100), "not switched");
-        // Somebody opens a site, which makes the monitor look at once
-        let request = b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n";
-        let _ = TcpStream::connect(("127.0.0.1", http)).map(|mut s| s.write_all(request));
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    wait_for_server(&env, http, "second");
     // One lost answer must not be enough
     assert!(died.elapsed() > Duration::from_secs(10));
-    assert_eq!(state(&env)["server"], "second");
     assert!(get_through_http_proxy(http).ends_with("origin"));
 }
 
@@ -1133,10 +1126,15 @@ fn wait_for_server(env: &Env, http: u16, name: &str) -> Value {
             return status;
         }
         assert!(started.elapsed() < Duration::from_secs(100), "{status}");
-        let request = b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n";
-        let _ = TcpStream::connect(("127.0.0.1", http)).map(|mut s| s.write_all(request));
+        use_connection(http);
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// The monitor looks less often at a connection that nobody uses.
+fn use_connection(http: u16) {
+    let request = b"GET http://probe.test/ HTTP/1.1\r\nHost: probe.test\r\n\r\n";
+    let _ = TcpStream::connect(("127.0.0.1", http)).map(|mut s| s.write_all(request));
 }
 
 /// Three servers in their order, of which the first two can be made silent, and a fourth one
@@ -1178,17 +1176,59 @@ fn the_chosen_servers_take_over_in_their_order() {
     assert!(get_through_http_proxy(http).ends_with("origin"));
     let shown = env.ok(&["status"]);
     assert!(shown.contains("If down: first, then third"), "{shown}");
-    let json = env.ok(&["fallback", "--output", "json"]);
-    let order: Value = serde_json::from_str(&json).unwrap();
-    let names = [0, 1, 2].map(|i| order["servers"][i]["name"].as_str().unwrap());
-    assert_eq!(names, ["first", "second", "third"], "the order stays");
-    assert_eq!(order["servers"][1]["in_use"], true, "{order}");
+    let check_order = || {
+        let json = env.ok(&["fallback", "--output", "json"]);
+        let order: Value = serde_json::from_str(&json).unwrap();
+        let names = [0, 1, 2].map(|i| order["servers"][i]["name"].as_str().unwrap());
+        assert_eq!(names, ["first", "second", "third"], "the order stays");
+        assert_eq!(order["servers"][1]["in_use"], true, "{order}");
+    };
+    check_order();
 
     // A changed setting does not go back to a server that may still be down
     env.ok(&["config", "set", "inbound.sniffing", "false"]);
     env.ok(&["reconnect"]);
     let status = wait_for_server(&env, http, "second");
     assert_eq!(status["instead_of"], "first", "{status}");
+
+    // Nor does it become the 1st one while this is off
+    env.ok(&["fallback", "off"]);
+    env.ok(&["reconnect"]);
+    env.ok(&["fallback", "on"]);
+    check_order();
+}
+
+#[test]
+#[ignore = "needs the cores"]
+fn a_server_is_tried_again_after_it_could_not_be_used() {
+    let mut env = Env::new();
+    let (http, silent) = start_chosen(&mut env);
+    env.ok(&["routing", "create", "Mine"]);
+    env.ok(&["routing", "set", "Mine"]);
+    env.ok(&["fallback", "set", "second"]);
+    env.ok(&["connect", "first"]);
+    let health = || std::fs::read_to_string(env.file("health.json")).unwrap_or_default();
+
+    // Without its route, no connection can be made
+    let (route, hidden) = (env.file("routing_rulesets.json"), env.file("hidden.json"));
+    std::fs::rename(&route, &hidden).unwrap();
+    silent[0].store(true, Ordering::Relaxed);
+    let log = || std::fs::read_to_string(env.file("logs/app.log")).unwrap();
+    let started = Instant::now();
+    while !log().contains("Failed to switch to 'second'") {
+        assert!(started.elapsed() < Duration::from_secs(100), "{}", log());
+        use_connection(http);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    std::fs::rename(&hidden, &route).unwrap();
+    wait_for_server(&env, http, "second");
+
+    // The first delay is that of the test, but the connection is soon asked itself
+    let (started, first) = (Instant::now(), health());
+    while health() == first {
+        assert!(started.elapsed() < Duration::from_secs(15), "{first}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 #[test]
@@ -1260,32 +1300,38 @@ fn connecting_ends_once_no_server_answers() {
 fn a_core_that_keeps_stopping_moves_to_the_next_server() {
     let mut env = Env::new();
     let (http, _) = start_chosen(&mut env);
-    env.ok(&["fallback", "set", "second", "third"]);
+    env.ok(&["fallback", "set", "second"]);
     env.ok(&["connect", "first"]);
-    let started = Instant::now();
-    let mut killed = Vec::new();
-    let status = loop {
-        let json = env.ok(&["status", "--output", "json"]);
-        let status: Value = serde_json::from_str(&json).unwrap();
-        if status["server"] == "second" && status["working"] == true {
-            break status;
+    let kill_until = |server: &str, is_over: fn(&Value) -> bool| -> Value {
+        let started = Instant::now();
+        let mut killed = Vec::new();
+        loop {
+            let json = env.ok(&["status", "--output", "json"]);
+            let status: Value = serde_json::from_str(&json).unwrap();
+            if is_over(&status) {
+                assert!(killed.len() > 1, "it is started again at first");
+                return status;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "{status}");
+            let pid = status["pid"].as_u64();
+            let pid = pid.filter(|pid| status["server"] == server && !killed.contains(pid));
+            if let Some(pid) = pid {
+                kill(pid);
+                killed.push(pid);
+            }
+            std::thread::sleep(Duration::from_millis(300));
         }
-        assert!(started.elapsed() < Duration::from_secs(60), "{status}");
-        let pid = status["pid"]
-            .as_u64()
-            .filter(|_| status["server"] == "first");
-        if let Some(pid) = pid.filter(|pid| !killed.contains(pid)) {
-            kill(pid);
-            killed.push(pid);
-        }
-        std::thread::sleep(Duration::from_millis(300));
     };
+    let status = kill_until("first", |status| {
+        status["server"] == "second" && status["working"] == true
+    });
     assert_eq!(status["instead_of"], "first", "{status}");
-    assert!(
-        killed.len() > 1,
-        "it is started again before it is replaced"
-    );
     assert!(get_through_http_proxy(http).ends_with("origin"));
+
+    // The first one is not asked again, or this would never end
+    let status = kill_until("second", |status| status["monitored"] == false);
+    assert_eq!(status["connected"], false, "{status}");
+    assert_eq!(status["last_error"]["code"], "core_stopped", "{status}");
 }
 
 #[test]

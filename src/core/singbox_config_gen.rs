@@ -9,6 +9,7 @@ use crate::utils::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 const PROBE_INTERVAL: &str = "1m";
 
@@ -131,7 +132,7 @@ pub fn generate_probe(plans: &[(Plan, u16)], config: &AppConfig) -> Result<Value
 pub fn generate_tun(
     plan: &Plan,
     config: &AppConfig,
-    core_binary: &std::path::Path,
+    cores: &[PathBuf],
     ipv6: Ipv6,
 ) -> Result<Value> {
     let mut rule_sets = RuleSets::default();
@@ -145,7 +146,7 @@ pub fn generate_tun(
             "process_name": ["xray", "xray.exe", "sing-box", "sing-box.exe"],
             "outbound": "direct"
         }),
-        json!({ "process_path": [core_binary], "outbound": "direct" }),
+        json!({ "process_path": cores, "outbound": "direct" }),
     ];
     if !ips.is_empty() {
         rules.push(json!({ "ip_cidr": ips, "outbound": "direct" }));
@@ -958,9 +959,8 @@ mod tests {
         assert_eq!(ip_matcher(&ips[..1], sets).unwrap()["invert"], true);
     }
 
-    #[test]
-    fn tunnel_gets_by_without_ipv6() {
-        let plan = Plan {
+    fn plan() -> Plan {
+        Plan {
             core: CoreType::Xray,
             nodes: Vec::new(),
             targets: Vec::new(),
@@ -970,7 +970,19 @@ mod tests {
                 domain_strategy: "AsIs".to_string(),
             },
             warnings: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn tunnel_lets_both_cores_through() {
+        let cores = ["/opt/xray-linux-64", "/usr/bin/sing-box"].map(PathBuf::from);
+        let tun = generate_tun(&plan(), &AppConfig::default(), &cores, Ipv6::On).unwrap();
+        assert_eq!(tun["route"]["rules"][1]["process_path"], json!(cores));
+    }
+
+    #[test]
+    fn tunnel_gets_by_without_ipv6() {
+        let plan = plan();
         let mut config = AppConfig::default();
         config.dns.query_strategy = "UseIPv6".to_string();
         for (ipv6, addresses, strict, strategy) in [

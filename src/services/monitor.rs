@@ -281,16 +281,18 @@ async fn watch() -> Result<()> {
     let mut address = local_address();
     let mut last_tick = SystemTime::now();
     let mut started = Instant::now();
-    let mut crashes = 0;
+    let mut crashes = Crashes::default();
     let mut search = Search::default();
     loop {
         if manager::get_running_core().is_none() {
             if started.elapsed() > STABLE_AFTER {
-                crashes = 0;
+                crashes = Crashes::default();
             }
-            if let Err(reason) = restart(&session, &mut crashes).await {
+            if let Err(reason) = restart(&session, &mut crashes.restarts).await {
                 // It may only stop with this server
-                let rescue = search.rescue(&session).await.unwrap_or_else(|e| {
+                crashes.servers.push(session.server_id.clone());
+                let rescue = search.rescue(&session, &mut crashes.servers).await;
+                let rescue = rescue.unwrap_or_else(|e| {
                     app_logger::error("monitor", &format!("{:#}", e));
                     None
                 });
@@ -301,7 +303,7 @@ async fn watch() -> Result<()> {
                 let trouble = format!("{} keeps stopping with {}", session.core, session.server);
                 announce_switch(&trouble, &found);
                 session = new;
-                crashes = 0;
+                crashes.restarts = 0;
                 tracker = Tracker::working();
             }
             started = Instant::now();
@@ -341,22 +343,26 @@ async fn watch() -> Result<()> {
                 }
                 announce(&session, change, result);
             }
-            if tracker.up == Some(false) && !is_offline() {
+            let mut was_replaced = false;
+            if tracker.failures == 0 || is_offline() {
+                search = Search::default();
+            } else if tracker.up == Some(false) {
                 match search.replace(&session).await {
                     Ok(Some((new, found))) => {
                         announce_switch(&format!("{} does not answer", session.server), &found);
                         session = new;
                         started = Instant::now();
                         tracker = Tracker::working();
+                        was_replaced = true;
                     }
                     Ok(None) => {}
                     Err(e) => app_logger::error("monitor", &format!("{:#}", e)),
                 }
-            } else {
-                search = Search::default();
             }
             next_check = Instant::now()
                 + match tracker.failures {
+                    // Only a test has said so far that the new server works
+                    _ if was_replaced => Duration::ZERO,
                     0 => IDLE_INTERVAL,
                     _ if tracker.up != Some(false) => Duration::ZERO,
                     _ => RETRY_INTERVAL,
@@ -370,7 +376,16 @@ async fn watch() -> Result<()> {
     }
 }
 
-/// Time between two rounds of tests, doubled up to a maximum while nothing answers.
+/// What is remembered while a core stops again and again, until one has run for a while.
+#[derive(Default)]
+struct Crashes {
+    /// With the current server
+    restarts: usize,
+    /// Servers that were left because of it, or they would take turns forever
+    servers: Vec<String>,
+}
+
+/// Time between two rounds of tests, doubled up to a maximum until the connection works.
 #[derive(Default)]
 struct Pause {
     length: Duration,
@@ -403,8 +418,9 @@ struct Search {
     chosen: Pause,
     any: Pause,
     tested: usize,
-    /// Servers that answered in a test, but that no connection could be made to
-    unusable: Vec<String>,
+    /// Servers that answered in a test, but were no help as the connection. They come after
+    /// all others, because a second try often ends like the first one
+    tried: Vec<String>,
 }
 
 impl Search {
@@ -412,10 +428,13 @@ impl Search {
         let config = storage::load_config()?;
         let mut found = None;
         if self.chosen.is_over() {
-            found = self.find_chosen(session).await?;
+            found = self.find_chosen(session, &[]).await?;
         }
-        if found.is_none() && config.general.auto_switch && self.any.is_over() {
-            found = self.find_any(session).await?;
+        // One that was no help before may be so again
+        let is_new = |found: &Found| self.last_try(&found.server).is_none();
+        let has_new = found.as_ref().is_some_and(is_new);
+        if !has_new && config.general.auto_switch && self.any.is_over() {
+            found = self.find_any(session).await?.or(found);
         }
         let Some(found) = found else {
             return Ok(None);
@@ -426,27 +445,47 @@ impl Search {
         if check(session, &ping).await.is_ok() {
             return Ok(None);
         }
-        Ok(Some((self.switch(session, &found)?, found)))
+        self.switch(session, found)
     }
 
-    /// One of the chosen servers in place of one that the core cannot run with.
-    async fn rescue(&mut self, session: &SessionInfo) -> Result<Option<(SessionInfo, Found)>> {
-        while let Some(found) = self.find_chosen(session).await? {
-            match self.switch(session, &found) {
-                Ok(new) => return Ok(Some((new, found))),
-                Err(e) => app_logger::error("monitor", &format!("{:#}", e)),
+    /// One of the chosen servers in place of one that the core cannot run with. `unfit` are
+    /// all that it cannot run with, and there may be more of them afterwards.
+    async fn rescue(
+        &mut self,
+        session: &SessionInfo,
+        unfit: &mut Vec<String>,
+    ) -> Result<Option<(SessionInfo, Found)>> {
+        while let Some(found) = self.find_chosen(session, unfit).await? {
+            let id = found.server.id.clone();
+            match self.switch(session, found) {
+                Ok(None) => {}
+                Ok(new) => return Ok(new),
+                Err(e) => {
+                    app_logger::error("monitor", &format!("{:#}", e));
+                    unfit.push(id);
+                }
             }
         }
         Ok(None)
     }
 
+    /// When a server was last tried, for an order that begins with those that never were.
+    fn last_try(&self, server: &ProfileItem) -> Option<usize> {
+        self.tried.iter().rposition(|id| *id == server.id)
+    }
+
     /// The first one that works of those that the user chose.
-    async fn find_chosen(&mut self, session: &SessionInfo) -> Result<Option<Found>> {
+    async fn find_chosen(
+        &mut self,
+        session: &SessionInfo,
+        without: &[String],
+    ) -> Result<Option<Found>> {
         let mut others = others(session)?;
-        others.retain(|(_, server)| !self.unusable.contains(&server.id));
+        others.retain(|(_, server)| !without.contains(&server.id));
         if others.is_empty() {
             return Ok(None);
         }
+        others.sort_by_key(|(_, server)| self.last_try(server));
         let servers: Vec<&ProfileItem> = others.iter().map(|(_, server)| server).collect();
         let first = fallback::first_working(&servers, &session.config).await;
         self.chosen.begin(MAX_FALLBACK_PAUSE);
@@ -469,9 +508,7 @@ impl Search {
     async fn find_any(&mut self, session: &SessionInfo) -> Result<Option<Found>> {
         let chosen = others(session)?;
         let mut servers = candidates(storage::load_servers()?, &session.server_id);
-        servers.retain(|s| {
-            !chosen.iter().any(|(_, c)| c.id == s.id) && !self.unusable.contains(&s.id)
-        });
+        servers.retain(|s| !chosen.iter().any(|(_, c)| c.id == s.id));
         if servers.is_empty() {
             return Ok(None);
         }
@@ -482,22 +519,45 @@ impl Search {
 
         let results = speed_test::real_delays(&servers, &session.config, true).await;
         self.any.begin(MAX_SEARCH_PAUSE);
-        let fastest = speed_test::fastest(&results?);
-        Ok(fastest.map(|(delay, index)| Found {
+        let working = results?.into_iter().filter_map(|(i, r)| Some((i, r.ok()?)));
+        let best = working.min_by_key(|(i, delay)| (self.last_try(&servers[*i]), *delay));
+        Ok(best.map(|(index, delay)| Found {
             server: servers.swap_remove(index),
             delay,
             place: None,
         }))
     }
 
-    fn switch(&mut self, session: &SessionInfo, found: &Found) -> Result<SessionInfo> {
+    /// `None` when the user no longer wants this server: a lot can change during the tests.
+    fn switch(
+        &mut self,
+        session: &SessionInfo,
+        found: Found,
+    ) -> Result<Option<(SessionInfo, Found)>> {
         let general = storage::load_config()?.general;
-        let instead_of = fallback::replaced(&general, &storage::load_servers()?, &found.server);
-        let new = manager::switch_server(session, &found.server, instead_of);
-        new.with_context(|| {
-            self.unusable.push(found.server.id.clone());
-            format!("Failed to switch to '{}'", found.server.label())
-        })
+        let servers = storage::load_servers()?;
+        let is_same = |server: &ProfileItem| server.id == found.server.id;
+        let mut chosen = fallback::next(&general, &servers, session).into_iter();
+        let mut all = servers.iter().filter(|_| general.auto_switch);
+        let wanted = match chosen.find(|(_, server)| is_same(server)) {
+            Some((place, server)) => Some((Some(place), server)),
+            None => all.find(|server| is_same(server)).map(|s| (None, s)),
+        };
+        let Some((place, server)) = wanted else {
+            return Ok(None);
+        };
+        self.tried.push(server.id.clone());
+        // Without fallback servers, the new one is simply the server in use from now on
+        let instead_of =
+            fallback::replaced(&general, &servers, server).filter(|_| general.fallback);
+        let new = manager::switch_server(session, server, instead_of)
+            .with_context(|| format!("Failed to switch to '{}'", server.label()))?;
+        let found = Found {
+            server: server.clone(),
+            place,
+            ..found
+        };
+        Ok(Some((new, found)))
     }
 }
 
@@ -505,7 +565,7 @@ impl Search {
 fn others(session: &SessionInfo) -> Result<Vec<(usize, ProfileItem)>> {
     let general = storage::load_config()?.general;
     let servers = storage::load_servers()?;
-    let others = fallback::others(&general, &servers, &session.server_id).into_iter();
+    let others = fallback::next(&general, &servers, session).into_iter();
     Ok(others.map(|(place, s)| (place, s.clone())).collect())
 }
 
@@ -662,6 +722,25 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(order, ["fast", "slow", "untested", "other"]);
+    }
+
+    #[test]
+    fn a_server_that_was_no_help_gets_another_chance_after_the_others() {
+        let server = |id: &str| ProfileItem {
+            id: id.to_string(),
+            ..ProfileItem::new(ConfigType::VLESS, "h".into(), 1)
+        };
+        let mut servers = ["second", "third", "fourth"].map(server);
+        let mut search = Search::default();
+        let mut next = |search: &Search| {
+            servers.sort_by_key(|s| search.last_try(s));
+            servers[0].id.clone()
+        };
+        for expected in ["second", "third", "fourth", "second", "third"] {
+            let id = next(&search);
+            assert_eq!(id, expected);
+            search.tried.push(id);
+        }
     }
 
     #[test]

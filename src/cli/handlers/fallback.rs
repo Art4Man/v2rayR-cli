@@ -131,6 +131,8 @@ fn show() -> Result<()> {
         say!("Choose the 2nd and the 3rd with: {}", CHOOSE_FALLBACK);
     } else if !general.fallback {
         say!("Turn them on with: v2rayr fallback on");
+    } else if session.as_ref().is_some_and(|s| !s.can_check) {
+        say!("They do not take over from this connection, because nothing can test it");
     } else if session
         .as_ref()
         .is_some_and(|s| fallback::needs_reconnect(s, &general, &servers, &subs))
