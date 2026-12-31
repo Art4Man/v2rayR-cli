@@ -86,6 +86,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     if let Err(e) = services::core_updater::install_bundled() {
         eprintln!("Warning: the bundled cores were not installed: {:#}", e);
     }
+    services::speed_test::remove_leftovers();
     if let Ok(config) = services::storage::load_config() {
         services::app_logger::set_enabled(config.logging.app_log);
     }

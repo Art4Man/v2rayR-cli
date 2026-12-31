@@ -1065,7 +1065,6 @@ fn test_subscription_with_several_addresses_headers_and_a_chain() {
 }
 
 /// Files that the tests of servers left behind.
-#[cfg(unix)]
 fn probe_files(home: &str) -> Vec<String> {
     ["", "/logs"]
         .iter()
@@ -1074,6 +1073,18 @@ fn probe_files(home: &str) -> Vec<String> {
         .map(|file| file.file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("probe-"))
         .collect()
+}
+
+#[test]
+fn files_of_an_old_test_are_deleted_at_the_next_start() {
+    let home = create_test_home();
+    std::fs::create_dir_all(format!("{home}/v2rayr-cli-config/logs")).unwrap();
+    for name in ["probe-1.json", "probe-2.json.3.tmp", "logs/probe-1.log"] {
+        std::fs::write(format!("{home}/v2rayr-cli-config/{name}"), "secret").unwrap();
+    }
+    ok(&home, &["status"]);
+    assert_eq!(probe_files(&home), Vec::<String>::new());
+    cleanup(&home);
 }
 
 /// Stands in for a core. A test waits for it until somebody ends the test.
@@ -1174,6 +1185,27 @@ fn a_closed_pipe_ends_the_test_that_writes_to_it() {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     assert!(failing.pid().is_some() && !core.is_running());
+    assert_eq!(probe_files(&home), Vec::<String>::new());
+    cleanup(&home);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_start_does_not_disturb_the_test_of_another_window() {
+    let home = create_test_home();
+    let core = install_silent_core(&home);
+    let mut command = command_with_home(&home, &["speed", "ping", "--all", "--real"]);
+    let mut child = command.stdout(std::process::Stdio::null()).spawn().unwrap();
+    core.wait_until_running();
+    let files = probe_files(&home);
+    ok(&home, &["status"]);
+    assert_eq!(files.len(), 2);
+    assert_eq!(probe_files(&home), files);
+
+    // SAFETY: kill() has no memory-safety requirements
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(!core.is_running());
     assert_eq!(probe_files(&home), Vec::<String>::new());
     cleanup(&home);
 }

@@ -12,6 +12,7 @@
 
 - Closing the window during a server test in the terminal app left a core process and a file with server data behind. On Windows, tests in the shell did too.
 - `v2rayr speed ping --all --real | head -1` could leave them behind as well.
+- Files of tests that were ended by force are deleted at the next start.
 - Closing the window while the terminal app connects no longer leaves half a connection behind. It finishes connecting first.
 
 ## 0.5.2 - 2026-12-25
