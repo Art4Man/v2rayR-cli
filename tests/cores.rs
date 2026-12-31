@@ -169,6 +169,22 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            println!("EXPLORE folder {}", self.dir.path().display());
+            let logs = std::fs::read_dir(self.file("logs"))
+                .into_iter()
+                .flatten()
+                .flatten();
+            for log in logs.map(|f| f.path()).chain([self.file("server.log")]) {
+                let text = std::fs::read(&log).unwrap_or_default();
+                let text = String::from_utf8_lossy(&text).into_owned();
+                let lines: Vec<&str> = text.lines().collect();
+                println!("EXPLORE {}, the last lines:", log.display());
+                for line in &lines[lines.len().saturating_sub(25)..] {
+                    println!("    {line}");
+                }
+            }
+        }
         self.run(&["disconnect"]);
         for server in &mut self.servers {
             let _ = server.kill();
@@ -689,7 +705,7 @@ fn traffic_flows_through_real_servers() {
     for (core, fragment) in [("xray", "false"), ("singbox", "false"), ("xray", "true")] {
         env.ok(&["config", "set", "core.default_core", core]);
         env.ok(&["config", "set", "fragment.enabled", fragment]);
-        env.ok(&["speed", "ping", "--real"]);
+        println!("{}", env.ok(&["speed", "ping", "--real"]));
         let list: Value =
             serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap();
         let servers = list.as_array().unwrap();

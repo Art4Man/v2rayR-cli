@@ -273,13 +273,14 @@ async fn probe_batches(
             Ok(()) => {}
             // One server the core rejects must not spoil the others: narrow it down
             Err(e) if batch.len() > 1 => {
-                explore(format!("start failed, batch of several: {e:#}"));
+                explore(format!("START of {core} for {} failed: {e:#}", batch.len()));
                 let rest = batch.split_off(batch.len() / 2);
                 batches.push(rest);
                 batches.push(batch);
             }
             Err(e) => {
-                explore(format!("start failed, single: {e:#}"));
+                let name = batch[0].1.nodes[0].profile.label();
+                explore(format!("START of {core} for {name} failed: {e:#}"));
                 on_result(batch[0].0, Err(Failure::not_tested(e)))
             }
         }
@@ -292,14 +293,57 @@ fn explore(text: String) {
     let Some(path) = std::env::var_os("EXPLORE_LOG") else {
         return;
     };
+    let (now, dir) = (
+        chrono::Utc::now().format("%H:%M:%S%.3f"),
+        paths::config_dir(),
+    );
+    let test = dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let line = format!("{now} {test} {}\n", text.replace(['\n', '\r'], " | "));
     if let Ok(mut file) = File::options().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "{} {}",
-            chrono::Utc::now().format("%H:%M:%S%.3f"),
-            text
-        );
+        let _ = file.write_all(line.as_bytes());
     }
+}
+
+/// Only for the experiment on Windows: who uses which UDP ports.
+fn udp_in_use() -> String {
+    let run = |program: &str, args: &[&str]| {
+        let output = std::process::Command::new(program).args(args).output();
+        output.map_or(String::new(), |o| {
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        })
+    };
+    let mut ports: std::collections::BTreeMap<String, Vec<u16>> = Default::default();
+    for line in run("netstat", &["-ano", "-p", "udp"]).lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let ["UDP", address, _, pid] = words[..] {
+            let port = address
+                .rsplit(':')
+                .next()
+                .and_then(|p| p.parse::<u16>().ok());
+            ports
+                .entry(pid.to_string())
+                .or_default()
+                .extend(port.filter(|p| *p >= 49152));
+        }
+    }
+    ports.retain(|_, ports| !ports.is_empty());
+    let of = |(pid, ports): (&String, &Vec<u16>)| {
+        let filter = format!("PID eq {pid}");
+        let name = run("tasklist", &["/NH", "/FO", "CSV", "/FI", &filter]);
+        let name = name
+            .split(',')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let (first, last) = (ports.iter().min(), ports.iter().max());
+        format!("{name} {pid}: {} ports {first:?} to {last:?}", ports.len())
+    };
+    ports.iter().map(of).collect::<Vec<_>>().join("; ")
 }
 
 fn probe_plan(
@@ -368,14 +412,20 @@ async fn probe_batch(
     while let Some((index, mut result)) = results.next().await {
         let no_answer = result.as_ref().is_err_and(Failure::is_no_answer);
         if no_answer && !matches!(probe.child.try_wait(), Ok(None)) {
-            let log = std::fs::read_to_string(&probe.files[1]).unwrap_or_default();
-            let last = log.lines().last().unwrap_or_default().to_string();
-            let own = manager::OWN_ANSWERS.load(Ordering::Relaxed);
-            let status = probe.child.try_wait();
-            let reason =
-                format!("{core} stopped during the test: {status:?}, own answers {own}, {last}");
-            explore(reason.clone());
+            let reason = format!("{} stopped during the test", core);
             result = Err(Failure::NotTested(reason));
+        }
+        if let Err(e) = &result {
+            let node = batch
+                .iter()
+                .find(|(i, _)| *i == index)
+                .map(|(_, p)| &p.nodes[0].profile);
+            let name = node.map(|p| format!("{} at port {}", p.label(), p.port));
+            let log = std::fs::read_to_string(&probe.files[1]).unwrap_or_default();
+            let last: Vec<&str> = log.lines().rev().take(6).collect();
+            explore(format!(
+                "RESULT {core} {name:?}: {e:?}. Log, the latest first: {last:?}"
+            ));
         }
         on_result(index, result);
     }
@@ -523,23 +573,31 @@ impl Ports {
         // All stay open until the end, or the system would offer the same port again
         let mut listeners = Vec::new();
         let (mut numbers, mut held) = (Vec::new(), Vec::new());
-        if std::env::var("EXPLORE_PORTS").is_ok_and(|p| p == "low") {
-            let first = uuid::Uuid::new_v4().as_u128() as u16;
-            for offset in 0..10000 {
-                let port = 20000 + first.wrapping_add(offset) % 10000;
-                if numbers.len() == count {
-                    break;
-                }
-                if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-                    if let Ok(socket) = UdpSocket::bind(("127.0.0.1", port)) {
-                        numbers.push(port);
-                        held.push(socket);
-                    }
-                }
-            }
-        }
         while numbers.len() < count {
-            anyhow::ensure!(listeners.len() < count * 2 + 100, "No free local ports");
+            if listeners.len() >= count * 2 + 100 {
+                let ports = listeners
+                    .iter()
+                    .filter_map(|l: &TcpListener| l.local_addr().ok());
+                let ports: Vec<u16> = ports.map(|a| a.port()).collect();
+                let refused = ports.iter().filter(|p| !numbers.contains(*p));
+                let errors: Vec<_> = refused
+                    .filter_map(|p| {
+                        UdpSocket::bind(("127.0.0.1", *p))
+                            .err()
+                            .map(|e| (*p, e.raw_os_error()))
+                    })
+                    .collect();
+                let excluded = std::process::Command::new("netsh")
+                    .args(["int", "ipv4", "show", "excludedportrange", "protocol=udp"])
+                    .output();
+                let excluded = excluded.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                explore(format!(
+                    "NO PORTS for {count}: {} usable, TCP gave {ports:?}, UDP still refused: {errors:?}, UDP in use: {}, excluded: {excluded:?}",
+                    numbers.len(),
+                    udp_in_use()
+                ));
+                anyhow::bail!("No free local ports");
+            }
             let listener = TcpListener::bind(("127.0.0.1", 0)).context("No free local ports")?;
             let port = listener.local_addr()?.port();
             listeners.push(listener);
@@ -571,8 +629,10 @@ async fn timed_request(client: &reqwest::Client, url: &str) -> Result<u32> {
     let start = Instant::now();
     let response = client.get(url).send().await.map_err(|e| {
         if std::env::var_os("EXPLORE_LOG").is_some() {
-            explore(format!("request failed: {e:?}"));
-            return anyhow::anyhow!("{e:?}");
+            return anyhow::anyhow!(
+                "{} {e:?}",
+                if e.is_timeout() { "timeout" } else { "failed" }
+            );
         }
         anyhow::anyhow!(if e.is_timeout() { "timeout" } else { "failed" })
     })?;
