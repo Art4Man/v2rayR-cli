@@ -733,6 +733,27 @@ fn traffic_flows_through_real_servers() {
             .count()
     };
     let before = count(&env);
+    if let Ok(seconds) = std::env::var("EXPLORE_SECONDS") {
+        let (started, mut runs, mut failed) = (Instant::now(), 0, 0);
+        env.ok(&["server", "rm", "dead-group"]);
+        env.ok(&["server", "select", "ws"]);
+        env.ok(&["server", "rm", "broken"]);
+        while started.elapsed().as_secs() < seconds.parse().unwrap() {
+            let run = Instant::now();
+            let output = env.run(&["server", "prune", "--dry-run"]);
+            runs += 1;
+            if !output.status.success() || !text(&output).contains("1 of") {
+                failed += 1;
+                let (at, took) = (started.elapsed(), run.elapsed());
+                println!(
+                    "EXPLORE after {at:.1?}, took {took:.1?}:\n{}",
+                    text(&output)
+                );
+            }
+        }
+        println!("EXPLORE {runs} runs, {failed} failed");
+        return;
+    }
     let shown = env.ok(&["server", "prune", "--dry-run"]);
     assert!(shown.contains("broken-pin"), "{shown}");
     assert!(shown.contains("1 of"), "{shown}");

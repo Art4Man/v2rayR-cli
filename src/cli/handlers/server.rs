@@ -322,8 +322,13 @@ async fn prune(yes: bool, dry_run: bool) -> Result<()> {
         let mut again = vec![servers[index].clone()];
         again.extend(dead.iter().map(|s| (*s).clone()));
         let results = speed_test::real_delays(&again, &config, false).await?;
-        if !results.iter().any(|(i, r)| *i == 0 && r.is_ok()) {
-            bail!("The network went down during the test, so no server is removed");
+        if let Some((_, Err(e))) = results.iter().find(|(i, _)| *i == 0) {
+            let name = again[0].label();
+            bail!(
+                "'{}' answered before, but not again: {}. No server is removed",
+                name,
+                e
+            );
         }
         let untested = results.iter().filter_map(|(i, r)| match r {
             Err(e) if !e.is_no_answer() => Some((&again[*i], e.to_string())),

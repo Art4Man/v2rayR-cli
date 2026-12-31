@@ -272,13 +272,33 @@ async fn probe_batches(
         match result {
             Ok(()) => {}
             // One server the core rejects must not spoil the others: narrow it down
-            Err(_) if batch.len() > 1 => {
+            Err(e) if batch.len() > 1 => {
+                explore(format!("start failed, batch of several: {e:#}"));
                 let rest = batch.split_off(batch.len() / 2);
                 batches.push(rest);
                 batches.push(batch);
             }
-            Err(e) => on_result(batch[0].0, Err(Failure::not_tested(e))),
+            Err(e) => {
+                explore(format!("start failed, single: {e:#}"));
+                on_result(batch[0].0, Err(Failure::not_tested(e)))
+            }
         }
+    }
+}
+
+/// Only for the experiment on Windows: writes down what went wrong.
+fn explore(text: String) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("EXPLORE_LOG") else {
+        return;
+    };
+    if let Ok(mut file) = File::options().create(true).append(true).open(path) {
+        let _ = writeln!(
+            file,
+            "{} {}",
+            chrono::Utc::now().format("%H:%M:%S%.3f"),
+            text
+        );
     }
 }
 
@@ -348,7 +368,13 @@ async fn probe_batch(
     while let Some((index, mut result)) = results.next().await {
         let no_answer = result.as_ref().is_err_and(Failure::is_no_answer);
         if no_answer && !matches!(probe.child.try_wait(), Ok(None)) {
-            let reason = format!("{} stopped during the test", core);
+            let log = std::fs::read_to_string(&probe.files[1]).unwrap_or_default();
+            let last = log.lines().last().unwrap_or_default().to_string();
+            let own = manager::OWN_ANSWERS.load(Ordering::Relaxed);
+            let status = probe.child.try_wait();
+            let reason =
+                format!("{core} stopped during the test: {status:?}, own answers {own}, {last}");
+            explore(reason.clone());
             result = Err(Failure::NotTested(reason));
         }
         on_result(index, result);
@@ -497,6 +523,21 @@ impl Ports {
         // All stay open until the end, or the system would offer the same port again
         let mut listeners = Vec::new();
         let (mut numbers, mut held) = (Vec::new(), Vec::new());
+        if std::env::var("EXPLORE_PORTS").is_ok_and(|p| p == "low") {
+            let first = uuid::Uuid::new_v4().as_u128() as u16;
+            for offset in 0..10000 {
+                let port = 20000 + first.wrapping_add(offset) % 10000;
+                if numbers.len() == count {
+                    break;
+                }
+                if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                    if let Ok(socket) = UdpSocket::bind(("127.0.0.1", port)) {
+                        numbers.push(port);
+                        held.push(socket);
+                    }
+                }
+            }
+        }
         while numbers.len() < count {
             anyhow::ensure!(listeners.len() < count * 2 + 100, "No free local ports");
             let listener = TcpListener::bind(("127.0.0.1", 0)).context("No free local ports")?;
@@ -528,11 +569,12 @@ async fn delay_through(port: u16, url: &str, timeout_secs: u64) -> Result<u32> {
 
 async fn timed_request(client: &reqwest::Client, url: &str) -> Result<u32> {
     let start = Instant::now();
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!(if e.is_timeout() { "timeout" } else { "failed" }))?;
+    let response = client.get(url).send().await.map_err(|e| {
+        if std::env::var_os("EXPLORE_LOG").is_some() {
+            return anyhow::anyhow!("{e:?}");
+        }
+        anyhow::anyhow!(if e.is_timeout() { "timeout" } else { "failed" })
+    })?;
     if response.status().is_server_error() {
         anyhow::bail!("HTTP {}", response.status().as_u16());
     }

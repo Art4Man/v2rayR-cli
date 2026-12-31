@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 /// Loading large geo files can take a while on slow machines.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Only for the experiment on Windows: how often a connection reached itself.
+pub static OWN_ANSWERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -798,7 +800,13 @@ pub fn is_ready(
     let ready = match port {
         Some(port) => {
             let address = SocketAddr::from(([127, 0, 0, 1], port));
-            TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
+            let answer = TcpStream::connect_timeout(&address, Duration::from_millis(200));
+            if let Ok(stream) = &answer {
+                if stream.local_addr().ok() == stream.peer_addr().ok() {
+                    OWN_ANSWERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            answer.is_ok()
         }
         None => started.elapsed() > Duration::from_secs(1),
     };
