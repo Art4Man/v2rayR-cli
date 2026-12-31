@@ -1108,6 +1108,14 @@ impl FakeCore {
         self.pid()
             .is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
     }
+
+    fn wait_until_running(&self) {
+        let started = std::time::Instant::now();
+        while !self.is_running() {
+            assert!(started.elapsed().as_secs() < 20, "no test core");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
 /// A core that never gets ready, and one server for it.
@@ -1143,4 +1151,29 @@ fn a_closed_window_ends_the_test_that_runs_in_it() {
         assert_eq!(window.screen.contains(leave_alternate_screen), !closed);
         cleanup(&home);
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_closed_pipe_ends_the_test_that_writes_to_it() {
+    let home = create_test_home();
+    let core = install_silent_core(&home);
+    // The other core gives up while the first one still runs, which prints a result
+    ok(&home, &["import", "hy2://pass@192.0.2.1:443#fails"]);
+    let failing = "sleep 1; exit 1";
+    let failing = FakeCore::install(&home, "sing-box", "core.singbox_path", failing);
+
+    let mut command = command_with_home(&home, &["speed", "ping", "--all", "--real"]);
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let reader = child.stdout.take();
+    core.wait_until_running();
+    drop(reader);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(failing.pid().is_some() && !core.is_running());
+    assert_eq!(probe_files(&home), Vec::<String>::new());
+    cleanup(&home);
 }
