@@ -10,28 +10,45 @@ mod utils;
 use clap::{CommandFactory, Parser};
 use cli::app::{Cli, Commands};
 use cli::output;
+use futures_util::FutureExt;
 use models::app_config::OutputFormat;
 use serde_json::json;
+use std::any::Any;
 use std::io::IsTerminal;
+use std::panic::AssertUnwindSafe;
 use std::process::ExitCode;
 use utils::fail::Fail;
 
 /// `v2rayr status | head -1` closes the pipe early, which is no reason to panic.
-fn exit_quietly_on_closed_pipe() {
+fn is_closed_pipe(panic: &(dyn Any + Send)) -> bool {
+    let message = panic.downcast_ref::<String>();
+    message.is_some_and(|m| m.starts_with("failed printing to std"))
+}
+
+fn stay_quiet_on_closed_pipe() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let message = info.payload().downcast_ref::<String>();
-        if message.is_some_and(|m| m.starts_with("failed printing to std")) {
+        if !is_closed_pipe(info.payload()) {
+            default(info);
+        } else if std::thread::current().name() != Some("main") {
             std::process::exit(0);
         }
-        default(info);
+        // The main thread unwinds first, which ends the test cores it runs
     }));
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    exit_quietly_on_closed_pipe();
+    stay_quiet_on_closed_pipe();
     let cli = Cli::parse();
+    match AssertUnwindSafe(run_and_report(cli)).catch_unwind().await {
+        Ok(code) => code,
+        Err(panic) if is_closed_pipe(&*panic) => std::process::exit(0),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+async fn run_and_report(cli: Cli) -> ExitCode {
     if matches!(cli.output, OutputFormat::Json) {
         output::use_json();
     }
@@ -85,6 +102,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     if let Err(e) = services::core_updater::install_bundled() {
         eprintln!("Warning: the bundled cores were not installed: {:#}", e);
     }
+    services::speed_test::remove_leftovers();
     if let Ok(config) = services::storage::load_config() {
         services::app_logger::set_enabled(config.logging.app_log);
     }
@@ -197,7 +215,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
 
         Commands::Tui => {
-            tui::run()?;
+            tui::run().await?;
         }
 
         Commands::Speed { command } => {

@@ -23,6 +23,11 @@
 - TUN mode with a server over UDP, such as Hysteria2, TUIC or WireGuard: sometimes no traffic got through after connecting, until the next connect.
 - TUN mode on Windows: connecting to another server sometimes failed with "The object already exists". The network card of the old connection was still there. v2rayr now waits until Windows has removed it.
 - TUN mode starts on Linux systems with IPv6 turned off. It failed with "operation not supported" or "permission denied". The tunnel only has IPv4 there, and blocks IPv6 instead of letting it past. `connect` warns you when another network card still has IPv6.
+- Closing the window during a server test in the terminal app left a core process and a file with server data behind. On Windows, tests in the shell did too.
+- `v2rayr speed ping --all --real | head -1` could leave them behind as well.
+- Files of tests that were ended by force are deleted at the next start.
+- Closing the window while the terminal app connects no longer leaves half a connection behind. It finishes connecting first.
+- Ctrl+C or a closed window during `v2rayr connect` no longer leaves half a connection behind either. It cancels the new connection, or finishes changing the server.
 
 ## 0.5.2 - 2026-12-25
 

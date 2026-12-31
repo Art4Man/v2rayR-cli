@@ -8,6 +8,9 @@
 //! With V2RAYR_TEST_KILL_SWITCH=1 one of them blocks the internet of this computer for a minute.
 //! On Linux another one does the same in networks of its own.
 
+#[cfg(unix)]
+mod window;
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -1012,8 +1015,10 @@ fn servers(env: &Env) -> Vec<Value> {
 
 /// Config files and processes of server tests that have not been cleaned up.
 fn leftovers(env: &Env) -> Vec<String> {
-    let files = std::fs::read_dir(env.dir.path()).unwrap().flatten();
+    let dirs = [env.dir.path().to_path_buf(), env.file("logs")];
+    let files = dirs.iter().filter_map(|dir| std::fs::read_dir(dir).ok());
     let mut found: Vec<String> = files
+        .flat_map(|files| files.flatten())
         .map(|f| f.file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("probe-"))
         .collect();
@@ -1093,6 +1098,61 @@ fn many_servers_get_their_own_results() {
         test.wait().unwrap();
         let left = leftovers(&env);
         assert!(left.is_empty(), "stopped after {millis} ms: {left:?}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+#[ignore = "needs the cores"]
+fn a_closed_window_leaves_nothing_but_the_connection() {
+    let mut env = Env::new();
+    let [fast, _] = start_fast_and_slow(&mut env);
+    let silent = start_relay(fast, Arc::new(AtomicBool::new(true)));
+    let http = free_port();
+    for (key, port) in [
+        ("inbound.socks_port", free_port()),
+        ("inbound.http_port", http),
+        ("core.stats_api_port", free_port()),
+    ] {
+        env.ok(&["config", "set", key, &port.to_string()]);
+    }
+    import(&env, [(fast, "works".to_string())].into_iter());
+    import(&env, (0..5).map(|i| (silent, format!("silent-{i}"))));
+    let open = || {
+        let mut window = window::Window::open(&mut env.command(&[]));
+        window.wait_until(|screen| screen.contains("silent-4"));
+        window
+    };
+
+    // The window closes while the connection still waits for another program
+    let lock = std::fs::File::create(env.file(".connection.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut window = open();
+    window.press("\r");
+    window.wait_until(|screen| screen.contains("Connecting"));
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(lock);
+    });
+    window.close();
+    other.join().unwrap();
+    // The last step of connecting
+    assert!(env.file("monitor.pid").exists());
+    assert!(get_through_http_proxy(http).ends_with("origin"));
+
+    for (keys, closed) in [("P", true), ("Ab", true), ("P", false), ("Ab", false)] {
+        let mut window = open();
+        window.press(keys);
+        window.wait_until(|_| leftovers(&env).len() > 2);
+        match closed {
+            true => window.close(),
+            false => window.kill(),
+        };
+        let left = leftovers(&env);
+        assert!(left.is_empty(), "{keys}, closed: {closed}: {left:?}");
+        assert!(get_through_http_proxy(http).ends_with("origin"));
+        let goodbye = window.screen.contains("Still connected to works");
+        assert_eq!(goodbye, !closed, "{:?}", window.screen);
     }
 }
 
@@ -2749,6 +2809,51 @@ mod kill_switch {
                 let status = wait_for_server(computer, network, 0);
                 assert!(status["instead_of"].is_null(), "{status}");
             });
+        });
+    }
+
+    /// Nobody is there to try again, and until somebody does, everything would stay blocked.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs the cores, and root"]
+    fn a_window_that_closes_while_connecting_leaves_nothing_half_done() {
+        let test = "a_window_that_closes_while_connecting_leaves_nothing_half_done";
+        at_home(test, |computer, network| {
+            // Another program holds the connection until the window is gone
+            let close_early = |args: &[&str], keys: &str| {
+                let lock = std::fs::File::create(computer.env.file(".connection.lock")).unwrap();
+                lock.lock().unwrap();
+                let mut app = computer.env.command(args);
+                let mut window = inside(&network.home, || window::Window::open(&mut app));
+                if !keys.is_empty() {
+                    window.wait_until(|screen| screen.contains("broken"));
+                    window.press(keys);
+                }
+                window.wait_until(|screen| screen.contains("Connecting"));
+                let pause = || std::thread::sleep(Duration::from_millis(500));
+                pause();
+                std::thread::scope(|threads| {
+                    threads.spawn(|| {
+                        pause();
+                        drop(lock);
+                    });
+                    window.close();
+                });
+            };
+            computer.connect();
+            let (in_the_app, in_the_shell) = (&[][..], &["connect", "one"][..]);
+            for (args, keys, server) in [(in_the_app, "/two\r\r", 1), (in_the_shell, "", 0)] {
+                close_early(args, keys);
+                let status = computer.status();
+                assert_eq!(status["state"], "connected", "{status}");
+                assert_eq!(status["monitored"], true, "{status}");
+                assert_eq!(network.visit(), Some(SERVERS[server].into()), "{status}");
+            }
+
+            // There is nothing to go back to
+            computer.ok(&["disconnect"]);
+            close_early(&["connect", "one"], "");
+            assert_eq!(computer.status()["state"], "disconnected");
         });
     }
 

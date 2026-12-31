@@ -11,6 +11,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::fs::File;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -413,15 +414,39 @@ pub fn dead_servers<'a>(
         .collect()
 }
 
+/// Every test core shares this lock, also those of other windows. Whoever gets it alone knows
+/// that no test is running. It is free again when a program is ended by force.
+fn lock_file() -> std::io::Result<File> {
+    File::create(paths::config_dir().join(".probe.lock"))
+}
+
+/// Deletes the files of tests that were ended by force. They hold the access data of servers.
+pub fn remove_leftovers() {
+    let Ok(lock) = lock_file() else { return };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    for dir in [paths::config_dir(), paths::log_dir()] {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("probe-") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 /// A core process that is stopped and cleaned up when dropped.
 struct Probe {
     child: std::process::Child,
     files: [std::path::PathBuf; 2],
+    _lock: Option<File>,
 }
 
 impl Probe {
     async fn start(core: CoreType, plans: &[(Plan, u16)], config: &AppConfig) -> Result<Self> {
         let binary = manager::find_binary(core, config)?;
+        // A disk that cannot lock files is no reason to fail, only old files are kept there
+        let lock = lock_file().and_then(|file| file.lock_shared().map(|_| file));
         let name = format!("probe-{}", uuid::Uuid::new_v4().simple());
         let config_path = paths::config_dir().join(format!("{}.json", name));
         let log = paths::log_dir().join(format!("{}.log", name));
@@ -436,6 +461,7 @@ impl Probe {
         let mut probe = Self {
             child,
             files: [config_path, log],
+            _lock: lock.ok(),
         };
         // Not a blocking wait: other tests are running, and Ctrl+C has to end this core too
         let started = Instant::now();
