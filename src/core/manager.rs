@@ -156,10 +156,19 @@ impl Draft {
                 && ports(old).is_some_and(|old| ports(new) == Some(old))
                 && old.tun == new.tun
                 && self.tun.as_ref().is_none_or(|t| {
-                    tun::runs_with(&t.config) && old.has_kill_switch() == new.has_kill_switch()
+                    tun::runs_with(&t.config)
+                        && old.has_kill_switch() == new.has_kill_switch()
+                        && !tun_ends_with_monitor()
                 })
         })
     }
+}
+
+/// On Windows whatever the monitor started ends together with it. That can be TUN, when it had
+/// to be started again. A switch replaces the monitor.
+fn tun_ends_with_monitor() -> bool {
+    let started = |file: PathBuf| std::fs::metadata(file).and_then(|f| f.modified()).ok();
+    cfg!(windows) && started(paths::tun_pid_file()) > started(paths::monitor_pid_file())
 }
 
 /// Whether `connect` would leave TUN running. It needs no password then.
@@ -235,6 +244,10 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
 fn start(draft: &Draft) -> Result<u32> {
     // Nothing may get out between the two connections either
     let stay_closed = draft.info.has_kill_switch() && is_protected();
+    let _closed = match stay_closed && draft.tun.is_some() {
+        true => kill_switch::hold()?,
+        false => None,
+    };
     let result = stop_everything(stay_closed).and_then(|_| {
         write_config(&draft.info.config_path, &draft.core_config)?;
         if stay_closed {
@@ -522,8 +535,12 @@ pub fn has_kill_switch() -> bool {
 /// What the kill switch means for people right now, while the connection is down.
 pub fn blocked() -> Option<&'static str> {
     let is_down = |s: &SessionInfo| get_running_core().is_none() || s.waits_for_tun();
+    // On Windows the block around TUN ends with the guard
+    let is_blocked = |s: &SessionInfo| !s.tun || tun::is_running() || kill_switch::is_on();
     match SessionInfo::load() {
-        Some(session) => (is_down(&session) && is_protected()).then(|| session.blocked()),
+        Some(session) => {
+            (is_down(&session) && is_protected() && is_blocked(&session)).then(|| session.blocked())
+        }
         // Lifting it needed a password that nobody could enter
         None => kill_switch::is_on().then_some("The kill switch still blocks the internet"),
     }

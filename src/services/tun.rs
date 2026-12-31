@@ -6,7 +6,7 @@ use crate::services::kill_switch;
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// This computer's own addresses in the tunnel. The next one of each stands for the internet.
 pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 18, 0, 1);
 pub const ADDRESS6: Ipv6Addr = Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 1);
+/// In a network that only exists for examples. Shows which way the system sends something.
+pub const NOWHERE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 9);
 /// sing-box sets up the interface and routes right after launch, or exits
 const START_TIME: Duration = Duration::from_millis(1500);
 
@@ -281,18 +283,20 @@ pub fn is_open() -> bool {
     let route = || {
         let socket = UdpSocket::bind("0.0.0.0:0")?;
         // Sends nothing, but picks the address to send from
-        socket.connect("192.0.2.1:9")?;
+        socket.connect(NOWHERE)?;
         socket.local_addr()
     };
     route().is_ok_and(|from| from.ip() == ADDRESS)
 }
 
 /// Name of the tunnel's network interface.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn device() -> Option<String> {
     use std::ffi::CStr;
-    // The first network that somebody adds to Docker has the same address
+    // The first network that somebody adds to Docker has the same address. Not on macOS, which
+    // also cuts masks short.
     const MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 252);
+    let has_mask = cfg!(target_os = "linux");
     // SAFETY: only called with pointers from getifaddrs(), which are null or valid
     let ip = |address: *const libc::sockaddr| unsafe {
         let is_ip = !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET;
@@ -311,7 +315,8 @@ pub fn device() -> Option<String> {
         let mut next = list;
         let mut name = None;
         while let Some(entry) = next.as_ref() {
-            if ip(entry.ifa_addr) == Some(ADDRESS) && ip(entry.ifa_netmask) == Some(MASK) {
+            let is_ours = ip(entry.ifa_addr) == Some(ADDRESS);
+            if is_ours && (!has_mask || ip(entry.ifa_netmask) == Some(MASK)) {
                 name = Some(
                     CStr::from_ptr(entry.ifa_name)
                         .to_string_lossy()

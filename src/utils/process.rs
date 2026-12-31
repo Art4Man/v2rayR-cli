@@ -129,6 +129,13 @@ fn name_of(pid: u32) -> Option<String> {
 /// File name of a live process, without starting `tasklist`. `None` if it may not be looked at.
 #[cfg(windows)]
 fn kernel_name_of(pid: u32) -> Option<String> {
+    let path = program_of(pid)?;
+    Some(path.file_name()?.to_string_lossy().into_owned())
+}
+
+/// File of a live process.
+#[cfg(windows)]
+fn program_of(pid: u32) -> Option<PathBuf> {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -153,8 +160,82 @@ fn kernel_name_of(pid: u32) -> Option<String> {
         is_alive
     };
     let path = String::from_utf16_lossy(&path[..length as usize]);
-    let name = path.rsplit('\\').next()?;
-    is_alive.then(|| name.to_string())
+    is_alive.then(|| PathBuf::from(path))
+}
+
+/// Has whatever this process starts end together with it, even if somebody kills it.
+#[cfg(windows)]
+pub mod job {
+    use super::*;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// Never closed, so that Windows does it when this process ends
+    static JOB: OnceLock<usize> = OnceLock::new();
+
+    pub fn start() -> Result<()> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&limits) as u32;
+        let limits = std::ptr::from_ref(&limits).cast();
+        // SAFETY: the job is checked before it is used, and `size` is the size of `limits`
+        let job = unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let is_ready = !job.is_null()
+                && SetInformationJobObject(job, JobObjectExtendedLimitInformation, limits, size)
+                    != 0
+                && AssignProcessToJobObject(job, GetCurrentProcess()) != 0;
+            is_ready.then_some(job as usize)
+        };
+        let job = job.ok_or_else(std::io::Error::last_os_error);
+        let _ = JOB.set(job.context("Failed to start a job")?);
+        Ok(())
+    }
+
+    /// The programs that run below this one. That can be more than it has started itself, because
+    /// package managers put a small program in front of others.
+    pub fn programs() -> Result<Vec<PathBuf>> {
+        #[repr(C)]
+        struct Members {
+            all: u32,
+            listed: u32,
+            pids: [usize; 64],
+        }
+        let mut members = Members {
+            all: 0,
+            listed: 0,
+            pids: [0; 64],
+        };
+        let size = std::mem::size_of_val(&members) as u32;
+        let list = std::ptr::from_mut(&mut members).cast();
+        let job = *JOB.get().context("There is no job")? as HANDLE;
+        // SAFETY: the job is never closed, and Windows writes at most `size` bytes to `list`
+        let is_done = unsafe {
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicProcessIdList,
+                list,
+                size,
+                std::ptr::null_mut(),
+            )
+        };
+        if is_done == 0 {
+            return Err(std::io::Error::last_os_error()).context("Failed to look into the job");
+        }
+        let pids = members.pids.iter().take(members.listed as usize);
+        let pids = pids.filter_map(|pid| u32::try_from(*pid).ok());
+        let others = pids.filter(|pid| *pid != std::process::id());
+        let mut programs: Vec<_> = others.filter_map(program_of).collect();
+        programs.sort();
+        programs.dedup();
+        Ok(programs)
+    }
 }
 
 #[cfg(windows)]
@@ -233,7 +314,7 @@ pub fn stop(pid_file: &Path) -> Result<bool> {
 }
 
 #[cfg(unix)]
-fn terminate(pid: u32, force: bool) -> Result<()> {
+pub fn terminate(pid: u32, force: bool) -> Result<()> {
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
     let pid = libc::pid_t::try_from(pid).context("Invalid PID")?;
     // SAFETY: kill() has no memory-safety requirements
@@ -256,7 +337,7 @@ fn terminate(pid: u32, force: bool) -> Result<()> {
 
 /// Console programs without a window ignore a polite taskkill, so it is always forced.
 #[cfg(windows)]
-fn terminate(pid: u32, _force: bool) -> Result<()> {
+pub fn terminate(pid: u32, _force: bool) -> Result<()> {
     Command::new("taskkill")
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .output()
@@ -320,6 +401,22 @@ pub fn run(command: &mut Command) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_job_knows_its_programs() {
+        job::start().unwrap();
+        let mut ping = Command::new("ping");
+        let ping = ping
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null());
+        let mut ping = ping.spawn().unwrap();
+        let programs = job::programs().unwrap();
+        ping.kill().unwrap();
+        ping.wait().unwrap();
+        let is_ping = |p: &PathBuf| p.ends_with("ping.exe") || p.ends_with("PING.EXE");
+        assert!(programs.iter().any(is_ping), "{programs:?}");
+    }
 
     #[test]
     fn parses_old_and_new_pid_files() {

@@ -368,6 +368,9 @@ struct Tunnel {
     /// How often in a row it was not there
     misses: u32,
     told: Option<&'static str>,
+    /// When its guard may be started again, and why that failed
+    retry: Option<Instant>,
+    error: String,
 }
 
 impl Tunnel {
@@ -376,22 +379,31 @@ impl Tunnel {
         if !session.tun {
             return false;
         }
-        if self.misses == 0 && session.has_kill_switch() && !tun::is_running() {
+        let is_early = self.retry.is_some_and(|at| Instant::now() < at);
+        if session.has_kill_switch() && !tun::is_running() && !is_early {
             // Somebody ended the guard, which would start TUN again otherwise
             if !tun::needs_password() {
-                if let Err(e) = manager::restart_tun(session) {
-                    app_logger::error("monitor", &format!("{:#}", e));
+                let error = manager::restart_tun(session).err();
+                let error = error.map_or(String::new(), |e| format!("{:#}", e));
+                if !error.is_empty() && error != self.error {
+                    app_logger::error("monitor", &error);
                 }
+                self.error = error;
             }
+            self.retry = Some(Instant::now() + RETRY_INTERVAL);
         }
         let is_running = tun::is_running();
         let is_closed = session.waits_for_tun();
-        if is_running && !is_closed {
-            if self.told.is_some() {
+        // On macOS TUN goes on without its guard, and the block around it stays
+        if !is_closed && (is_running || kill_switch::is_on()) {
+            if self.told.take().is_some() {
                 Problem::clear();
                 notify("TUN mode is back", "Programs can use the internet again.");
             }
-            *self = Self::default();
+            self.misses = 0;
+            if is_running {
+                self.retry = None;
+            }
             return false;
         }
         self.misses += 1;
