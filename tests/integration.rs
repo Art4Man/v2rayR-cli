@@ -450,6 +450,21 @@ fn test_routing_rule_add_and_remove() {
     cleanup(&home);
 }
 
+/// Opens a port for the small server of a test. It is below the ports that the system hands out:
+/// v2rayr takes one of those for a test core, and asks there until anybody answers.
+fn listen() -> std::net::TcpListener {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let first = std::process::id();
+    (0..10000)
+        .map(|_| first.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)))
+        .map(|number| 20000 + (number % 10000) as u16)
+        .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
+        .expect("no free port")
+}
+
+/// Nobody listens there. A port that was free a moment ago can belong to another program by now.
+const DEAD_PORT: &str = "1";
+
 /// Runs a command that has to succeed and returns what it printed.
 fn ok(home: &str, args: &[&str]) -> String {
     let output = run_with_home(home, args);
@@ -598,7 +613,7 @@ fn test_routing_import_and_export() {
     assert_eq!(enabled, [true, false]);
 
     // The same over HTTP
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!(
         "http://{}/lists/work.json?x=1",
         listener.local_addr().unwrap()
@@ -681,7 +696,7 @@ fn test_regional_ruleset_sets_direct_dns() {
 fn test_sub_add_fetches_servers() {
     use std::io::{Read, Write};
     let home = create_test_home();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!("http://{}/sub", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -700,8 +715,8 @@ fn test_sub_add_fetches_servers() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("2 servers"), "{stdout}");
 
-    // The server is gone now: the subscription is kept and the failure reported
-    let url = url + "/other";
+    // Nobody answers: the subscription is kept and the failure reported
+    let url = format!("http://127.0.0.1:{DEAD_PORT}/other");
     let output = run_with_home(&home, &["sub", "add", &url, "--remarks", "down"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("could not be fetched"));
@@ -713,12 +728,9 @@ fn test_sub_add_fetches_servers() {
 #[test]
 fn test_sub_update_proxy_never_goes_directly() {
     let home = create_test_home();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!("http://{}/secret", listener.local_addr().unwrap());
-    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = unused.local_addr().unwrap().port().to_string();
-    drop(unused);
-    run_with_home(&home, &["config", "set", "inbound.socks_port", &port]);
+    run_with_home(&home, &["config", "set", "inbound.socks_port", DEAD_PORT]);
 
     let server = std::thread::spawn(move || {
         drop(listener.accept().unwrap());
@@ -741,7 +753,7 @@ fn test_sub_update_proxy_never_goes_directly() {
 /// Answers one request per body, with a quota header, and returns the URL.
 fn serve_subscription(bodies: &'static [&'static str]) -> String {
     use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let url = format!("http://{}/sub", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for body in bodies {
@@ -797,18 +809,10 @@ fn test_removed_server_is_replaced_and_quota_shown() {
 fn test_failed_servers_and_sorting() {
     let home = create_test_home();
     let run = |args: &[&str]| run_with_home(&home, args);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let link = |l: &std::net::TcpListener, name: &str| {
-        format!(
-            "trojan://p@127.0.0.1:{}#{}",
-            l.local_addr().unwrap().port(),
-            name
-        )
-    };
-    let dead = link(&unused, "dead");
-    drop(unused);
-    run(&["import", &dead, &link(&listener, "Alive")]);
+    let listener = listen();
+    let alive = format!("trojan://p@{}#Alive", listener.local_addr().unwrap());
+    let dead = format!("trojan://p@127.0.0.1:{DEAD_PORT}#dead");
+    run(&["import", &dead, &alive]);
     let list = || stdout(&run(&["server", "list", "--output", "plain"]));
 
     // Nobody answered, so this may be the fault of this computer
@@ -826,7 +830,7 @@ fn test_failed_servers_and_sorting() {
     assert!(list().contains("987ms"), "{}", list());
 
     // An edit may have repaired it
-    run(&["server", "set", "dead", "port", "1"]);
+    run(&["server", "set", "dead", "port", "2"]);
     assert!(!list().contains("failed"), "{}", list());
 
     // Without a core nothing can be tested, so nothing may be deleted
@@ -1022,10 +1026,10 @@ fn test_import_from_stdin() {
 fn test_subscription_with_several_addresses_headers_and_a_chain() {
     use std::io::{Read, Write};
     let home = create_test_home();
-    let first = serve_subscription(&["trojan://p@h:1#One\n", "trojan://p@h:1#One\n"]);
+    let first = serve_subscription(&["trojan://p@h:1#One\n"; 3]);
     ok(&home, &["sub", "add", &first, "--remarks", "s"]);
 
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listen();
     let second = format!("http://{}/two", listener.local_addr().unwrap());
     ok(&home, &["sub", "set", "s", "more_urls", &second]);
     fails(&home, &["sub", "set", "s", "headers", "X-HWID: 7"]);
@@ -1049,8 +1053,10 @@ fn test_subscription_with_several_addresses_headers_and_a_chain() {
     assert!(request.contains("x-hwid: 7"), "{request}");
 
     // One address is gone now, which must not cost its servers
+    let second = format!("http://127.0.0.1:{DEAD_PORT}/two");
+    ok(&home, &["sub", "set", "s", "more_urls", &second]);
     let error = fails(&home, &["sub", "update"]);
-    assert!(error.contains("Address"), "{error}");
+    assert!(error.contains("Address 2"), "{error}");
     let servers = ok(&home, &["server", "list", "--output", "plain"]);
     assert!(servers.contains("Two"), "{servers}");
 
@@ -1137,7 +1143,8 @@ fn test_fallback_servers_are_chosen_in_an_order() {
     assert!(text.contains("'First' is your 1st server already"));
     assert!(text.ends_with("Fallback servers: on\n1st: First\n2nd: Second\n3rd: Third\n"));
     let warnings = String::from_utf8_lossy(&output.stderr);
-    assert!(warnings.contains("'Second' was not tested"), "{warnings}");
+    // One warning for all of them on a computer without internet, or one for each
+    assert!(warnings.contains("not tested"), "{warnings}");
     let table = ok(&home, &["server", "list"]);
     assert!(["Place", "1st", "2nd", "3rd"]
         .iter()
