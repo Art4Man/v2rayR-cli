@@ -517,11 +517,16 @@ block return out quick all
 mod platform {
     use super::*;
     use crate::services::tun::NOWHERE;
+    use std::os::windows::io::AsRawHandle;
     use wfp::{ActionType, Condition, FilterBuilder, FilterEngine, FilterEngineBuilder};
     use wfp::{Guid, Layer, SubLayerBuilder, Transaction, WeightRange};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform as windows;
 
     const NAME: &str = "v2rayr kill switch";
     const FAILED_TO_BLOCK: &str = "Failed to block the internet";
+    /// Weight of the filter that is asked first, in its group
+    const FIRST: u8 = 15;
 
     /// Filters of the Windows Filtering Platform, which end with the process that made them.
     pub struct Block {
@@ -564,12 +569,16 @@ mod platform {
         /// Replaces all filters at once.
         fn load(&mut self, programs: &[PathBuf]) -> Result<()> {
             let rules = rules(programs, &self.logins)?;
+            let engine = self.engine.as_raw_handle();
             let change = Transaction::new(&mut self.engine)?;
             for old in &self.filters {
                 wfp::delete_filter(&change, *old)?;
             }
-            let mut filters = Vec::new();
-            for (weight, rule) in (0..=15).rev().zip(rules) {
+            let mut filters = match programs.is_empty() || !process::explores("firm") {
+                true => Vec::new(),
+                false => let_tunnel_in(engine, self.group)?,
+            };
+            for (weight, rule) in (0..=FIRST).rev().zip(rules) {
                 for layer in rule.layers {
                     let filter = FilterBuilder::default().name(NAME).action(rule.action);
                     let filter = filter.layer(layer).sublayer(self.group);
@@ -593,6 +602,59 @@ mod platform {
         layer.weight(u16::MAX).add(&change)?;
         change.commit()?;
         Ok(engine)
+    }
+
+    /// Every connection of a program comes back out of the tunnel, as if its other end had made it
+    /// to sing-box. Windows Firewall drops what comes in at a network card that is new to it, until
+    /// it has looked at the network, and the program would hang for seconds. No firewall overrules
+    /// these filters, which `wfp` cannot make.
+    fn let_tunnel_in(engine: HANDLE, group: Guid) -> std::io::Result<Vec<u64>> {
+        use windows::*;
+        let mut name: Vec<u16> = NAME.encode_utf16().chain([0]).collect();
+        let mut add = |layer: Layer, kind, own, other| {
+            let is = |field, address| FWPM_FILTER_CONDITION0 {
+                fieldKey: field,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: kind,
+                    Anonymous: address,
+                },
+            };
+            let mut conditions = [
+                is(FWPM_CONDITION_IP_LOCAL_ADDRESS, own),
+                is(FWPM_CONDITION_IP_REMOTE_ADDRESS, other),
+            ];
+            let mut filter = FWPM_FILTER0 {
+                flags: FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT,
+                layerKey: layer.guid().into(),
+                subLayerKey: group.into(),
+                numFilterConditions: 2,
+                filterCondition: conditions.as_mut_ptr(),
+                ..Default::default()
+            };
+            filter.displayData.name = name.as_mut_ptr();
+            filter.action.r#type = FWP_ACTION_PERMIT;
+            filter.weight.r#type = FWP_UINT8;
+            filter.weight.Anonymous.uint8 = FIRST;
+            let mut id = 0;
+            // SAFETY: Windows copies what the filter points to, and all of it still exists
+            match unsafe { FwpmFilterAdd0(engine, &filter, std::ptr::null_mut(), &mut id) } {
+                0 => Ok(id),
+                error => Err(std::io::Error::from_raw_os_error(error as i32)),
+            }
+        };
+        let [own, other] = [0, 1].map(|n| FWP_CONDITION_VALUE0_0 {
+            uint32: ADDRESS.to_bits() + n,
+        });
+        let v4 = add(Layer::AcceptV4, FWP_UINT32, own, other)?;
+        let mut bytes = [0, 1].map(|n| FWP_BYTE_ARRAY16 {
+            byteArray16: Ipv6Addr::from_bits(ADDRESS6.to_bits() + n).octets(),
+        });
+        let [own, other] = bytes.each_mut().map(|address| FWP_CONDITION_VALUE0_0 {
+            byteArray16: address,
+        });
+        let v6 = add(Layer::AcceptV6, FWP_BYTE_ARRAY16_TYPE, own, other)?;
+        Ok(vec![v4, v6])
     }
 
     pub(super) struct Rule {
