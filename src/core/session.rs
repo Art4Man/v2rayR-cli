@@ -64,6 +64,19 @@ impl SessionInfo {
         paths::write_atomic(&paths::session_file(), &serde_json::to_vec_pretty(self)?)
     }
 
+    /// All ports that the core of this connection listens on.
+    pub fn ports(&self) -> Vec<u16> {
+        let ports = [
+            self.socks_port,
+            self.http_port,
+            self.lan_port,
+            self.stats_port,
+        ];
+        let past_rules = self.config.inbound.past_rules().into_iter();
+        let past_rules = past_rules.map(|(_, port, _)| port);
+        ports.into_iter().flatten().chain(past_rules).collect()
+    }
+
     /// The local port for requests that test the server. Connections of older versions have none
     /// of its own. `None` when a request would say nothing about the server.
     pub fn check_port(&self) -> Option<u16> {

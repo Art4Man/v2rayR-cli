@@ -1405,6 +1405,33 @@ fn traffic_is_kept_for_every_server() {
     }
 }
 
+/// All of them are taken when it looks for free ones, but the old core gives them back.
+#[test]
+#[ignore = "needs the cores"]
+fn a_reconnect_can_use_any_port_of_the_old_connection() {
+    let mut env = Env::new();
+    let [server, _] = start_fast_and_slow(&mut env);
+    import(&env, [(server, "one".to_string())].into_iter());
+    let set = |key: &str, port: u16| env.ok(&["config", "set", key, &port.to_string()]);
+    let session = || -> Value {
+        serde_json::from_slice(&std::fs::read(env.file("session.json")).unwrap()).unwrap()
+    };
+    let http = free_port();
+    set("inbound.socks_port", free_port());
+    set("inbound.http_port", http);
+    set("core.stats_api_port", free_port());
+    env.ok(&["connect", "one"]);
+    let tests = session()["config"]["inbound"]["check_port"].as_u64();
+    let tests = u16::try_from(tests.unwrap()).unwrap();
+
+    set("inbound.http_port", tests);
+    set("core.stats_api_port", http);
+    env.ok(&["reconnect"]);
+    assert!(get_through_http_proxy(tests).ends_with("origin"));
+    assert_eq!(session()["stats_port"], http, "traffic is not counted");
+    env.ok(&["disconnect"]);
+}
+
 /// Programs, inbounds and what happens to the rest, with a site that only the server knows.
 #[test]
 #[ignore = "needs the cores"]

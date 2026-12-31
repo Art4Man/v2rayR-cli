@@ -73,9 +73,8 @@ pub fn connect(
     let mut config = config.clone();
     // Traffic is always counted, unless another program has the port
     let stats_port = config.core.stats_api_port;
-    let ours = get_running_core().and_then(|_| SessionInfo::load()?.stats_port);
     config.core.enable_stats_api =
-        ours == Some(stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
+        own_ports().contains(&stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
 
     let plan = plan::build(profile, &config)?;
     let core = plan.core;
@@ -131,12 +130,9 @@ pub fn connect(
 
     let _lock = session::lock()?;
     // A connection that works must not be stopped for one that cannot start
-    let old = get_running_core().and_then(|_| SessionInfo::load());
-    let old_ports = old.map(|s| [s.socks_port, s.http_port, s.lan_port]);
-    for port in &ports {
-        if !old_ports.is_some_and(|old| old.contains(&Some(*port))) {
-            ensure_port_is_free(*port)?;
-        }
+    let own = own_ports();
+    for port in ports.iter().filter(|port| !own.contains(port)) {
+        ensure_port_is_free(*port)?;
     }
 
     let mut warnings = plan.warnings.clone();
@@ -238,6 +234,12 @@ pub fn find_ports(plan: &plan::Plan, config: &mut AppConfig, for_tun: bool) -> R
     Ok(())
 }
 
+/// Ports that are taken now, but free again once the running core ends.
+fn own_ports() -> Vec<u16> {
+    let session = get_running_core().and_then(|_| SessionInfo::load());
+    session.map_or(Vec::new(), |s| s.ports())
+}
+
 fn ensure_port_is_free(port: u16) -> Result<()> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     // Binding alone can succeed next to a program that listens on all addresses
@@ -260,12 +262,7 @@ fn config_path(core: CoreType) -> PathBuf {
 fn start_core(info: &SessionInfo) -> Result<u32> {
     // Windows frees the ports of a core a moment after it ended
     let started = Instant::now();
-    let past_rules = info.config.inbound.past_rules().into_iter();
-    for port in [info.socks_port, info.http_port, info.lan_port]
-        .into_iter()
-        .flatten()
-        .chain(past_rules.map(|(_, port, _)| port))
-    {
+    for port in info.ports() {
         while let Err(e) = ensure_port_is_free(port) {
             if started.elapsed() > Duration::from_secs(5) {
                 return Err(e);
