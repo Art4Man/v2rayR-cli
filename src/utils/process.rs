@@ -45,8 +45,78 @@ fn parse_pid_file(content: &str) -> Option<(String, u32, String)> {
     Some((first.to_string(), pid.parse().ok()?, name.to_string()))
 }
 
+/// Only for the experiment on Windows.
+pub fn explore(text: String) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("EXPLORE_LOG") else {
+        return;
+    };
+    let (now, dir) = (
+        chrono::Utc::now().format("%H:%M:%S%.3f"),
+        paths::config_dir(),
+    );
+    let test = dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let line = format!("{now} {test} {}\n", text.replace(['\n', '\r'], " | "));
+    let file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path);
+    if let Ok(mut file) = file {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Only for the experiment: seconds from the time the file was written until the process started.
+#[cfg(windows)]
+fn younger_by(pid: u32, pid_file: &Path) -> Option<f64> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let written = pid_file.metadata().ok()?.last_write_time();
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle is checked and closed once
+    let is_known = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let is_known = GetProcessTimes(process, created, exited, kernel, user) != 0;
+        CloseHandle(process);
+        is_known
+    };
+    let created = u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime);
+    is_known.then(|| (created as f64 - written as f64) / 1e7)
+}
+
+#[cfg(not(windows))]
+fn younger_by(_pid: u32, _pid_file: &Path) -> Option<f64> {
+    None
+}
+
 /// Returns the process a PID file refers to, removing the file if that process is gone.
 pub fn running(pid_file: &Path) -> Option<Running> {
+    let found = find(pid_file);
+    if let Some(process) = &found {
+        if let Some(seconds) = younger_by(process.pid, pid_file).filter(|s| *s > 0.0) {
+            explore(format!(
+                "STRANGER: {} has {}, but that process started {seconds:.3} s later. Command: {:?}",
+                pid_file.file_name().unwrap_or_default().to_string_lossy(),
+                process.pid,
+                std::env::args().skip(1).collect::<Vec<_>>()
+            ));
+        }
+    }
+    found
+}
+
+fn find(pid_file: &Path) -> Option<Running> {
     let content = std::fs::read_to_string(pid_file).ok()?;
     if let Some((label, pid, expected)) = parse_pid_file(&content) {
         // Anything but an exact match is left to the slower check
@@ -312,6 +382,11 @@ pub fn stop(pid_file: &Path) -> Result<bool> {
     let Some(process) = running(pid_file) else {
         return Ok(false);
     };
+    explore(format!(
+        "END {} of {}",
+        process.pid,
+        pid_file.file_name().unwrap_or_default().to_string_lossy()
+    ));
     terminate(process.pid, false)?;
     for _ in 0..60 {
         if running(pid_file).is_none() {
@@ -319,6 +394,7 @@ pub fn stop(pid_file: &Path) -> Result<bool> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    explore(format!("END {} by force", process.pid));
     terminate(process.pid, true)?;
     std::thread::sleep(Duration::from_millis(200));
     if running(pid_file).is_some() {

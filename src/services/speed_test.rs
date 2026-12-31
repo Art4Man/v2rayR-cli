@@ -5,14 +5,14 @@ use crate::models::profile::{ConfigType, CoreType, Network, ProfileItem};
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::SubItem;
 use crate::services::storage;
-use crate::utils::{http, net, paths};
+use crate::utils::{http, paths};
 use anyhow::{Context, Result};
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs::File;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -31,9 +31,6 @@ const REACHABLE: Duration = Duration::from_millis(1000);
 const PROBE_BATCH: usize = 100;
 /// Core processes that test at the same time.
 const PARALLEL_BATCHES: usize = 2;
-/// For test cores. Systems give higher ports to connections, Linux from 32768 and others from
-/// 49152. One of those can be taken before the core opens it, or none may be left.
-const PROBE_PORTS: std::ops::Range<u16> = 12000..20000;
 
 /// Time a server gets to prove that it is faster than one that has answered already.
 const GRACE: Duration = Duration::from_millis(1500);
@@ -77,7 +74,9 @@ pub fn tcp_ping(address: &str, port: u16, timeout_ms: u64) -> Option<u32> {
     // A host may have an unreachable IPv6 address next to a working IPv4 one
     targets.iter().take(3).find_map(|target| {
         let start = Instant::now();
-        net::accepts(target, timeout).then(|| start.elapsed().as_millis().max(1) as u32)
+        TcpStream::connect_timeout(target, timeout)
+            .ok()
+            .map(|_| start.elapsed().as_millis().max(1) as u32)
     })
 }
 
@@ -200,12 +199,7 @@ impl Run {
         let mut unreachable = pin!(async {
             let host = node.profile.address.trim_matches(['[', ']']);
             let connect = tokio::net::TcpStream::connect((host, node.profile.port));
-            let Ok(Ok(stream)) = tokio::time::timeout(REACHABLE, connect).await else {
-                return true;
-            };
-            // Reset for the same reason as in `net::accepts`
-            let _ = stream.set_zero_linger();
-            false
+            !matches!(tokio::time::timeout(REACHABLE, connect).await, Ok(Ok(_)))
         });
         let mut checkable = node.via.is_none() && supports_tcp_ping(&node.profile);
         let mut answered = self.answered.subscribe();
@@ -412,19 +406,14 @@ async fn probe_batch(
         .iter()
         .zip(ports)
         .map(|((index, plan), port)| async move {
-            let result = run.test(&plan.nodes[0], *port, &config.ping).await;
-            (*index, *port, result)
+            (*index, run.test(&plan.nodes[0], *port, &config.ping).await)
         })
         .collect();
-    while let Some((index, port, mut result)) = results.next().await {
-        if result.as_ref().is_err_and(Failure::is_no_answer) {
-            if !matches!(probe.child.try_wait(), Ok(None)) {
-                let reason = format!("{} stopped during the test", core);
-                result = Err(Failure::NotTested(reason));
-            } else if !net::accepts_locally(port) {
-                let reason = "This computer cannot open more connections at the moment";
-                result = Err(Failure::NotTested(reason.to_string()));
-            }
+    while let Some((index, mut result)) = results.next().await {
+        let no_answer = result.as_ref().is_err_and(Failure::is_no_answer);
+        if no_answer && !matches!(probe.child.try_wait(), Ok(None)) {
+            let reason = format!("{} stopped during the test", core);
+            result = Err(Failure::NotTested(reason));
         }
         if let Err(e) = &result {
             let node = batch
@@ -466,14 +455,12 @@ pub fn by_id(
     results.into_iter().map(with_id).collect()
 }
 
-/// Delays and indices of those that answered, the fastest first.
-pub fn by_delay(results: &[(usize, TestResult)]) -> Vec<(u32, usize)> {
+/// Lowest delay and the index that came with it.
+pub fn fastest(results: &[(usize, TestResult)]) -> Option<(u32, usize)> {
     let answered = results
         .iter()
         .filter_map(|(i, r)| Some((*r.as_ref().ok()?, *i)));
-    let mut answered: Vec<_> = answered.collect();
-    answered.sort_unstable();
-    answered
+    answered.min()
 }
 
 /// Servers that failed their last test and that nothing else needs. Groups and complete
@@ -556,8 +543,7 @@ impl Probe {
         let started = Instant::now();
         // Xray opens its ports in random order, so one that is open says nothing about the others
         for (_, port) in plans {
-            let answers = || net::accepts_locally(*port);
-            while !manager::is_ready(&mut probe.child, answers, &probe.files[1], started)? {
+            while !manager::is_ready(&mut probe.child, Some(*port), &probe.files[1], started)? {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -584,29 +570,42 @@ struct Ports {
 
 impl Ports {
     fn reserve(count: usize) -> Result<Self> {
+        // All stay open until the end, or the system would offer the same port again
+        let mut listeners = Vec::new();
         let (mut numbers, mut held) = (Vec::new(), Vec::new());
-        // Another start each time, Windows frees the ports of a core a moment after it ended
-        let start = uuid::Uuid::new_v4().as_u128() as usize % PROBE_PORTS.len();
-        for port in PROBE_PORTS.cycle().skip(start).take(PROBE_PORTS.len()) {
-            if numbers.len() == count {
-                break;
+        while numbers.len() < count {
+            if listeners.len() >= count * 2 + 100 {
+                let ports = listeners
+                    .iter()
+                    .filter_map(|l: &TcpListener| l.local_addr().ok());
+                let ports: Vec<u16> = ports.map(|a| a.port()).collect();
+                let refused = ports.iter().filter(|p| !numbers.contains(*p));
+                let errors: Vec<_> = refused
+                    .filter_map(|p| {
+                        UdpSocket::bind(("127.0.0.1", *p))
+                            .err()
+                            .map(|e| (*p, e.raw_os_error()))
+                    })
+                    .collect();
+                let excluded = std::process::Command::new("netsh")
+                    .args(["int", "ipv4", "show", "excludedportrange", "protocol=udp"])
+                    .output();
+                let excluded = excluded.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                explore(format!(
+                    "NO PORTS for {count}: {} usable, TCP gave {ports:?}, UDP still refused: {errors:?}, UDP in use: {}, excluded: {excluded:?}",
+                    numbers.len(),
+                    udp_in_use()
+                ));
+                anyhow::bail!("No free local ports");
             }
-            // Held before it is looked at, so that two v2rayr cannot both find it unused
-            let Ok(socket) = UdpSocket::bind(("127.0.0.1", port)) else {
-                continue;
-            };
-            if net::is_unused(port) {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).context("No free local ports")?;
+            let port = listener.local_addr()?.port();
+            listeners.push(listener);
+            if let Ok(socket) = UdpSocket::bind(("127.0.0.1", port)) {
                 numbers.push(port);
                 held.push(socket);
             }
         }
-        if numbers.len() != count {
-            explore(format!(
-                "NO PORTS for {count}: UDP in use: {}",
-                udp_in_use()
-            ));
-        }
-        anyhow::ensure!(numbers.len() == count, "No free local ports");
         Ok(Self {
             numbers,
             _held: held,
@@ -692,7 +691,6 @@ pub async fn server_speed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
     use std::sync::Mutex;
 
     #[test]

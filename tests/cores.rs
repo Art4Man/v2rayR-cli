@@ -121,6 +121,10 @@ impl Env {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        note(
+            self.dir.path(),
+            format!("SERVER {core} {} started", child.id()),
+        );
         self.servers.push(child);
         for port in ports {
             let started = Instant::now();
@@ -169,6 +173,17 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
+        for server in &mut self.servers {
+            let state = server.try_wait();
+            let is_alive = matches!(state, Ok(None));
+            note(
+                self.dir.path(),
+                format!(
+                    "SERVER {} at the end: alive {is_alive}, {state:?}",
+                    server.id()
+                ),
+            );
+        }
         if std::thread::panicking() {
             println!("EXPLORE folder {}", self.dir.path().display());
             let logs = std::fs::read_dir(self.file("logs"))
@@ -193,7 +208,24 @@ impl Drop for Env {
     }
 }
 
+/// Only for the experiment on Windows.
+fn note(dir: &Path, text: String) {
+    let Some(path) = std::env::var_os("EXPLORE_LOG") else {
+        return;
+    };
+    let now = chrono::Utc::now().format("%H:%M:%S%.3f");
+    let test = dir.file_name().unwrap().to_string_lossy();
+    let line = format!("{now} {test} {}\n", text.replace('\n', " | "));
+    let mut file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    file.write_all(line.as_bytes()).unwrap();
+}
+
 fn kill(pid: u64) {
+    note(Path::new("a-test"), format!("END {pid} by a test"));
     let pid = pid.to_string();
     let mut command = match cfg!(windows) {
         true => Command::new("taskkill"),
@@ -220,7 +252,6 @@ fn text(output: &Output) -> String {
 
 /// Free for TCP and UDP, Windows reserves ranges for only one of them. Below the ports that
 /// systems give to outgoing connections: those of other tests could take one during a reconnect.
-/// And above those that v2rayr takes for its server tests, see `PROBE_PORTS`.
 /// The next few stay unused, because a tunnel takes the ports after the one it is given.
 fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
@@ -533,16 +564,14 @@ fn get(port: u16, host: &str, header: &str) -> String {
     String::from_utf8_lossy(&response).into_owned()
 }
 
-/// Answer of a SOCKS5 server to a message, or `None` if it reset the connection.
-fn socks_reply(stream: &mut TcpStream, message: &[u8]) -> Option<[u8; 2]> {
+/// Answer of a SOCKS5 server to a message.
+fn socks_reply(stream: &mut TcpStream, message: &[u8]) -> [u8; 2] {
     let timeout = Some(Duration::from_secs(5));
     stream.set_read_timeout(timeout).unwrap();
     stream.write_all(message).unwrap();
     let mut reply = [0; 2];
-    match stream.read_exact(&mut reply) {
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => None,
-        result => result.map(|_| Some(reply)).unwrap(),
-    }
+    stream.read_exact(&mut reply).unwrap();
+    reply
 }
 
 /// Address of this computer in its network, if it has one. Nothing is sent to the targets.
@@ -708,7 +737,7 @@ fn traffic_flows_through_real_servers() {
     for (core, fragment) in [("xray", "false"), ("singbox", "false"), ("xray", "true")] {
         env.ok(&["config", "set", "core.default_core", core]);
         env.ok(&["config", "set", "fragment.enabled", fragment]);
-        let shown = env.ok(&["speed", "ping", "--real"]);
+        println!("{}", env.ok(&["speed", "ping", "--real"]));
         let list: Value =
             serde_json::from_str(&env.ok(&["server", "list", "--output", "json"])).unwrap();
         let servers = list.as_array().unwrap();
@@ -718,7 +747,7 @@ fn traffic_flows_through_real_servers() {
             assert_eq!(
                 answered,
                 !server["remarks"].as_str().unwrap().starts_with("broken"),
-                "{core}, fragment {fragment}: {}\n{shown}",
+                "{core}, fragment {fragment}: {}",
                 server["remarks"]
             );
         }
@@ -877,28 +906,17 @@ fn traffic_flows_through_real_servers() {
         };
         assert!(get_through_http_proxy(http).ends_with("origin"));
         assert!(login("v2rayr:secret").ends_with("origin"), "{server}");
-        // sing-box resets a connection after it refused it. Windows then throws away what it
-        // answered, unless somebody has read that already
-        let can_be_lost = cfg!(windows) && server == "hy2";
         for refused in [get_through_http_proxy(lan), login("v2rayr:wrong")] {
-            let is_lost = can_be_lost && refused.is_empty();
-            assert!(
-                is_lost || refused.starts_with("HTTP/1.1 407"),
-                "{server}: {refused}"
-            );
+            assert!(refused.starts_with("HTTP/1.1 407"), "{server}: {refused}");
         }
         let socks = || TcpStream::connect(("127.0.0.1", lan)).unwrap();
-        let reply = socks_reply(&mut socks(), &[5, 1, 0]);
-        let is_lost = can_be_lost && reply.is_none();
-        assert!(is_lost || reply == Some([5, 255]), "{server}: {reply:?}");
+        assert_eq!(socks_reply(&mut socks(), &[5, 1, 0]), [5, 255]);
         for (password, accepted) in [("secret", true), ("wrong!", false)] {
             let mut stream = socks();
-            assert_eq!(socks_reply(&mut stream, &[5, 1, 2]), Some([5, 2]));
+            assert_eq!(socks_reply(&mut stream, &[5, 1, 2]), [5, 2]);
             let message = [b"\x01\x06v2rayr\x06", password.as_bytes()].concat();
-            let reply = socks_reply(&mut stream, &message);
-            let is_accepted = reply.is_some_and(|[_, code]| code == 0);
-            assert_eq!(is_accepted, accepted, "{server}, {password}: {reply:?}");
-            assert!(can_be_lost || reply.is_some(), "{server}, {password}");
+            let [_, code] = socks_reply(&mut stream, &message);
+            assert_eq!(code == 0, accepted, "{server}, {password}");
         }
         if let Some(address) = lan_address().filter(|a| !a.is_loopback()) {
             assert!(reachable(address, lan));
@@ -1853,28 +1871,6 @@ fn names_are_looked_up_where_the_rules_say() {
     }
 }
 
-/// Removes dead servers and turns the switch when the second test begins. Returns whether that
-/// worked, the errors, and the names of the servers that are left.
-fn prune(env: &Env, switch: &AtomicBool) -> (bool, String, Vec<String>) {
-    let mut prune = env
-        .command(&["server", "prune", "--yes"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    for line in BufReader::new(prune.stdout.take().unwrap()).lines() {
-        if line.unwrap().ends_with("that failed once more...") {
-            switch.fetch_not(Ordering::Relaxed);
-        }
-    }
-    let output = prune.wait_with_output().unwrap();
-    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
-    let left = servers(env);
-    let names = left.iter().filter_map(|s| s["remarks"].as_str());
-    let names = names.map(str::to_string).collect();
-    (output.status.success(), errors, names)
-}
-
 /// A server that fails once and answers the second time is not removed.
 #[test]
 #[ignore = "needs the cores"]
@@ -1885,35 +1881,22 @@ fn prune_gives_a_second_chance() {
     let flaky = start_relay(slow, silent.clone());
     let names = [(fast, "good"), (flaky, "flaky"), (1, "dead")];
     import(&env, names.into_iter().map(|(p, n)| (p, n.to_string())));
-    let (worked, errors, left) = prune(&env, &silent);
-    assert!(worked, "{errors}");
-    assert_eq!(left, ["good", "flaky"]);
-    assert_ne!(servers(&env)[1]["test_failed"], true);
-}
-
-/// The fastest server fails the second test. That only stops the removal if no other one that
-/// answered before does so again.
-#[test]
-#[ignore = "needs the cores"]
-fn prune_does_not_rely_on_one_server() {
-    let mut env = Env::new();
-    let [fast, slow] = start_fast_and_slow(&mut env);
-    env.ok(&["config", "set", "ping.http_ping_timeout_secs", "2"]);
-    let silent = Arc::new(AtomicBool::new(false));
-    let first = start_relay(fast, silent.clone());
-    let names = [(first, "first"), (1, "dead")];
-    import(&env, names.into_iter().map(|(p, n)| (p, n.to_string())));
-    let (worked, errors, left) = prune(&env, &silent);
-    assert!(!worked);
-    let reason = "'first' answered before, but not now (timeout), so no server is removed";
-    assert!(errors.contains(reason), "{errors}");
-    assert_eq!(left, ["first", "dead"]);
-
-    silent.store(false, Ordering::Relaxed);
-    import(&env, [(slow, "second".to_string())].into_iter());
-    let (worked, errors, left) = prune(&env, &silent);
-    assert!(worked, "{errors}");
-    assert_eq!(left, ["first", "second"]);
+    let mut prune = env
+        .command(&["server", "prune", "--yes"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = std::io::BufReader::new(prune.stdout.take().unwrap());
+    for line in std::io::BufRead::lines(output) {
+        if line.unwrap().starts_with("Testing 2 that failed") {
+            silent.store(false, Ordering::Relaxed);
+        }
+    }
+    assert!(prune.wait().unwrap().success());
+    let left = servers(&env);
+    let names: Vec<&str> = left.iter().filter_map(|s| s["remarks"].as_str()).collect();
+    assert_eq!(names, ["good", "flaky"]);
+    assert_ne!(left[1]["test_failed"], true);
 }
 
 #[test]

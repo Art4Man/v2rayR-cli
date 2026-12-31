@@ -14,26 +14,17 @@ env:
 jobs:
   # The same name as in ci.yml, to use the same cache
   checks:
-    name: ${{ matrix.version }} ${{ matrix.kind }} ${{ matrix.number }}
+    name: strangers ${{ matrix.number }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        version: [old, new]
-        kind: [usual]
-        number: [1, 2, 3, 4, 5, 6, 7]
-        include:
-          - { version: old, kind: load, number: 1 }
-          - { version: old, kind: load, number: 2 }
-          - { version: new, kind: load, number: 1 }
-          - { version: new, kind: load, number: 2 }
+        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-        with:
-          ref: ${{ matrix.version == 'old' && 'b78e6223c3fcafedbda1561933ccfd00a9a8c32a' || github.sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -55,48 +46,21 @@ jobs:
 
       # As in the CI, three times
       - name: Usual
-        if: matrix.kind == 'usual'
         shell: bash
         timeout-minutes: 25
         env:
           V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
         run: |
           export EXPLORE_LOG="$RUNNER_TEMP/requests.log"
-          python tests/watch.py > watch.txt 2>&1 & watch=$!
           for n in 1 2 3; do
             cargo test --locked --test cores -- --ignored 2>&1 | while IFS= read -r line; do echo "$(date -u +%T) $line"; done > cores-$n.txt || true
           done
-          kill $watch || true
           echo "#### rounds"
           for n in 1 2 3; do echo "## round $n"; grep -vE "Compiling|Finished|Running" cores-$n.txt || true; done
+          echo "#### strangers"
+          python tests/strangers.py "$EXPLORE_LOG" || true
           echo "#### records of the tests that failed"
           for dir in $(cat cores-*.txt | grep -oE "EXPLORE folder .*" | tr -d '\r' | sed -E 's/.*[\\/]//'); do
             echo "== $dir"; grep -F " $dir " "$EXPLORE_LOG" | cut -c1-2500 | tail -70 || true
           done
-          echo "#### no ports"; grep -F "NO PORTS" "$EXPLORE_LOG" | cut -c1-9000 | head -12 || true
-          echo "#### cores that did not start"; grep -F "START of" "$EXPLORE_LOG" | grep -v 'invalid "password"' | cut -c1-900 | head -30 || true
-          echo "#### most ports in use"; grep -oE "[0-9]+ of 16384 used" watch.txt | sort -n | tail -1 || true
-
-      # Two loops of the same step while the other tests run
-      - name: Load
-        if: matrix.kind == 'load'
-        shell: bash
-        timeout-minutes: 14
-        env:
-          V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
-        run: |
-          export EXPLORE_LOG="$RUNNER_TEMP/requests.log"
-          python tests/watch.py > watch.txt 2>&1 & watch=$!
-          test_cores() { cargo test --locked --test cores -- --ignored "$@"; }
-          again() { EXPLORE_SECONDS=480 test_cores --nocapture --exact traffic_flows_through_real_servers > $1.txt 2>&1; }
-          load() { while true; do test_cores --test-threads 3 --skip traffic_flows --skip this_computer; done > load.txt 2>&1; }
-          load & other=$!
-          again one & one=$!
-          again two & two=$!
-          wait $one $two || true
-          kill $other $watch || true
-          for n in one two; do echo "######## $n"; grep -E "EXPLORE|panicked" -A12 $n.txt | cut -c1-700 | head -190 || true; done
-          echo "#### no ports"; grep -F "NO PORTS" "$EXPLORE_LOG" | cut -c1-9000 | head -12 || true
-          echo "#### cores that did not start"; grep -F "START of" "$EXPLORE_LOG" | grep -v 'invalid "password"' | cut -c1-900 | head -30 || true
-          echo "#### ports"; awk 'NR % 5 == 1' watch.txt | cut -c1-200 || true
-          echo "#### the other tests"; grep -E "^test result|FAILED|panicked" -A4 load.txt | cut -c1-500 | head -60 || true
+          echo "#### the end"
