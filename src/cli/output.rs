@@ -3,7 +3,7 @@ use crate::models::profile::ProfileItem;
 use crate::models::routing::RoutingRuleset;
 use crate::models::subscription::{SubItem, Usage};
 use crate::services::traffic;
-use crate::utils::text::{format_bytes, local_time, short_id, truncate};
+use crate::utils::text::{format_bytes, local_time, ordinal, short_id, truncate};
 use comfy_table::{ContentArrangement, Table};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,10 +75,12 @@ fn without_secrets(server: &ProfileItem) -> serde_json::Value {
     json
 }
 
-/// Prints servers with their list number, which commands accept in place of an id.
+/// Prints servers with their list number, which commands accept in place of an id. `places` are
+/// those of the 1st server and of the fallback servers, while these are on.
 pub fn print_servers(
     servers: &[(usize, ProfileItem)],
     active_id: Option<&str>,
+    places: &[(usize, String)],
     format: &OutputFormat,
 ) {
     let latency = |s: &ProfileItem| match s.latency {
@@ -113,12 +115,14 @@ pub fn print_servers(
         OutputFormat::Table => {
             let mut table = Table::new();
             table.set_content_arrangement(ContentArrangement::Dynamic);
-            table.set_header(vec![
+            let mut header = vec![
                 "#", "ID", "Remarks", "Address", "Type", "Network", "TLS", "Latency", "Speed",
-            ]);
+            ];
+            header.extend((!places.is_empty()).then_some("Place"));
+            table.set_header(header);
             for (number, s) in servers {
                 let active = active_id == Some(s.id.as_str());
-                table.add_row(vec![
+                let mut row = vec![
                     format!("{}{}", number, if active { "*" } else { "" }),
                     short_id(&s.id).to_string(),
                     s.label(),
@@ -128,7 +132,10 @@ pub fn print_servers(
                     s.stream_security.to_string(),
                     latency(s),
                     speed(s),
-                ]);
+                ];
+                let place = places.iter().find(|(_, id)| *id == s.id);
+                row.extend(place.map(|(place, _)| ordinal(*place)));
+                table.add_row(row);
             }
             say!("{table}");
         }

@@ -132,7 +132,7 @@ v2rayr server sort [OPTIONS] <BY>
 
 Test all servers and remove those that do not answer
 
-The active server, groups, and servers that could not be tested are kept, and nothing is removed when no server answers at all.
+The active server, your fallback servers, groups, and servers that could not be tested are kept, and nothing is removed when no server answers at all.
 
 ```sh
 v2rayr server prune [OPTIONS]
@@ -361,6 +361,72 @@ v2rayr switch [OPTIONS] <SERVER>
 | Argument | Description |
 |---|---|
 | `<SERVER>` | Server ID or name |
+
+## v2rayr fallback
+
+Choose servers that take over when the connected one stops answering
+
+The 1st server is the one you connect to. The 2nd, the 3rd and so on are used in this order. Without a subcommand they are only shown.
+
+### v2rayr fallback list
+
+Show the servers in their order.
+
+```sh
+v2rayr fallback list [OPTIONS]
+```
+
+### v2rayr fallback on
+
+Let the chosen servers take over.
+
+```sh
+v2rayr fallback on [OPTIONS]
+```
+
+### v2rayr fallback off
+
+Stay with the 1st server, also while it does not answer. The list is kept.
+
+```sh
+v2rayr fallback off [OPTIONS]
+```
+
+### v2rayr fallback set
+
+Choose the 2nd server, the 3rd and so on, instead of those chosen before.
+
+```sh
+v2rayr fallback set [OPTIONS] <SERVERS>...
+```
+
+| Argument | Description |
+|---|---|
+| `<SERVERS>...` | Server IDs or names in their order |
+
+### v2rayr fallback add
+
+Put servers at the end of the list.
+
+```sh
+v2rayr fallback add [OPTIONS] <SERVERS>...
+```
+
+| Argument | Description |
+|---|---|
+| `<SERVERS>...` | Server IDs or names in their order |
+
+### v2rayr fallback rm
+
+Take servers out of the list.
+
+```sh
+v2rayr fallback rm [OPTIONS] <SERVERS>...
+```
+
+| Argument | Description |
+|---|---|
+| `<SERVERS>...` | Server IDs or names |
 
 ## v2rayr import
 

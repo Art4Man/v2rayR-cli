@@ -8,7 +8,7 @@ use crate::tui::app::{
 use crate::tui::columns::Table;
 use crate::tui::form::{Field, Form};
 use crate::tui::settings::Row;
-use crate::tui::{actions, columns, groups, header, help, log, routing, start};
+use crate::tui::{actions, columns, fallback, groups, header, help, log, routing, start};
 use crate::utils::paths;
 use crate::utils::text::{printable, truncate};
 use ratatui::prelude::*;
@@ -227,6 +227,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let panel_height = match app.mode {
         Mode::Groups => groups::panel_height(app),
         Mode::Columns => columns::PANEL_HEIGHT,
+        Mode::Fallback => fallback::panel_height(app),
         _ if app.show_log && app.log_fits => LOG_LINES,
         _ => 0,
     };
@@ -236,6 +237,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.mode {
         Mode::Groups => groups::draw_panel(f, app, panel),
         Mode::Columns => columns::draw_panel(f, app, table.as_ref(), panel),
+        Mode::Fallback => fallback::draw_panel(f, app, panel),
         _ if panel_height > 0 => log::draw_panel(f, app, panel),
         _ => {}
     }
@@ -291,9 +293,17 @@ fn tabs(app: &App, width: usize) -> Vec<Line<'static>> {
     let right = Line::from(vec![right, Span::from("  ")]);
     let mut lines = tab_lines(vec![Span::from("  ")], &names, right, width);
     let on_list = matches!(app.tab, Tab::Servers | Tab::Subscriptions);
+    let mut above_list = Vec::new();
     if on_list && !app.groups.is_empty() {
-        lines.extend([groups::line(app, width), Line::default()]);
+        above_list.push(groups::line(app, width));
     }
+    if on_list && app.config.general.fallback && !app.servers.is_empty() {
+        above_list.push(fallback::line(app, width));
+    }
+    if !above_list.is_empty() {
+        above_list.push(Line::default());
+    }
+    lines.extend(above_list);
     lines
 }
 
@@ -377,9 +387,17 @@ fn footer(app: &App, table: Option<&Table>, width: usize) -> Vec<Line<'static>> 
             (_, Some(problem)) if problem.code == "tun_stopped" => {
                 Some(line("TUN stopped. Enter on the server in use starts it again.").yellow())
             }
+            (Phase::NoTraffic, _) if app.next_text().is_some() => {
+                app.next_text().map(|text| line(&text).yellow())
+            }
+            (Phase::NoTraffic, _) if !app.config.general.auto_switch => {
+                let text = "F chooses a 2nd and a 3rd server that take over when this happens.";
+                Some(line(text).dim())
+            }
             _ if app.is_outdated() => {
                 Some(line("Changed settings are used after a reconnect.").yellow())
             }
+            _ if app.stood_in_for().is_some() => app.stand_in_text().map(|text| line(&text).dim()),
             _ if app.is_open_to_network() => {
                 Some(line("Other devices in your network can use this connection.").dim())
             }
@@ -593,6 +611,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("r", "the usual ones"),
             ("Esc", "done"),
         ],
+        (Mode::Fallback, _) => return fallback::panel_keys(app, width),
         (Mode::Qr(..), _) => &[("any key", "close")],
         (Mode::Normal, Tab::Servers) if app.phase() == Phase::NoTraffic => match app.is_compact {
             true => &[
@@ -615,6 +634,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("/", "search"),
             ("g", "next group"),
             ("a", "add"),
+            ("F", "2nd server"),
             ("?", "more"),
             ("q", "close"),
         ],
@@ -624,6 +644,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("d", "disconnect"),
             ("/", "search"),
             ("g", "next group"),
+            ("F", "2nd server"),
             ("v", "columns"),
             ("?", "more"),
             ("q", "close"),
@@ -662,6 +683,10 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
     if app.groups.is_empty() {
         items.retain(|(key, _)| *key != "g");
     }
+    // Once they are on, the line above the list names this key
+    if app.config.general.fallback {
+        items.retain(|(key, _)| *key != "F");
+    }
     keys(&items, width)
 }
 
@@ -688,6 +713,14 @@ pub fn delay(app: &App, server: &ProfileItem) -> Span<'static> {
     }
 }
 
+/// Stands at the server in use.
+pub fn connected_mark(app: &App) -> Span<'static> {
+    match app.phase() {
+        Phase::NoTraffic | Phase::Offline => Span::from("✗").red(),
+        _ => Span::from("●").green(),
+    }
+}
+
 /// Fills the start of a row that `row` would make, but with marks between.
 fn server_line(
     app: &App,
@@ -699,8 +732,7 @@ fn server_line(
 ) -> Line<'static> {
     let is_connected = app.is_connected_to(server);
     let mark = match is_connected {
-        true if matches!(app.phase(), Phase::NoTraffic | Phase::Offline) => Span::from("✗").red(),
-        true => Span::from("●").green(),
+        true => connected_mark(app),
         false if app.marked.contains(&server.id) => Span::from("+").cyan(),
         false => Span::from(" "),
     };
@@ -711,7 +743,12 @@ fn server_line(
         true => name,
         false => name.dim(),
     };
-    let start = vec![mark, Span::from(" ")];
+    let mut start = vec![mark, Span::from(" ")];
+    if app.config.general.fallback {
+        let place = app.place_of(&server.id);
+        let place = place.map_or("  ".to_string(), |place| format!("{} ", place));
+        start.push(Span::from(place).cyan());
+    }
     row(
         is_selected,
         table.server(app, server, start, name).spans,
@@ -1136,6 +1173,9 @@ fn draw_qr(f: &mut Frame, title: &str, qr: &str) {
 mod tests {
     use super::*;
     use crate::models::profile::ConfigType;
+    use crate::services::monitor::Health;
+    use crate::tui::app::{Connection, Question};
+    use crossterm::event::KeyCode;
     use ratatui::backend::TestBackend;
 
     #[test]
@@ -1257,6 +1297,184 @@ mod tests {
         }
     }
 
+    /// Paris 3 is the 2nd and Amsterdam 2 the 3rd server.
+    fn with_fallback() -> App {
+        let mut app = app();
+        let ids = [2, 1].map(|i| app.servers[i].id.clone());
+        let general = &mut app.config.general;
+        general.fallback = true;
+        general.fallback_servers = ids.to_vec();
+        general.active_server_id = Some(app.servers[0].id.clone());
+        app
+    }
+
+    /// As if the connection used this server, and the server answered or not.
+    fn connect(app: &mut App, server: usize, delay_ms: Option<u32>) {
+        let session = |app: &App| {
+            let (first, server) = (&app.servers[0], &app.servers[server]);
+            let first = serde_json::json!({"id": first.id, "name": first.label()});
+            let session = serde_json::json!({
+                "server": server.label(), "server_id": server.id, "core": "xray", "binary": "",
+                "config_path": "", "tun": false, "can_check": true, "started_at": 0,
+                "tun_names": [], "instead_of": Some(first).filter(|f| f["id"] != server.id),
+            });
+            serde_json::from_value(session).unwrap()
+        };
+        app.connection = Some(Connection {
+            server_id: Some(app.servers[server].id.clone()),
+            pid: 1,
+            session: Some(session(app)),
+        });
+        app.health = Some(Health {
+            delay_ms,
+            checked_at: 0,
+            offline: false,
+        });
+    }
+
+    #[test]
+    fn fallback_servers_are_only_shown_while_they_are_on() {
+        let mut app = with_fallback();
+        let lines = screen(&mut app, 96, 28);
+        let order = "  1 Frankfurt 1 → 2 Paris 3 → 3 Amsterdam 2 ";
+        assert!(lines[9].starts_with(order), "{}", lines[9]);
+        assert!(lines[9].ends_with("F changes it"));
+        assert!(lines[10].is_empty() && lines[11].contains("  Name"));
+        assert!(
+            lines[12].starts_with(" ›   1 Frankfurt 1  "),
+            "{}",
+            lines[12]
+        );
+        assert!(lines[13].starts_with("     3 Amsterdam 2  "));
+        assert!(lines[14].starts_with("     2 Paris 3  "));
+
+        assert!(!lines[27].contains("F 2nd server"), "{}", lines[27]);
+
+        app.config.general.fallback = false;
+        let off = screen(&mut app, 96, 28);
+        assert_eq!(off, screen(&mut super::tests::app(), 96, 28));
+        assert!(off[27].contains("F 2nd server"), "{}", off[27]);
+
+        // Nothing can test such a connection
+        app.config.general.fallback = true;
+        connect(&mut app, 0, None);
+        let session = app.connection.as_mut().unwrap().session.as_mut();
+        session.unwrap().can_check = false;
+        let line = screen(&mut app, 96, 28)[9].clone();
+        assert!(line.contains("1 Frankfurt 1 → 2 Paris 3"), "{line}");
+        assert!(line.ends_with("not used with this connection"), "{line}");
+    }
+
+    #[test]
+    fn the_line_with_the_order_fits() {
+        let mut app = with_fallback();
+        for name in [
+            "Frankfurt 1",
+            "A server with a very long name indeed, really",
+        ] {
+            app.servers[0].remarks = name.to_string();
+            for width in 20..120 {
+                let line = fallback::line(&app, width);
+                assert!(line.width() <= width, "{width}: {line}");
+                assert!(line.to_string().starts_with("  1 "), "{line}");
+            }
+        }
+        app.config.general.active_server_id = None;
+        app.config.general.fallback_servers.clear();
+        let line = fallback::line(&app, 96).to_string();
+        assert!(line.starts_with("  1 the server you connect to → F on another"));
+    }
+
+    #[test]
+    fn the_panel_offers_the_next_free_place() {
+        let mut app = with_fallback();
+        app.config.general.fallback_servers.truncate(1);
+        app.server_cursor.selected = 1;
+        app.open_fallback();
+        let lines = screen(&mut app, 96, 28);
+        let has = |lines: &[String], start: &str| lines.iter().any(|l| l.starts_with(start));
+        assert!(
+            has(&lines, " › 3rd server    Enter puts Amsterdam 2 here"),
+            "{lines:#?}"
+        );
+        assert!(has(&lines, "   2nd server    Paris 3 "), "{lines:#?}");
+        assert!(lines[27].starts_with("  Enter put Amsterdam 2 here"));
+
+        let press = |app: &mut App, key| fallback::handle_key(app, KeyCode::Char(key).into());
+        press(&mut app, 'k');
+        let keys = screen(&mut app, 96, 28)[27].clone();
+        assert!(
+            keys.starts_with("  Enter Amsterdam 2 instead of Paris 3"),
+            "{keys}"
+        );
+        assert!(keys.contains("x take out"));
+        let long = "A server with a very long name indeed, really".to_string();
+        let name = std::mem::replace(&mut app.servers[2].remarks, long);
+        for width in 20..120 {
+            let keys = fallback::panel_keys(&app, width);
+            assert!(keys.width() <= width, "{width}: {keys}");
+            assert!(keys.to_string().starts_with("  Enter "), "{keys}");
+            assert!(keys.to_string().ends_with("  Esc done"), "{keys}");
+        }
+        app.servers[2].remarks = name;
+        press(&mut app, '1');
+        assert!(app.mode == Mode::Fallback, "it only selects the 1st place");
+        assert!(screen(&mut app, 96, 28)[27].starts_with("  Enter connect  ↑ ↓ choose"));
+
+        // Opened on one that has a place, there is nothing to put
+        app.server_cursor.selected = 2;
+        app.open_fallback();
+        let lines = screen(&mut app, 96, 28);
+        assert!(has(&lines, " › 2nd server    Paris 3 "), "{lines:#?}");
+        assert!(!lines[27].contains("Enter"), "{}", lines[27]);
+    }
+
+    #[test]
+    fn choosing_starts_with_a_question_and_a_server() {
+        let mut app = with_fallback();
+        app.config.general.fallback = false;
+        app.open_fallback();
+        assert!(matches!(app.question, Some((Question::UseFallback, _))));
+        assert!(app.mode == Mode::Normal);
+        let is_whole = |line: &String| line.starts_with("  Use a 2nd") && line.ends_with("key no");
+        assert!(screen(&mut app, 80, 24).iter().any(is_whole));
+        app.question = None;
+
+        app.config.general.fallback = true;
+        app.config.general.fallback_servers.clear();
+        app.open_fallback();
+        assert!(app.mode == Mode::Normal, "the 1st server is selected");
+        let lines = screen(&mut app, 96, 28);
+        assert!(lines[26].contains("Select your 2nd server"), "{lines:#?}");
+    }
+
+    #[test]
+    fn the_server_in_use_is_marked_in_the_order() {
+        let mut app = with_fallback();
+        connect(&mut app, 2, Some(50));
+        let lines = screen(&mut app, 96, 28);
+        let order = "  1 Frankfurt 1 → ● 2 Paris 3 → 3 Amsterdam 2 ";
+        assert!(lines[9].starts_with(order), "{}", lines[9]);
+        let expected =
+            "  Your 2nd server took over from Frankfurt 1. Enter on Frankfurt 1 goes back.";
+        assert_eq!(lines[26], expected);
+
+        app.servers[0].test_failed = true;
+        let expected =
+            "  Your 2nd server took over from Frankfurt 1. p on Frankfurt 1 tests it again.";
+        assert_eq!(screen(&mut app, 96, 28)[26], expected);
+        connect(&mut app, 2, None);
+        let lines = screen(&mut app, 96, 28);
+        let order = "  1 Frankfurt 1 failed → ✗ 2 Paris 3 → 3 Amsterdam 2 ";
+        assert!(lines[9].starts_with(order), "{}", lines[9]);
+        let expected = "  The server does not answer. Your 1st server is next.";
+        assert_eq!(lines[26], expected);
+
+        // Without them, the time when they are missed is the time to offer them
+        app.config.general.fallback = false;
+        assert!(screen(&mut app, 96, 28)[26].contains("F chooses a 2nd and a 3rd server"));
+    }
+
     #[test]
     fn small_windows_keep_name_and_delay() {
         for (width, height) in [(80, 24), (60, 24), (40, 14)] {
@@ -1301,6 +1519,7 @@ mod tests {
             Mode::Actions,
             Mode::Groups,
             Mode::Columns,
+            Mode::Fallback,
             Mode::Log,
         ];
         for tab in [
@@ -1313,6 +1532,8 @@ mod tests {
             for mode in &modes {
                 for (width, height) in [(20, 10), (60, 22), (96, 28), (200, 60)] {
                     let mut app = with_group();
+                    app.config.general.fallback = *mode != Mode::Search;
+                    app.config.general.fallback_servers = vec![app.servers[1].id.clone()];
                     (app.tab, app.mode) = (tab, mode.clone());
                     screen(&mut app, width, height);
                 }

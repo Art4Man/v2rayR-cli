@@ -79,7 +79,9 @@ While connected, you get one notification when 90% of the quota is used, and one
 
 ## When your server disappears
 
-If an update removes the server you used last, `connect` without a server, `reconnect` and autostart use the fastest known server of the same subscription, and tell you which one.
+If an update removes the server you used last, `connect` without a server, `reconnect` and autostart use the fastest known server of the same subscription, and tell you which one. If you chose [fallback servers](reliability.md#fallback-servers), the first of them is used instead.
+
+When an update removes one of your fallback servers, v2rayr tells you, so that you can choose another one.
 
 ## Other fields
 

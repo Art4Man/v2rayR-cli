@@ -54,8 +54,9 @@ fn add_commands(page: &mut String, command: &mut Command) {
         let name = sub.get_bin_name().unwrap_or_default().to_string();
         let about = sub.get_long_about().or(sub.get_about());
         let about = about.map(ToString::to_string).unwrap_or_default();
+        let end = if about.ends_with('.') { "" } else { "." };
         if sub.has_subcommands() {
-            write!(page, "\n## {name}\n\n{about}.\n").unwrap();
+            write!(page, "\n## {name}\n\n{about}{end}\n").unwrap();
             add_commands(page, sub);
             continue;
         }
@@ -64,7 +65,6 @@ fn add_commands(page: &mut String, command: &mut Command) {
         } else {
             "##"
         };
-        let end = if about.ends_with('.') { "" } else { "." };
         let usage = sub.render_usage().to_string().replace("Usage: ", "");
         write!(
             page,
@@ -141,6 +141,7 @@ fn settings_page() -> String {
     page.push_str(
         "\n## Only on the command line\n\n| Key | Default | Description |\n|---|---|---|\n\
          | `routing.routing_mode` | `rule` | What the keys `1`, `2` and `3` change. Values: `rule`, `global`, `direct`. |\n\n\
+         `v2rayr fallback` chooses the fallback servers, see [Fallback servers](../guides/reliability.md#fallback-servers).\n\n\
          Autostart is not stored here but in the operating system, see [Autostart](../guides/reliability.md#start-with-the-computer).\n",
     );
     page

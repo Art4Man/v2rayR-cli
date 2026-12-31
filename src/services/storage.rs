@@ -87,15 +87,19 @@ pub fn remove_servers(ids: &[String]) -> Result<usize> {
     })
 }
 
-/// Removes servers identical to an earlier one and returns their names.
-pub fn dedupe_servers(keep_id: Option<&str>) -> Result<Vec<String>> {
+/// Removes servers identical to an earlier one and returns their names. Those in `keep`, the
+/// most important first, survive under their own id.
+pub fn dedupe_servers(keep: &[String]) -> Result<Vec<String>> {
+    let rank = |server: &ProfileItem| {
+        let place = keep.iter().position(|id| *id == server.id);
+        place.unwrap_or(keep.len())
+    };
     modify_servers(|servers| {
         let mut kept: Vec<ProfileItem> = Vec::with_capacity(servers.len());
         let mut removed = Vec::new();
         for server in servers.drain(..) {
             match kept.iter().position(|k| k.is_duplicate_of(&server)) {
-                // The active server must survive under its own id
-                Some(i) if keep_id == Some(server.id.as_str()) => {
+                Some(i) if rank(&server) < rank(&kept[i]) => {
                     removed.push(kept[i].label());
                     kept[i] = server;
                 }

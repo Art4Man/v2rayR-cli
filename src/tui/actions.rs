@@ -95,6 +95,27 @@ pub fn all(app: &App) -> Vec<Action> {
             "Show a QR code for a phone",
             &format!("v2rayr export {id} --qr"),
         );
+        let is_first = app.config.general.active_server_id.as_ref() == Some(&server.id);
+        let (text, shell) = match app.place_of(&server.id) {
+            _ if is_first => (
+                "Fallback: choose backups, your 2nd and 3rd server",
+                String::new(),
+            ),
+            None => (
+                "Fallback: make it a backup, your 2nd or 3rd server",
+                format!("add {id}"),
+            ),
+            Some(_) => (
+                "Fallback: change its place as a backup, or take it out",
+                format!("rm {id}"),
+            ),
+        };
+        add(
+            &section,
+            key('F'),
+            text,
+            format!("v2rayr fallback {shell}").trim(),
+        );
         add(
             &section,
             key('n'),

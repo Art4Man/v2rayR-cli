@@ -1,12 +1,12 @@
 use crate::cli::app::SubCommands;
-use crate::cli::handlers::server::refuse_in_use;
+use crate::cli::handlers::server::{refuse_in_use, say_how_to_replace};
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::ProfileItem;
 use crate::models::subscription::SubItem;
 use crate::say;
-use crate::services::storage;
 use crate::services::subscription::{self, Route};
+use crate::services::{fallback, storage};
 use crate::utils::fail::Fail;
 use crate::utils::fields;
 use crate::utils::text::{format_bytes, short_id};
@@ -44,7 +44,7 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
             let (id, name) = (short_id(&sub.id), &sub.remarks);
             storage::add_subscription(sub.clone())?;
             say!("Subscription added: {} ({})", name, id);
-            let count = subscription::update_subscription(&sub, Route::Direct)
+            let update = subscription::update_subscription(&sub, Route::Direct)
                 .await
                 .map_err(|e| {
                     Fail::new(
@@ -57,17 +57,26 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                         &format!("v2rayr sub update {}", id),
                     )
                 })?;
+            let count = update.servers;
             say!("{} servers. Connect with: v2rayr connect --fastest", count);
             output::result(json!({ "id": sub.id, "name": name, "servers": count }));
         }
 
         SubCommands::Rm { sub: query } => {
             let sub = storage::find_subscription(&query)?;
-            let mut servers = storage::load_servers()?;
-            servers.retain(|s| s.subscription_id.as_ref() == Some(&sub.id));
-            refuse_in_use(&servers)?;
+            let (general, stored) = (storage::load_config()?.general, storage::load_servers()?);
+            let is_in_sub = |s: &ProfileItem| s.subscription_id.as_ref() == Some(&sub.id);
+            let servers = stored.iter().filter(|s| is_in_sub(s)).cloned();
+            refuse_in_use(&servers.collect::<Vec<_>>())?;
             storage::remove_subscription(&sub.id)?;
-            say!("Subscription removed: {} (and its servers)", sub.remarks);
+            let also = fallback::places(&general, &stored, is_in_sub);
+            let also = also.map(|places| format!(", also {places}"));
+            say!(
+                "Subscription removed: {} (and its servers{})",
+                sub.remarks,
+                also.unwrap_or_default()
+            );
+            say_how_to_replace(&general, &stored, is_in_sub);
         }
 
         SubCommands::Set {
@@ -120,11 +129,17 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
                 results.push(json!({
                     "id": sub.id,
                     "name": sub.remarks,
-                    "servers": result.as_ref().ok(),
+                    "servers": result.as_ref().ok().map(|update| update.servers),
                     "error": result.as_ref().err().map(|e| format!("{:#}", e)),
                 }));
                 match result {
-                    Ok(count) => say!("Updated '{}': {} servers", sub.remarks, count),
+                    Ok(update) => {
+                        say!("Updated '{}': {} servers", sub.remarks, update.servers);
+                        if let Some(warning) = update.warning() {
+                            let hint = "Choose another one with: v2rayr fallback add <server>";
+                            eprintln!("Warning: {}. {}", warning, hint);
+                        }
+                    }
                     Err(e) => {
                         failed += 1;
                         let text = format!("Failed to update '{}': {:#}", sub.remarks, e);
