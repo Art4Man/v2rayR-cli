@@ -398,7 +398,7 @@ pub fn find_ports(
         .chain((1024..first).rev())
         .filter(|port| !known.contains(port) && is_free(port));
     let mut find = |old: Option<u16>| {
-        let port = old.filter(&is_free).or_else(|| others.next());
+        let port = old.filter(is_free).or_else(|| others.next());
         port.context("There is no free local port")
     };
     if config.routing.routing_mode != RoutingMode::Direct {
