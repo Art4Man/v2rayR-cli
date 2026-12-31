@@ -1143,7 +1143,8 @@ fn test_fallback_servers_are_chosen_in_an_order() {
     assert!(text.contains("'First' is your 1st server already"));
     assert!(text.ends_with("Fallback servers: on\n1st: First\n2nd: Second\n3rd: Third\n"));
     let warnings = String::from_utf8_lossy(&output.stderr);
-    assert!(warnings.contains("'Second' was not tested"), "{warnings}");
+    // One warning for all of them on a computer without internet, or one for each
+    assert!(warnings.contains("not tested"), "{warnings}");
     let table = ok(&home, &["server", "list"]);
     assert!(["Place", "1st", "2nd", "3rd"]
         .iter()
