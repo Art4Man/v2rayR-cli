@@ -1,105 +1,42 @@
-"""Only for the experiment: when does Windows run out of ports, and what happens then?"""
-import collections, socket, subprocess, threading, time
+"""Only for the experiment: does Windows count its ports up for all programs together?"""
+import multiprocessing, socket, subprocess, sys, time
 
 
-def show(*command):
-    print("$", " ".join(command))
-    print(subprocess.run(command, capture_output=True, text=True).stdout.strip(), flush=True)
+def take(number, start, out):
+    found = []
+    while time.time() < start:
+        pass
+    for _ in range(4000):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            found.append((time.perf_counter_ns(), s.getsockname()[1]))
+    out.put((number, found))
 
 
-show("netsh", "int", "ipv4", "show", "dynamicport", "tcp")
-show("netsh", "int", "ipv4", "show", "excludedportrange", "protocol=tcp")
-show("netsh", "int", "ipv4", "show", "excludedportrange", "protocol=udp")
-
-server = socket.create_server(("127.0.0.1", 20001), backlog=8192)
-kept = []
-
-
-def serve():
-    while True:
-        client = server.accept()[0]
-        kept.append(client)
-
-
-threading.Thread(target=serve, daemon=True).start()
-
-
-def bound():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def go_to(port):
-    """Moves the system's counter on until it is shortly before this port."""
-    n = 0
-    while not port - 12 <= bound() < port:
-        n += 1
-        if n > 40000:
-            return f"never reached {port}"
-    return f"{n} ports later"
+def main():
+    out = multiprocessing.Queue()
+    start = time.time() + 2
+    workers = [multiprocessing.Process(target=take, args=(n, start, out)) for n in range(4)]
+    for w in workers: w.start()
+    results = dict(out.get() for _ in workers)
+    for w in workers: w.join()
+    for n in sorted(results): print("program", n, "got", [p for _, p in results[n][1000:1024]])
+    everything = sorted((at, port, n) for n, found in results.items() for at, port in found)
+    print("all in the order of time:", [(n, p) for _, p, n in everything[6000:6040]])
+    last, soon, near = {}, 0, []
+    for i, (at, port, n) in enumerate(everything):
+        if port in last and last[port][2] != n:
+            gap = (at - last[port][0]) / 1e6
+            if gap < 300: soon += 1; near.append(gap)
+        last[port] = (at, i, n)
+    near.sort()
+    print(f"{len(everything)} ports, {soon} times a program got a port that another one had less than 300 ms before",
+          f"(half of them after {near[len(near) // 2]:.1f} ms)" if near else "")
+    # UDP ports in use, and whether they stand in a row
+    lines = subprocess.run(["netstat", "-ano", "-p", "udp"], capture_output=True, text=True).stdout.splitlines()
+    used = sorted({int(l.split()[1].rsplit(":", 1)[1]) for l in lines if l.strip().startswith("UDP")})
+    print("UDP ports in use:", used)
 
 
-def connect(count, keep=None):
-    errors, ports = collections.Counter(), []
-    for _ in range(count):
-        s = socket.socket()
-        try:
-            s.connect(("127.0.0.1", 20001))
-            ports.append(s.getsockname()[1])
-        except OSError as e:
-            errors[e.winerror] += 1
-        if keep is None:
-            s.close()
-        else:
-            keep.append(s)
-    return dict(errors), ports
-
-
-def states():
-    out = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True).stdout
-    return dict(collections.Counter(l.split()[3] for l in out.splitlines() if l.strip().startswith("TCP")))
-
-
-print("\n1. A block of listeners on 127.0.0.1, then connections when the counter comes there again")
-listeners = []
-for _ in range(200):
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    s.listen(1)
-    listeners.append(s)
-first = listeners[0].getsockname()[1]
-print("listeners on", first, "to", listeners[-1].getsockname()[1], "|", go_to(first))
-errors, ports = connect(260)
-print("errors:", errors, "| ports", ports[:14], "...", ports[-3:], flush=True)
-for s in listeners:
-    s.close()
-
-print("\n2. The same with a block of open connections")
-open_ones = []
-errors, ports = connect(200, open_ones)
-first = ports[0]
-print("connections from", first, "to", ports[-1], "|", go_to(first))
-errors, ports = connect(260)
-print("errors:", errors, "| ports", ports[:14], "...", ports[-3:], flush=True)
-
-print("\n3. The same with a block of connections closed a moment ago (TIME_WAIT)")
-errors, ports = connect(200)
-first = ports[0]
-print("connections from", first, "to", ports[-1], "|", go_to(first), "|", states())
-errors, ports = connect(260)
-print("errors:", errors, "| ports", ports[:14], "...", ports[-3:], flush=True)
-
-print("\n4. As many connections as possible, one after the other")
-start, total = time.time(), collections.Counter()
-for round in range(60):
-    errors, ports = connect(1000)
-    total.update(errors)
-    if errors or round % 4 == 0:
-        print(f"{time.time() - start:5.1f} s, {round * 1000 + 1000} connections, errors {errors}, last port {ports[-1:]}, {states()}", flush=True)
-    if time.time() - start > 60 or sum(total.values()) > 3000:
-        break
-for _ in range(16):
-    time.sleep(10)
-    errors, ports = connect(200)
-    print(f"{time.time() - start:5.1f} s, 200 connections, errors {errors}, {states()}", flush=True)
+if __name__ == "__main__":
+    main()
