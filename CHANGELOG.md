@@ -27,6 +27,7 @@
 - `v2rayr speed ping --all --real | head -1` could leave them behind as well.
 - Files of tests that were ended by force are deleted at the next start.
 - Closing the window while the terminal app connects no longer leaves half a connection behind. It finishes connecting first.
+- Ctrl+C or a closed window during `v2rayr connect` no longer leaves half a connection behind either. It cancels the new connection, or finishes changing the server.
 
 ## 0.5.2 - 2026-12-25
 

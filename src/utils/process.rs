@@ -295,11 +295,11 @@ pub async fn stoppable<T>(work: impl std::future::Future<Output = T>) -> T {
     }
 }
 
-/// Runs work that would leave half of something behind if Ctrl+C ended it. Returns whether
-/// somebody wanted that meanwhile. What follows needs `stoppable`, because from here on the
-/// signals no longer end this program.
+/// Runs work that would leave half of something behind if Ctrl+C or a closed window ended it.
+/// Returns whether somebody wanted that meanwhile. What follows needs `stoppable`, because from
+/// here on the signals no longer end this program.
 pub async fn undisturbed<T>(work: impl FnOnce() -> T) -> (T, bool) {
-    let mut stop = std::pin::pin!(stop_requested());
+    let mut stop = std::pin::pin!(end_requested());
     // Signals are watched from the first look on
     let _ = tokio::time::timeout(Duration::ZERO, &mut stop).await;
     let result = work();
