@@ -68,11 +68,22 @@ If the system proxy still points to v2rayr although nothing is running, clear it
 v2rayr proxy off
 ```
 
+## The kill switch blocks the internet
+
+That is what the [kill switch](guides/reliability.md#kill-switch) is for: the connection stopped, and nothing may go past it until it is back. `v2rayr status` shows what stopped. Connect to another server, or end the protection:
+
+```sh
+v2rayr disconnect
+```
+
+A restart of the computer ends it as well.
+
 ## TUN mode does not start
 
 - **It needs sing-box:** `v2rayr core install-singbox`.
 - **It needs administrator rights:** on Windows, start the terminal with "Run as administrator". On macOS and Linux, `sudo` must work for your user.
 - **Another VPN is active:** disconnect it, because both change the routes of the computer.
+- **It says `nft`:** the [kill switch](guides/reliability.md#kill-switch) needs the package `nftables` on Linux.
 
 ## A setting has no effect
 

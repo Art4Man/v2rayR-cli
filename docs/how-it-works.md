@@ -20,8 +20,11 @@ flowchart LR
 | Core (`xray` or `sing-box`) | While connected | Accepts local connections, applies the rules, talks to the server |
 | `v2rayr monitor` | While connected | Checks the connection, restarts a crashed core, sends notifications, does the updates you turned on |
 | Second `sing-box` | While TUN mode is on | Catches the traffic of all programs and hands it to the core's SOCKS port |
+| `v2rayr guard` | While TUN mode is on with the [kill switch](guides/reliability.md#kill-switch) | Has the system block what goes past the tunnel, and starts the second `sing-box` again when it stops |
 
-`v2rayr disconnect` ends all of them. They need no administrator rights, except the one for TUN mode.
+`v2rayr disconnect` ends all of them. They need no administrator rights, except the two for TUN mode.
+
+The guard blocks with what the system has for that: nftables on Linux (table `inet v2rayr`), pf on macOS (anchor `com.apple/v2rayr`) and the Windows Filtering Platform. Your own firewall rules stay as they are.
 
 ## Ports
 
