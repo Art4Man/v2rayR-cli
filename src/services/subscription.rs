@@ -548,12 +548,10 @@ mod tests {
                 write!(stream, "HTTP/1.1 {status}\r\n{head}\r\n\r\nbody").unwrap();
             }
         });
-        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed = unused.local_addr().unwrap().port();
-        drop(unused);
 
         let sub = SubItem::new(format!("http://{address}/secret"), "s".into());
-        let routes = [Some(closed), None];
+        // Nobody listens at port 1
+        let routes = [Some(1), None];
         assert_eq!(download(&sub, &sub.url, &routes).await.unwrap().0, "body");
         let error = format!("{:#}", download(&sub, &sub.url, &routes).await.unwrap_err());
         assert!(error.contains("through the proxy: "), "{error}");
