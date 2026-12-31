@@ -76,7 +76,7 @@ That is what the [kill switch](guides/reliability.md#kill-switch) is for: the co
 v2rayr disconnect
 ```
 
-A restart of the computer ends it as well.
+In TUN mode, a restart of the computer ends it as well. The system proxy stays set over a restart, until v2rayr runs again.
 
 ## TUN mode does not start
 

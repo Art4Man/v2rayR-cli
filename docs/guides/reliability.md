@@ -57,7 +57,7 @@ Use TUN mode when nothing at all may get out.
 
 - v2rayr tries again until the connection works, at first at once and later every 10 seconds.
 - Connecting to another server opens no gap. If the new one does not work, everything stays blocked: choose another server or disconnect.
-- `v2rayr disconnect`, or `d`, ends the protection, and so does a restart of the computer. Your programs then use the internet directly.
+- `v2rayr disconnect`, or `d`, ends the protection. Your programs then use the internet directly. In TUN mode, a restart of the computer does the same.
 - A first connection that fails blocks nothing.
 - Sites that your [route](routing.md) sends directly still go directly while the connection works.
 
