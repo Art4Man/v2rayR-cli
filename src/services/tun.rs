@@ -318,9 +318,6 @@ pub fn wait_for_old_card() {
     #[cfg(windows)]
     {
         const LIMIT: Duration = Duration::from_secs(10);
-        if crate::utils::process::explores("usual") {
-            return;
-        }
         let started = Instant::now();
         while has_card([ADDRESS.into(), ADDRESS6.into()]) && started.elapsed() < LIMIT {
             std::thread::sleep(Duration::from_millis(10));

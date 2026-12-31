@@ -1,6 +1,6 @@
 name: Explore
 
-# Only until it is known why a page hangs on Windows now and then, see `explore` in tests/cores.rs
+# Only until it is certain that no page hangs on Windows any more, see `explore` in tests/cores.rs
 on:
   pull_request:
     branches: [master, main]
@@ -14,26 +14,28 @@ env:
 jobs:
   # The same name as in ci.yml, to use the same cache
   checks:
-    name: ${{ matrix.mode }} ${{ matrix.rounds }} ${{ matrix.number }}
-    runs-on: windows-latest
+    name: explore ${{ matrix.system }} ${{ matrix.rounds }} ${{ matrix.number }}
+    runs-on: ${{ matrix.system }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { mode: usual, rounds: guarded, number: 1, trace: true }
-          - { mode: usual, rounds: guarded, number: 2, trace: false }
-          - { mode: usual, rounds: guarded, number: 3, trace: false }
-          - { mode: wait, rounds: guarded, number: 1, trace: true }
-          - { mode: wait, rounds: guarded, number: 2, trace: false }
-          - { mode: wait, rounds: guarded, number: 3, trace: false }
-          - { mode: wait, rounds: guarded, number: 4, trace: false }
-          - { mode: firm, rounds: guarded, number: 1, trace: false }
-          - { mode: usual, rounds: plain, number: 1, trace: false }
-          - { mode: wait, rounds: plain, number: 1, trace: false }
-          - { mode: wait, rounds: test, number: 1, trace: false }
-          - { mode: wait, rounds: test, number: 2, trace: false }
-          - { mode: wait, rounds: test, number: 3, trace: false }
+          - { system: windows-latest, rounds: test, number: 1 }
+          - { system: windows-latest, rounds: test, number: 2 }
+          - { system: windows-latest, rounds: test, number: 3 }
+          - { system: windows-latest, rounds: test, number: 4 }
+          - { system: windows-latest, rounds: test, number: 5 }
+          - { system: windows-latest, rounds: test, number: 6 }
+          - { system: windows-latest, rounds: test, number: 7 }
+          - { system: windows-latest, rounds: guarded, number: 1 }
+          - { system: windows-latest, rounds: guarded, number: 2 }
+          - { system: windows-latest, rounds: guarded, number: 3 }
+          - { system: windows-latest, rounds: guarded, number: 4 }
+          - { system: windows-latest, rounds: plain, number: 1 }
+          - { system: macos-latest, rounds: test, number: 1 }
+          - { system: macos-latest, rounds: test, number: 2 }
+          - { system: macos-latest, rounds: test, number: 3 }
 
     steps:
       - name: Checkout
@@ -61,7 +63,13 @@ jobs:
         env:
           V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
           V2RAYR_TEST_KILL_SWITCH: "1"
-          V2RAYR_EXPLORE: ${{ matrix.mode }}
+          V2RAYR_EXPLORE: "1"
           V2RAYR_ROUNDS: ${{ matrix.rounds }}
-          V2RAYR_TRACE: ${{ matrix.trace }}
-        run: cargo test --locked --test cores -- --ignored --nocapture this_computer
+        shell: bash
+        run: |
+          for round in 1 2 3 4 5 6; do
+            echo "=== round $round"
+            cargo test --locked --test cores -- --ignored --nocapture this_computer
+            # Windows computers do their rounds themselves
+            if [ "$RUNNER_OS" = Windows ]; then break; fi
+          done

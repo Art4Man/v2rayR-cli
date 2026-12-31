@@ -2411,6 +2411,9 @@ mod kill_switch {
                 std::thread::sleep(Duration::from_millis(50));
             }
             eprintln!("    {way:?} after {:?}", started.elapsed());
+            if way == Way::Tunnel {
+                self.stays_open();
+            }
         }
 
         /// One page is not enough, because Windows still works on the new network card.
@@ -2504,7 +2507,7 @@ mod kill_switch {
                 assert!(!self.app(&["connect", "broken"]).status.success());
                 self.stays_blocked();
                 self.ok(&["connect", "one"]);
-                assert_eq!((self.visit)(), Way::Tunnel);
+                self.stays_open();
 
                 now(GUARD_KILLED);
                 let good = std::fs::read(&config).unwrap();
@@ -2522,9 +2525,9 @@ mod kill_switch {
                 now("another server in place");
                 self.ok(&["config", "set", "general.persist_tunnel", "true"]);
                 self.ok(&["connect", "two"]);
-                assert_eq!((self.visit)(), Way::Tunnel);
+                self.stays_open();
                 assert!(self.ok(&["connect", "one"]).contains("stayed on"));
-                assert_eq!((self.visit)(), Way::Tunnel);
+                self.stays_open();
             });
             let (visits, leaks) = (visits.into_inner(), leaks.into_inner().unwrap());
             assert!(visits > 100, "only {visits} visits");
@@ -3134,6 +3137,8 @@ mod kill_switch {
                 }
             });
             eprintln!("=== {round} rounds, {failed} FAILED, {hung} HANG, {past} pages PAST");
+            let now = Utc::now();
+            what_was_dropped(computer.env, now - TimeDelta::seconds(60), now);
             if let Some(trace) = trace {
                 trace.stop(&windows);
             }

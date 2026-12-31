@@ -216,11 +216,7 @@ pub fn generate_tun(
 
     Ok(json!({
         "log": {
-            // Only for the experiment in tests/cores.rs. Goes away with it
-            "level": match std::env::var_os("V2RAYR_EXPLORE") {
-                Some(_) => "debug",
-                None => "warn",
-            },
+            "level": "warn",
             "timestamp": true,
             "output": paths::log_dir().join("tun.log")
         },

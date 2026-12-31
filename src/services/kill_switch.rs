@@ -574,7 +574,7 @@ mod platform {
             for old in &self.filters {
                 wfp::delete_filter(&change, *old)?;
             }
-            let mut filters = match programs.is_empty() || !process::explores("firm") {
+            let mut filters = match programs.is_empty() {
                 true => Vec::new(),
                 false => let_tunnel_in(engine, self.group)?,
             };
@@ -604,10 +604,9 @@ mod platform {
         Ok(engine)
     }
 
-    /// Every connection of a program comes back out of the tunnel, as if its other end had made it
-    /// to sing-box. Windows Firewall drops what comes in at a network card that is new to it, until
-    /// it has looked at the network, and the program would hang for seconds. No firewall overrules
-    /// these filters, which `wfp` cannot make.
+    /// sing-box turns every connection around: it comes back out of the tunnel, like a new one from
+    /// outside. Windows Firewall drops those until it knows the network of the new card, and programs
+    /// would hang for seconds. Firewalls cannot overrule these filters, which `wfp` cannot make.
     fn let_tunnel_in(engine: HANDLE, group: Guid) -> std::io::Result<Vec<u64>> {
         use windows::*;
         let mut name: Vec<u16> = NAME.encode_utf16().chain([0]).collect();

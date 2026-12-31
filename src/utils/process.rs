@@ -9,12 +9,6 @@ pub struct Running {
     pub pid: u32,
 }
 
-/// Only for the experiment in tests/cores.rs. Goes away with it.
-#[cfg(windows)]
-pub fn explores(what: &str) -> bool {
-    std::env::var("V2RAYR_EXPLORE").is_ok_and(|v| v == what)
-}
-
 /// Path of this program, also after an update replaced its file.
 pub fn current_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("Cannot locate the v2rayr binary")?;
