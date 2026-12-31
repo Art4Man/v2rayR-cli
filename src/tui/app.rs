@@ -37,8 +37,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Notify;
 
 const TICK: Duration = Duration::from_millis(100);
-/// Longer than a core needs to start. Another program may hold the lock for connections.
-const FINISH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longer than TUN and a core need to start. Another program may hold the lock for connections.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(3);
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -425,7 +425,11 @@ pub async fn run() -> Result<()> {
             name
         );
     } else if let Some(blocked) = app.blocked {
-        println!("{}. Turn it off with: v2rayr disconnect", blocked);
+        let _ = writeln!(
+            std::io::stdout(),
+            "{}. Turn it off with: v2rayr disconnect",
+            blocked
+        );
     }
     match result {
         Some(result) if restored.is_ok() => result,

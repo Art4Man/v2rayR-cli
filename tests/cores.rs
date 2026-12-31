@@ -2812,6 +2812,51 @@ mod kill_switch {
         });
     }
 
+    /// Nobody is there to try again, and until somebody does, everything would stay blocked.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs the cores, and root"]
+    fn a_window_that_closes_while_connecting_leaves_nothing_half_done() {
+        let test = "a_window_that_closes_while_connecting_leaves_nothing_half_done";
+        at_home(test, |computer, network| {
+            // Another program holds the connection until the window is gone
+            let close_early = |args: &[&str], keys: &str| {
+                let lock = std::fs::File::create(computer.env.file(".connection.lock")).unwrap();
+                lock.lock().unwrap();
+                let mut app = computer.env.command(args);
+                let mut window = inside(&network.home, || window::Window::open(&mut app));
+                if !keys.is_empty() {
+                    window.wait_until(|screen| screen.contains("broken"));
+                    window.press(keys);
+                }
+                window.wait_until(|screen| screen.contains("Connecting"));
+                let pause = || std::thread::sleep(Duration::from_millis(500));
+                pause();
+                std::thread::scope(|threads| {
+                    threads.spawn(|| {
+                        pause();
+                        drop(lock);
+                    });
+                    window.close();
+                });
+            };
+            computer.connect();
+            let (in_the_app, in_the_shell) = (&[][..], &["connect", "one"][..]);
+            for (args, keys, server) in [(in_the_app, "/two\r\r", 1), (in_the_shell, "", 0)] {
+                close_early(args, keys);
+                let status = computer.status();
+                assert_eq!(status["state"], "connected", "{status}");
+                assert_eq!(status["monitored"], true, "{status}");
+                assert_eq!(network.visit(), Some(SERVERS[server].into()), "{status}");
+            }
+
+            // There is nothing to go back to
+            computer.ok(&["disconnect"]);
+            close_early(&["connect", "one"], "");
+            assert_eq!(computer.status()["state"], "disconnected");
+        });
+    }
+
     /// The same with the routes and the firewall of the system itself.
     #[test]
     #[ignore = "needs the cores, and takes this computer off the internet"]
