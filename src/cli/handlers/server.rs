@@ -243,7 +243,8 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
         ServerCommands::Select { server } => {
             let server = find(&server)?;
             storage::modify_config(|config| {
-                fallback::make_first(&mut config.general, &server.id);
+                let servers = storage::load_servers()?;
+                fallback::make_first(&mut config.general, &servers, &server.id);
                 Ok(())
             })?;
             say!("Active server set to: {}", server.label());

@@ -67,8 +67,8 @@ pub fn names(servers: &[(usize, &ProfileItem)]) -> Option<String> {
 }
 
 /// Makes this server the 1st. When it was one of the others, the old 1st gets its place, so
-/// that none of the chosen servers is lost.
-pub fn make_first(general: &mut GeneralConfig, id: &str) {
+/// that none of the chosen servers is lost. One that was deleted since gets none.
+pub fn make_first(general: &mut GeneralConfig, servers: &[ProfileItem], id: &str) {
     let old = general.active_server_id.replace(id.to_string());
     let others = &mut general.fallback_servers;
     let Some(place) = others.iter().position(|other| other == id) else {
@@ -78,7 +78,8 @@ pub fn make_first(general: &mut GeneralConfig, id: &str) {
     if !general.fallback {
         return;
     }
-    match old.filter(|old| old != id && !others.contains(old)) {
+    let exists = |id: &String| servers.iter().any(|server| server.id == *id);
+    match old.filter(|old| old != id && exists(old) && !others.contains(old)) {
         Some(old) => others[place] = old,
         None => {
             others.remove(place);
@@ -384,25 +385,31 @@ mod tests {
 
     #[test]
     fn a_new_first_server_changes_places_with_the_old_one() {
+        let servers = servers();
         let mut general = general(Some("a"), &["b", "c"]);
-        make_first(&mut general, "c");
+        make_first(&mut general, &servers, "c");
         assert_eq!(places(&general), ["1c", "2b", "3a"]);
-        make_first(&mut general, "a");
+        make_first(&mut general, &servers, "a");
         assert_eq!(places(&general), ["1a", "2b", "3c"]);
         // One that was not chosen only takes the 1st place
-        make_first(&mut general, "d");
+        make_first(&mut general, &servers, "d");
         assert_eq!(places(&general), ["1d", "2b", "3c"]);
-        make_first(&mut general, "d");
+        make_first(&mut general, &servers, "d");
         assert_eq!(places(&general), ["1d", "2b", "3c"]);
 
         general.fallback = false;
-        make_first(&mut general, "b");
+        make_first(&mut general, &servers, "b");
         assert_eq!(general.fallback_servers, ["b", "c"], "kept for later");
         assert_eq!(places(&general), ["1b", "2c"]);
         // The 1st one stands in the list since then
         general.fallback = true;
-        make_first(&mut general, "c");
+        make_first(&mut general, &servers, "c");
         assert_eq!(places(&general), ["1c", "2b"]);
+        // A server that was deleted does not come back into the list
+        general.active_server_id = Some("gone".to_string());
+        make_first(&mut general, &servers, "b");
+        assert!(general.fallback_servers.is_empty());
+        assert_eq!(places(&general), ["1b"]);
     }
 
     #[test]

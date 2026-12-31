@@ -304,6 +304,7 @@ pub fn switch_server(
         app_logger::warn("route", warning);
     }
     let old = storage::load_config()?.general;
+    let servers = storage::load_servers()?;
     let change_first = |change: &dyn Fn(&mut GeneralConfig)| match new.instead_of {
         Some(_) => Ok(()),
         None => storage::modify_config(|c| {
@@ -318,7 +319,7 @@ pub fn switch_server(
     let started = write_config(&new.config_path, &core_config)
         // Before the new process appears, because the TUI then looks at these
         .and_then(|_| new.save())
-        .and_then(|_| change_first(&|g| fallback::make_first(g, &new.server_id)))
+        .and_then(|_| change_first(&|g| fallback::make_first(g, &servers, &new.server_id)))
         .and_then(|_| start_core(&new));
     if let Err(e) = started {
         process::stop(&paths::pid_file())?;

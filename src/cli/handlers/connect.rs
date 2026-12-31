@@ -552,7 +552,7 @@ async fn connect(
     let session = manager::connect(profile, config, instead_of)?;
     let general = storage::modify_config(|c| {
         if is_first {
-            fallback::make_first(&mut c.general, &profile.id);
+            fallback::make_first(&mut c.general, &storage::load_servers()?, &profile.id);
         }
         Ok(c.general.clone())
     })?;
@@ -612,7 +612,7 @@ async fn wait_for_other(session: &SessionInfo) -> Option<SessionInfo> {
         if Health::load().is_some_and(|h| h.delay_ms.is_some()) {
             return Some(current);
         }
-        if Problem::load().is_some_and(|p| p.message == monitor::NONE_ANSWERS) {
+        if Problem::load().is_some_and(|p| p.code == monitor::NONE_ANSWERS) {
             break;
         }
     }

@@ -1236,6 +1236,27 @@ fn servers_that_are_down_from_the_start_are_left_out() {
 
 #[test]
 #[ignore = "needs the cores"]
+fn connecting_ends_once_no_server_answers() {
+    let mut env = Env::new();
+    let (_, silent) = start_chosen(&mut env);
+    env.ok(&["fallback", "set", "second"]);
+    for is_silent in &silent {
+        is_silent.store(true, Ordering::Relaxed);
+    }
+    let started = Instant::now();
+    let output = env.run(&["connect", "first"]);
+    let needed = started.elapsed();
+    let shown = text(&output);
+    assert_eq!(output.status.code(), Some(4), "{shown}");
+    assert!(shown.contains("Trying your other servers"), "{shown}");
+    assert!(
+        needed < Duration::from_secs(50),
+        "waited in vain: {needed:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the cores"]
 fn a_core_that_keeps_stopping_moves_to_the_next_server() {
     let mut env = Env::new();
     let (http, _) = start_chosen(&mut env);

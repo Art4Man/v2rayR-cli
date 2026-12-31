@@ -54,8 +54,8 @@ const SEARCH_PAUSE: Duration = Duration::from_secs(10);
 const MAX_SEARCH_PAUSE: Duration = Duration::from_secs(300);
 /// The same for the few servers that the user chose
 const MAX_FALLBACK_PAUSE: Duration = Duration::from_secs(60);
-/// The problem once all servers that the user chose were tested
-pub const NONE_ANSWERS: &str = "None of your servers answers. Trying them again";
+/// Code of the problem once all servers that the user chose were tested
+pub const NONE_ANSWERS: &str = "none_answers";
 
 /// Latest result of the monitor, for programs that only want to look.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -451,7 +451,10 @@ impl Search {
         let first = fallback::first_working(&servers, &session.config).await;
         self.chosen.begin(MAX_FALLBACK_PAUSE);
         let Some((index, delay)) = first? else {
-            Problem::save("no_answer", NONE_ANSWERS);
+            Problem::save(
+                NONE_ANSWERS,
+                "None of your servers answers. Trying them again",
+            );
             return Ok(None);
         };
         let (place, server) = others.swap_remove(index);

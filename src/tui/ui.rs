@@ -538,9 +538,6 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
     if app.question.is_some() {
         return keys(&[("y", "yes"), ("any other key", "cancel")], width);
     }
-    if app.mode == Mode::Fallback {
-        return fallback::panel_keys(app, width);
-    }
     let group = app.group().filter(|_| !app.is_compact);
     let fastest = match group {
         Some(group) => format!("fastest of {}", fit(&group.name, 14)),
@@ -614,7 +611,8 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("r", "the usual ones"),
             ("Esc", "done"),
         ],
-        (Mode::Qr(..) | Mode::Fallback, _) => &[("any key", "close")],
+        (Mode::Fallback, _) => return fallback::panel_keys(app, width),
+        (Mode::Qr(..), _) => &[("any key", "close")],
         (Mode::Normal, Tab::Servers) if app.phase() == Phase::NoTraffic => match app.is_compact {
             true => &[
                 ("f", "find a server"),

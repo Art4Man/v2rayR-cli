@@ -2462,7 +2462,11 @@ impl App {
                 self.monitored = monitor::is_running();
                 self.attach(Some(server.id.clone()), session.core, session.pid);
                 if self.stood_in_for().is_none() {
-                    self.modify_config(|c| fallback::make_first(&mut c.general, &server.id));
+                    let result = self.modify_config_or_fail(|c| {
+                        fallback::make_first(&mut c.general, &storage::load_servers()?, &server.id);
+                        Ok(())
+                    });
+                    self.check(result);
                 }
                 app_logger::info("connect", &format!("Using '{}'", server.label()));
                 if session.warnings.is_empty() {
