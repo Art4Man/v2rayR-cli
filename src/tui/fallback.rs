@@ -184,8 +184,8 @@ impl App {
     /// Whether the running connection has to be made again to use the chosen servers.
     pub fn is_fallback_unknown(&self) -> bool {
         let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
-        let (general, subs) = (&self.config.general, &self.subscriptions);
-        session.is_some_and(|s| fallback::needs_reconnect(s, general, &self.servers, subs))
+        let general = &self.config.general;
+        session.is_some_and(|s| fallback::needs_reconnect(s, general, &self.servers))
     }
 
     fn change_place(&mut self, place: usize, servers: &[ProfileItem]) -> bool {

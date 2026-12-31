@@ -116,14 +116,15 @@ impl Plan {
         }
     }
 
-    /// Hosts the core itself has to reach directly.
+    /// Hosts the core itself has to reach directly, in small letters, as sing-box wants them.
     pub fn server_addresses(&self) -> Vec<String> {
         let targets = self.targets.iter().flat_map(|t| &t.nodes);
         let mut hosts: Vec<String> = self
             .nodes
             .iter()
             .chain(targets)
-            .map(|n| n.via.as_ref().unwrap_or(&n.profile).address.clone())
+            .map(|n| n.via.as_ref().unwrap_or(&n.profile))
+            .map(|server| server.address.to_lowercase())
             .collect();
         hosts.sort();
         hosts.dedup();

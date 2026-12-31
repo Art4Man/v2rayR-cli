@@ -1,6 +1,7 @@
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::CoreType;
 use crate::models::routing::RoutingRuleset;
+use crate::services::tun;
 use crate::utils::paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -41,10 +42,9 @@ pub struct SessionInfo {
     /// The 1st server, while a fallback server is used because that one does not answer
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead_of: Option<Replaced>,
-    /// Names of servers that TUN looks up directly, all others go through the proxy. `None` when
-    /// an older version made the connection, whose monitor has no fallback servers
+    /// Whether its monitor knows fallback servers. Not when an older version connected
     #[serde(default)]
-    pub tun_names: Option<Vec<String>>,
+    pub has_fallback: bool,
 }
 
 /// A server that another one stands in for.
@@ -84,6 +84,24 @@ impl SessionInfo {
         own.or(self.socks_port).filter(|_| self.can_check)
     }
 
+    /// Whether programs must not go past this connection while it is down.
+    pub fn has_kill_switch(&self) -> bool {
+        self.config.general.kill_switch
+    }
+
+    /// What the kill switch means for people while the connection is down.
+    pub fn blocked(&self) -> &'static str {
+        match self.tun {
+            true => "The kill switch blocks the internet until the connection works again",
+            false => "The kill switch blocks programs with the system proxy until the connection works again",
+        }
+    }
+
+    /// Whether the kill switch blocks everything because TUN is down.
+    pub fn waits_for_tun(&self) -> bool {
+        self.tun && self.has_kill_switch() && !tun::is_open()
+    }
+
     /// Whether the stored settings changed since, so that only a reconnect applies them.
     pub fn is_outdated(&self, config: &AppConfig, rulesets: &[RoutingRuleset]) -> bool {
         !self.settings.is_null() && self.settings != settings(config, rulesets)
@@ -114,6 +132,10 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
     // Left out, so that connections of older versions do not look outdated
     if let Some(general) = json["general"].as_object_mut() {
         general.retain(|key, _| !key.starts_with("fallback"));
+        general.remove("persist_tunnel");
+        if !config.general.kill_switch {
+            general.remove("kill_switch");
+        }
     }
     if config.routing.routing_mode == RoutingMode::Rule {
         let active = rulesets
@@ -156,6 +178,22 @@ mod tests {
         assert_eq!(session.check_port(), Some(2));
         session.can_check = false;
         assert_eq!(session.check_port(), None);
+    }
+
+    #[test]
+    fn only_settings_of_the_connection_ask_for_a_new_one() {
+        let mut config = AppConfig::default();
+        let before = settings(&config, &[]);
+        // Applies to the next switch, and connections of older versions do not know it
+        config.general.persist_tunnel = true;
+        assert_eq!(settings(&config, &[]), before);
+        assert!(!before.to_string().contains("persist_tunnel"));
+        assert!(!before.to_string().contains("kill_switch"));
+        config.general.kill_switch = true;
+        assert_ne!(settings(&config, &[]), before);
+        config.general.kill_switch = false;
+        config.general.tun_mode = true;
+        assert_ne!(settings(&config, &[]), before);
     }
 
     #[test]

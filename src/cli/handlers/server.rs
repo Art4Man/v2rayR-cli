@@ -1,12 +1,13 @@
 use crate::cli::app::{ProtocolArg, ServerCommands};
 use crate::cli::output;
 use crate::core::session::SessionInfo;
-use crate::core::{manager, plan, singbox_config_gen};
+use crate::core::singbox_config_gen::Servers;
+use crate::core::{manager, plan};
 use crate::models::app_config::{GeneralConfig, OutputFormat};
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
 use crate::services::speed_test::{Failure, TestResult};
-use crate::services::{config_parser, fallback, speed_test, storage, traffic, tun};
+use crate::services::{config_parser, fallback, speed_test, storage, traffic};
 use crate::utils::fail::Fail;
 use crate::utils::text::{self, printable};
 use crate::utils::{fields, process};
@@ -234,11 +235,10 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
             let mut config = storage::load_config()?;
             let plan = plan::build(&server, &config)?;
             let for_tun = tun || config.general.tun_mode;
-            manager::find_ports(&plan, &mut config, for_tun)?;
+            manager::find_ports(&plan, &mut config, for_tun, &Default::default())?;
             output::print_json(&if tun {
                 manager::find_binary(plan.core, &config)?;
-                let cores = manager::binaries(&config);
-                singbox_config_gen::generate_tun(&plan, &config, &cores, tun::ipv6())?
+                manager::generate_tun(&plan, &config, Servers::Inside)?
             } else {
                 manager::build_config(&plan, &config)?
             });

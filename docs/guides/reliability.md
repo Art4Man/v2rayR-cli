@@ -8,7 +8,7 @@ A connection keeps running after you close the terminal. A small background proc
 - Tests again at once when a test fails. Reports a problem only when the server has not answered for 15 seconds, because a single test often fails.
 - Tells your network and the server apart: when this computer is offline, nothing is changed.
 - Moves to another server when the connected one stops answering, if you [want that](#when-a-server-stops-answering).
-- Restarts the core when it crashes. If that fails, it clears the system proxy and tells you.
+- Restarts the core when it crashes. If that fails, it clears the system proxy and tells you. With the [kill switch](#kill-switch) it goes on trying instead.
 - Runs the automatic updates you turned on.
 
 You get a desktop notification when the connection works, when it stops, and when it is back. On Linux this needs `notify-send` (package `libnotify`). To turn them off:
@@ -62,7 +62,7 @@ Write a name in full, in quotes when it contains spaces, or use the number from 
 What happens when the 1st server stops answering:
 
 - The monitor notices it within a minute while you use the connection, and tests your other servers all at once. The first one in your order that works takes over a few seconds later, even if one behind it is faster.
-- Ports, system proxy and TUN mode stay as they are, so your programs just go on. Only downloads that were running break off.
+- Ports, system proxy and TUN mode stay as they are, so your programs just go on. Only downloads that were running break off. [Persist tunnel](proxy-modes.md#switch-servers-without-a-gap) does the same when you switch by hand.
 - You get a notification. The top bar and `v2rayr status` name the server in use, and `status` also the one it stands in for.
 - v2rayr stays there while this server works, because every change breaks running downloads. If it stops answering as well, your 1st server is asked first again.
 - If none of them answers, all are tried again: at first after 10 seconds, later once a minute.
@@ -73,9 +73,8 @@ Good to know:
 
 - Connecting to your 2nd or 3rd server by hand makes it the 1st one, and the old 1st gets its place.
 - There is room for eight servers behind the 1st. A [group](servers.md#groups) can be one of them: `v2rayr fallback add Europe`. It works as long as one of its servers does.
-- They also help when the core keeps stopping with one server. If it does so with each of them, v2rayr disconnects.
+- They also help when the core keeps stopping with one server. If it does so with each of them, v2rayr disconnects. With the [kill switch](#kill-switch) it goes on trying all of them instead.
 - When a subscription no longer offers one of them, v2rayr tells you.
-- In TUN mode, v2rayr may ask to reconnect after you choose a server, because TUN has to know its address before.
 - A complete custom configuration cannot take over, because nothing can test it. For the same reason, no other server takes over from it.
 
 ### Any working server
@@ -88,6 +87,42 @@ The monitor tests all other servers, those of the same subscription first, and m
 
 > [!NOTE]
 > This is off by default, because the new server may be in another country.
+
+## Kill switch
+
+When a connection stops, your programs normally go on without it. They use the internet directly, and sites see your own address. The kill switch blocks them instead, and v2rayr brings the connection back:
+
+```sh
+v2rayr config set general.kill_switch true
+v2rayr reconnect
+```
+
+Or turn on **Kill switch** in the Settings tab and connect again. It is off by default. What it blocks depends on how your programs use the connection:
+
+| | While the connection is down |
+|---|---|
+| [TUN mode](proxy-modes.md#tun-mode) | Every program is blocked by the firewall of the system |
+| [System proxy](proxy-modes.md#system-proxy) | It stays set, so browsers and most apps load nothing. Programs that ignore the system proxy are not blocked |
+
+Use TUN mode when nothing at all may get out.
+
+- v2rayr tries again until the connection works, at first at once and later every 10 seconds.
+- With [fallback servers](#fallback-servers), the next one takes over, and your programs stay blocked until it works. If none of them does, v2rayr goes on trying all of them.
+- Connecting to another server opens no gap. If the new one does not work, everything stays blocked: choose another server or disconnect.
+- `v2rayr disconnect`, or `d`, ends the protection. Your programs then use the internet directly. In TUN mode, a restart of the computer does the same.
+- A first connection that fails blocks nothing.
+- Sites that your [route](routing.md) sends directly still go directly while the connection works.
+
+In TUN mode you still reach your local network, such as a printer. Logins to this computer over SSH and Windows' Remote Desktop go on as well.
+
+**Limits**
+
+- Linux needs the package `nftables`. Most distributions have it already.
+- With TUN mode it needs sing-box 1.14 or newer: `v2rayr core install-singbox`.
+- In TUN mode, programs that connect computers directly to each other have a harder time. Games may call that a strict NAT.
+- Programs that choose their own way, such as another VPN, are blocked in TUN mode, also while the connection works.
+- On Windows, the block ends when somebody ends the process `v2rayr guard`. The monitor starts it again within a few seconds. WSL and virtual machines are not blocked.
+- On macOS, a router in your local network still gets the names of the sites you open if it looks them up for you. While the connection is down it does not.
 
 ## Start with the computer
 

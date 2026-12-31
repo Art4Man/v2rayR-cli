@@ -9,6 +9,8 @@
 - WireGuard files: `v2rayr import office.conf`, or copy the text and press `Ctrl+V`, or drop the file on the window. The server is called like the file.
 - `v2rayr import` takes files next to links, also several: `v2rayr import *.conf`.
 - WireGuard servers can have a keepalive (`wg_keepalive`).
+- "Persist tunnel" in the Settings tab, or `v2rayr config set general.persist_tunnel true`: switching servers leaves TUN mode and the system proxy on. Programs that use the connection cannot get past it meanwhile, no password is needed, and when the new server does not start, the old one is used again. It is off by default.
+- "Kill switch" in the Settings tab, or `v2rayr config set general.kill_switch true`: when the connection drops, programs are blocked instead of using the internet directly, and v2rayr brings it back by itself. With TUN mode the firewall of the system blocks every program, which needs sing-box 1.14 or newer. Otherwise the system proxy stays set. With fallback servers, the next one takes over meanwhile. Disconnecting ends the protection. It is off by default, and works on Linux, macOS and Windows.
 
 ### Changed
 
@@ -18,6 +20,8 @@
 ### Fixed
 
 - After a crashed core was started again, the terminal app says so instead of "Connected from another window". It no longer says "Connection lost" for a moment when v2rayr changes the server.
+- TUN mode with a server over UDP, such as Hysteria2, TUIC or WireGuard: sometimes no traffic got through after connecting, until the next connect.
+- TUN mode on Windows: connecting to another server sometimes failed with "The object already exists". The network card of the old connection was still there. v2rayr now waits until Windows has removed it.
 - TUN mode starts on Linux systems with IPv6 turned off. It failed with "operation not supported" or "permission denied". The tunnel only has IPv4 there, and blocks IPv6 instead of letting it past. `connect` warns you when another network card still has IPv6.
 
 ## 0.5.2 - 2026-12-25

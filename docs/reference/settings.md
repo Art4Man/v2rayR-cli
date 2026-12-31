@@ -16,6 +16,8 @@ A running connection keeps the settings it was started with until you reconnect.
 |---|---|---|
 | `general.system_proxy_enabled` | `false` | **Use for browsers (system proxy).** Browsers and most apps use the connection. Some programs ignore it. Values: `false`, `true`. |
 | `general.tun_mode` | `false` | **Use for all programs (TUN).** Every program uses the connection. Asks for administrator rights on every connect. Values: `false`, `true`. |
+| `general.persist_tunnel` | `false` | **Persist tunnel.** Switching servers leaves TUN and the system proxy on, so nothing goes past the connection meanwhile. Values: `false`, `true`. |
+| `general.kill_switch` | `false` | **Kill switch.** Blocks programs that use the connection when it drops, and reconnects by itself. Disconnecting ends that. Values: `false`, `true`. |
 | `general.fallback` | `false` | **Fallback servers (2nd, 3rd).** Your 2nd and 3rd server take over when the 1st stops answering. F in the server list chooses them. Values: `false`, `true`. |
 | `general.auto_switch` | `false` | **Switch to any working server.** Takes the fastest of all servers when the connected one and your fallback servers stop answering. May connect you to another country. Values: `false`, `true`. |
 | `routing.active_ruleset` | `default-bypass-cn` | **Route.** Which sites go through the server and which go direct. Enter shows all, and makes your own. |

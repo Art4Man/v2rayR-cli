@@ -109,7 +109,7 @@ fn remove(queries: &[String]) -> Result<()> {
 
 fn show() -> Result<()> {
     let general = storage::load_config()?.general;
-    let (servers, subs) = (storage::load_servers()?, storage::load_subscriptions()?);
+    let servers = storage::load_servers()?;
     let order = fallback::order(&general, &servers);
     let session = manager::get_running_core().and_then(|_| SessionInfo::load());
     let is_used = |server: &ProfileItem| session.as_ref().is_some_and(|s| s.server_id == server.id);
@@ -135,9 +135,9 @@ fn show() -> Result<()> {
         say!("They do not take over from this connection, because nothing can test it");
     } else if session
         .as_ref()
-        .is_some_and(|s| fallback::needs_reconnect(s, &general, &servers, &subs))
+        .is_some_and(|s| fallback::needs_reconnect(s, &general, &servers))
     {
-        say!("The connection does not know all of them yet. Use them with: v2rayr reconnect");
+        say!("An older version made this connection. Use them with: v2rayr reconnect");
     }
 
     let servers: Vec<_> = order
