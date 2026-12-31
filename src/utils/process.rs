@@ -270,22 +270,36 @@ pub async fn stop_requested() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Like `stop_requested`, but on Windows also a closed window, which leaves about 5 seconds to
+/// end. Not for a connection that is followed: a closed window must not disconnect it.
+pub async fn end_requested() {
+    #[cfg(windows)]
+    if let Ok(mut closed) = tokio::signal::windows::ctrl_close() {
+        tokio::select! {
+            _ = stop_requested() => {}
+            _ = closed.recv() => {}
+        }
+        return;
+    }
+    stop_requested().await;
+}
+
 /// Runs work that has its own processes, such as test cores. They are detached, so they
 /// have to be ended here when this program is stopped.
 pub async fn stoppable<T>(work: impl std::future::Future<Output = T>) -> T {
     tokio::select! {
         // First, so that the signal is watched before any core runs
         biased;
-        _ = stop_requested() => std::process::exit(130),
+        _ = end_requested() => std::process::exit(130),
         result = work => result,
     }
 }
 
-/// Runs work that would leave half of something behind if Ctrl+C ended it. Returns whether
-/// somebody wanted that meanwhile. What follows needs `stoppable`, because from here on the
-/// signals no longer end this program.
+/// Runs work that would leave half of something behind if Ctrl+C or a closed window ended it.
+/// Returns whether somebody wanted that meanwhile. What follows needs `stoppable`, because from
+/// here on the signals no longer end this program.
 pub async fn undisturbed<T>(work: impl FnOnce() -> T) -> (T, bool) {
-    let mut stop = std::pin::pin!(stop_requested());
+    let mut stop = std::pin::pin!(end_requested());
     // Signals are watched from the first look on
     let _ = tokio::time::timeout(Duration::ZERO, &mut stop).await;
     let result = work();

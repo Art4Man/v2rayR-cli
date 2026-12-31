@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod window;
+
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,20 +23,26 @@ fn cleanup(home: &str) {
     let _ = std::fs::remove_dir_all(home);
 }
 
-/// Helper: run the v2rayr binary with args using a specific HOME
-fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
+/// Helper: the v2rayr binary with args using a specific HOME
+fn command_with_home(home: &str, args: &[&str]) -> Command {
     let xdg_config_home = format!("{home}/.config");
     let appdata = format!("{home}/AppData/Roaming");
     let localappdata = format!("{home}/AppData/Local");
     let config_dir = format!("{home}/v2rayr-cli-config");
 
-    Command::new(binary_path())
+    let mut command = Command::new(binary_path());
+    command
         .args(args)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", &xdg_config_home)
         .env("APPDATA", &appdata)
         .env("LOCALAPPDATA", &localappdata)
-        .env("V2RAYR_CONFIG_DIR", &config_dir)
+        .env("V2RAYR_CONFIG_DIR", &config_dir);
+    command
+}
+
+fn run_with_home(home: &str, args: &[&str]) -> std::process::Output {
+    command_with_home(home, args)
         .stdin(std::process::Stdio::null())
         .output()
         .expect("Failed to execute binary")
@@ -1222,5 +1231,151 @@ fn test_fallback_servers_survive_changes_of_the_list() {
     assert_eq!(fallback_order(&home), ["1 Own"]);
     let text = ok(&home, &["server", "rm", "Own"]);
     assert_eq!(text, "Server removed: Own, your 1st server\n");
+    cleanup(&home);
+}
+
+/// Files that the tests of servers left behind.
+fn probe_files(home: &str) -> Vec<String> {
+    ["", "/logs"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(format!("{home}/v2rayr-cli-config{dir}")).ok())
+        .flat_map(|files| files.flatten())
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("probe-"))
+        .collect()
+}
+
+#[test]
+fn files_of_an_old_test_are_deleted_at_the_next_start() {
+    let home = create_test_home();
+    std::fs::create_dir_all(format!("{home}/v2rayr-cli-config/logs")).unwrap();
+    for name in ["probe-1.json", "probe-2.json.3.tmp", "logs/probe-1.log"] {
+        std::fs::write(format!("{home}/v2rayr-cli-config/{name}"), "secret").unwrap();
+    }
+    ok(&home, &["status"]);
+    assert_eq!(probe_files(&home), Vec::<String>::new());
+    cleanup(&home);
+}
+
+/// Stands in for a core. A test waits for it until somebody ends the test.
+#[cfg(unix)]
+struct FakeCore {
+    path: String,
+}
+
+#[cfg(unix)]
+impl FakeCore {
+    /// `behavior` is what the shell runs in place of a test core.
+    fn install(home: &str, name: &str, setting: &str, behavior: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let path = format!("{home}/{name}");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *probe-*) echo $$ > \"$0.pid\"; {behavior};; esac\n"
+        );
+        std::fs::write(&path, script).unwrap();
+        let executable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&path, executable).unwrap();
+        ok(home, &["config", "set", setting, &path]);
+        Self { path }
+    }
+
+    fn pid(&self) -> Option<i32> {
+        let pid = std::fs::read_to_string(format!("{}.pid", self.path)).ok()?;
+        pid.trim().parse().ok()
+    }
+
+    fn is_running(&self) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists
+        self.pid()
+            .is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
+    }
+
+    fn wait_until_running(&self) {
+        let started = std::time::Instant::now();
+        while !self.is_running() {
+            assert!(started.elapsed().as_secs() < 20, "no test core");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+/// A core that never gets ready, and one server for it.
+#[cfg(unix)]
+fn install_silent_core(home: &str) -> FakeCore {
+    let id = "a1b2c3d4-e5f6-7890-abcd-ef0123456789";
+    let link = format!("vless://{id}@192.0.2.1:443?security=tls#silent");
+    ok(home, &["import", &link]);
+    // Ends by itself, in case that v2rayr does not do it
+    FakeCore::install(home, "xray", "core.xray_path", "exec sleep 60")
+}
+
+#[test]
+#[cfg(unix)]
+fn a_closed_window_ends_the_test_that_runs_in_it() {
+    for (key, closed) in [("P", true), ("b", true), ("P", false), ("b", false)] {
+        let home = create_test_home();
+        let core = install_silent_core(&home);
+        let mut window = window::Window::open(&mut command_with_home(&home, &[]));
+        window.wait_until(|screen| screen.contains("silent"));
+        window.press(key);
+        window.wait_until(|_| core.is_running());
+        assert!(!probe_files(&home).is_empty());
+
+        let status = match closed {
+            true => window.close(),
+            false => window.kill(),
+        };
+        assert_eq!(status.code(), Some(130), "{key}, closed: {closed}");
+        assert!(!core.is_running(), "{key}, closed: {closed}");
+        assert_eq!(probe_files(&home), Vec::<String>::new());
+        let leave_alternate_screen = "\x1b[?1049l";
+        assert_eq!(window.screen.contains(leave_alternate_screen), !closed);
+        cleanup(&home);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_closed_pipe_ends_the_test_that_writes_to_it() {
+    let home = create_test_home();
+    let core = install_silent_core(&home);
+    // The other core gives up while the first one still runs, which prints a result
+    ok(&home, &["import", "hy2://pass@192.0.2.1:443#fails"]);
+    let failing = "sleep 1; exit 1";
+    let failing = FakeCore::install(&home, "sing-box", "core.singbox_path", failing);
+
+    let mut command = command_with_home(&home, &["speed", "ping", "--all", "--real"]);
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let reader = child.stdout.take();
+    core.wait_until_running();
+    drop(reader);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(failing.pid().is_some() && !core.is_running());
+    assert_eq!(probe_files(&home), Vec::<String>::new());
+    cleanup(&home);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_start_does_not_disturb_the_test_of_another_window() {
+    let home = create_test_home();
+    let core = install_silent_core(&home);
+    let mut command = command_with_home(&home, &["speed", "ping", "--all", "--real"]);
+    let mut child = command.stdout(std::process::Stdio::null()).spawn().unwrap();
+    core.wait_until_running();
+    let files = probe_files(&home);
+    ok(&home, &["status"]);
+    assert_eq!(files.len(), 2);
+    assert_eq!(probe_files(&home), files);
+
+    // SAFETY: kill() has no memory-safety requirements
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(!core.is_running());
+    assert_eq!(probe_files(&home), Vec::<String>::new());
     cleanup(&home);
 }
