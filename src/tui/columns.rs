@@ -53,6 +53,8 @@ const BY_WEIGHT: [Column; 10] = [
 ];
 /// Before the name: cursor, mark and spaces
 const START: usize = 5;
+/// Also before the name while fallback servers are on: the place of the server
+const PLACE: usize = 2;
 const NAME_MIN: usize = 16;
 const NAME_USUAL: usize = 20;
 const NAME_MAX: usize = 48;
@@ -167,6 +169,8 @@ impl Column {
 /// Which columns are shown and how wide they are.
 pub struct Table {
     width: usize,
+    /// Before the name
+    start: usize,
     pub name: usize,
     shown: Vec<(Column, usize)>,
     hidden: Vec<Column>,
@@ -200,7 +204,11 @@ impl Table {
         };
 
         let name_min = name.min(NAME_MIN);
-        let mut room = width.saturating_sub(START + name_min + 2 + 2);
+        let start = match app.config.general.fallback {
+            true => START + PLACE,
+            false => START,
+        };
+        let mut room = width.saturating_sub(start + name_min + 2 + 2);
         let mut shown: Vec<(Column, usize)> = Vec::new();
         let mut hidden = Vec::new();
         for column in BY_WEIGHT.into_iter().filter(|c| wanted.contains(c)) {
@@ -233,6 +241,7 @@ impl Table {
         }
         Self {
             width,
+            start,
             name,
             shown,
             hidden,
@@ -262,7 +271,7 @@ impl Table {
             };
             Span::from(format!("{}{}", column.title(), arrow))
         });
-        let start = Span::from(" ".repeat(START));
+        let start = Span::from(" ".repeat(self.start));
         self.line(vec![start], Span::from(name), cells.collect())
             .dim()
     }
@@ -300,7 +309,7 @@ impl Table {
             }
         }
         spans.extend(texts);
-        let used = START + spans.iter().chain(&numbers).map(Span::width).sum::<usize>();
+        let used = self.start + spans.iter().chain(&numbers).map(Span::width).sum::<usize>();
         spans.push(" ".repeat(self.width.saturating_sub(used + 2)).into());
         spans.extend(numbers);
         spans.push(Span::from("  "));

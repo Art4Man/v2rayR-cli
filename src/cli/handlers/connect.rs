@@ -2,7 +2,7 @@ use crate::cli::app::{AutostartArg, Toggle};
 use crate::cli::handlers::core::print_progress;
 use crate::cli::handlers::logs::{visit_line, NewVisits};
 use crate::cli::output;
-use crate::core::session::SessionInfo;
+use crate::core::session::{Replaced, SessionInfo};
 use crate::core::{manager, plan};
 use crate::models::app_config::AppConfig;
 use crate::models::profile::{ConfigType, CoreType, ProfileItem};
@@ -11,10 +11,11 @@ use crate::services::autostart::Autostart;
 use crate::services::core_updater::Missing;
 use crate::services::monitor::{Health, Problem, State};
 use crate::services::{
-    autostart, core_updater, monitor, speed_test, storage, subscription, system_proxy, traffic, tun,
+    autostart, core_updater, fallback, monitor, speed_test, storage, subscription, system_proxy,
+    traffic, tun,
 };
 use crate::utils::fail::{self, Fail};
-use crate::utils::text::{duration, format_bytes, local_time, printable, truncate};
+use crate::utils::text::{duration, format_bytes, local_time, printable, short_id, truncate};
 use crate::utils::{http, paths, process};
 use anyhow::{anyhow, bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
@@ -46,7 +47,7 @@ pub async fn handle_connect(
     config.general.system_proxy_enabled |= set_system_proxy;
     config.validate()?;
 
-    connect(&profile, &config).await?;
+    connect(&profile, &config, None).await?;
 
     if set_system_proxy && system_proxy::is_active() {
         storage::modify_config(|c| {
@@ -59,7 +60,7 @@ pub async fn handle_connect(
 
 /// Prints the core logs until the connection ends, and ends it when this program is stopped.
 pub async fn follow() -> Result<()> {
-    let Some(session) = SessionInfo::load() else {
+    let Some(mut session) = SessionInfo::load() else {
         return Ok(());
     };
     say!("Showing the sites that are opened. Press Ctrl+C to disconnect");
@@ -76,14 +77,19 @@ pub async fn follow() -> Result<()> {
         if Instant::now() >= next_look {
             next_look = Instant::now() + Duration::from_secs(2);
             monitor::mark_watched();
-            if SessionInfo::load().is_none_or(|s| s.started_at != session.started_at) {
+            let current = SessionInfo::load().filter(|s| s.started_at == session.started_at);
+            let Some(current) = current else {
                 say!("The connection was ended or replaced by another command");
                 return Ok(());
-            }
+            };
             let pid = manager::get_running_core().map(|(_, pid)| pid);
             if pid.is_some() && pid != core_pid {
-                say!("The core was restarted");
+                match current.server_id == session.server_id {
+                    true => say!("The core was restarted"),
+                    false => say!("Switched to '{}'", server_name(&current)),
+                }
                 core_pid = pid;
+                session = current;
             }
             let now_working = Health::load().map(|h| h.delay_ms.is_some());
             if now_working != working && now_working.is_some() {
@@ -106,11 +112,21 @@ pub async fn follow() -> Result<()> {
 
 pub async fn handle_reconnect() -> Result<()> {
     let config = storage::load_config()?;
-    connect(&active_server(&config)?, &config).await
+    let session = manager::get_running_core().and_then(|_| SessionInfo::load());
+    // The 1st server may still be down, so the one that stands in for it stays
+    if let Some(session) = session.filter(|s| s.instead_of.is_some()) {
+        let servers = storage::load_servers()?;
+        if let Some(server) = servers.iter().find(|s| s.id == session.server_id) {
+            let instead_of = fallback::replaced(&config.general, &servers, server);
+            return connect(server, &config, instead_of).await;
+        }
+    }
+    connect(&active_server(&config)?, &config, None).await
 }
 
 pub async fn handle_switch(server: String) -> Result<()> {
-    connect(&storage::find_server(&server)?, &storage::load_config()?).await
+    let (server, config) = (storage::find_server(&server)?, storage::load_config()?);
+    connect(&server, &config, None).await
 }
 
 pub fn handle_disconnect() -> Result<()> {
@@ -134,6 +150,14 @@ fn describe_check(result: &Result<Option<u32>>) -> String {
     }
 }
 
+fn server_name(info: &SessionInfo) -> String {
+    let name = printable(&info.server);
+    match &info.instead_of {
+        Some(first) => format!("{} (instead of {})", name, printable(&first.name)),
+        None => name,
+    }
+}
+
 fn describe_lan(info: &SessionInfo) -> Option<String> {
     match info.lan_port {
         Some(port) => Some(format!("port {} (SOCKS and HTTP, with password)", port)),
@@ -152,6 +176,10 @@ struct Status {
     delay: Option<Result<Option<u32>>>,
     checked_at: Option<i64>,
     outdated: bool,
+    /// The fallback servers for the current one
+    next: Option<String>,
+    /// Whether the 1st server, which another one stands in for, failed its last test
+    first_failed: bool,
     config: AppConfig,
 }
 
@@ -165,15 +193,25 @@ impl Status {
             _ => None,
         };
         let stored = (storage::load_config()?, storage::load_routing_rulesets()?);
+        let (servers, subs) = (storage::load_servers()?, storage::load_subscriptions()?);
+        let general = &stored.0.general;
         Ok(Self {
             state: State::new(
                 running.is_some(),
                 answers,
                 answers == Some(false) && monitor::is_offline(),
             ),
-            outdated: info
+            outdated: info.as_ref().is_some_and(|i| {
+                i.is_outdated(&stored.0, &stored.1)
+                    || fallback::needs_reconnect(i, general, &servers, &subs)
+            }),
+            next: info
                 .as_ref()
-                .is_some_and(|i| i.is_outdated(&stored.0, &stored.1)),
+                .and_then(|i| fallback::names(&fallback::next(general, &servers, i))),
+            first_failed: info
+                .as_ref()
+                .and_then(|i| i.instead_of.as_ref())
+                .is_some_and(|first| servers.iter().any(|s| s.id == first.id && s.test_failed)),
             checked_at: answers.map(|_| chrono::Utc::now().timestamp()),
             running,
             info,
@@ -197,10 +235,15 @@ impl Status {
             let server = storage::find_server(&id).ok()?;
             Some((server.id.clone(), server.label()))
         };
-        let (server_id, server) = info
+        // While its core is started again, a connection still belongs to its server
+        let restarting = (self.state == State::Restarting).then(SessionInfo::load);
+        let restarting = restarting.flatten();
+        let used = info.or(restarting.as_ref());
+        let (server_id, server) = used
             .map(|i| (i.server_id.clone(), i.server.clone()))
             .or_else(active)
             .unzip();
+        let first = used.and_then(|i| i.instead_of.as_ref());
         serde_json::json!({
             "state": self.state,
             "connected": self.running.is_some(),
@@ -217,6 +260,8 @@ impl Status {
             "pid": self.running.map(|r| r.1),
             "server": server,
             "server_id": server_id,
+            "instead_of": first.map(|f| &f.name),
+            "instead_of_id": first.map(|f| &f.id),
             "socks_port": socks_port,
             "http_port": http_port,
             "lan_port": info.and_then(|i| i.lan_port),
@@ -307,7 +352,10 @@ fn print_status(status: &Status) {
         println!("Test:    {}", describe_check(delay));
     }
     if let Some(info) = &status.info {
-        println!("Server:  {}", printable(&info.server));
+        println!("Server:  {}", server_name(info));
+        if let Some(next) = &status.next {
+            println!("If down: {}", printable(next));
+        }
         let seconds = chrono::Utc::now().timestamp() - info.started_at;
         println!("Time:    {}", duration(seconds));
         for (name, port) in [("SOCKS:", info.socks_port), ("HTTP:", info.http_port)] {
@@ -326,6 +374,15 @@ fn print_status(status: &Status) {
     println!("Alerts:  {}", on_off(alerts));
     if status.outdated {
         println!("The settings changed since. Use them with: v2rayr reconnect");
+    }
+    let first = status.info.as_ref().and_then(|i| i.instead_of.as_ref());
+    if let Some(first) = first {
+        let name = printable(&first.name);
+        if status.first_failed {
+            let id = short_id(&first.id);
+            println!("Test whether '{name}' works again: v2rayr speed ping {id} --real");
+        }
+        println!("Go back to '{}' with: v2rayr connect", name);
     }
 }
 
@@ -418,7 +475,7 @@ fn watch_line(info: Option<&SessionInfo>, health: Option<&Health>, running: bool
         return state;
     };
     let seconds = chrono::Utc::now().timestamp() - info.started_at;
-    format!("{}  {}  {}", state, info.server, duration(seconds))
+    format!("{}  {}  {}", state, server_name(info), duration(seconds))
 }
 
 /// The setting is remembered and applied again on every connect.
@@ -483,7 +540,12 @@ pub fn handle_autostart(action: AutostartArg) -> Result<()> {
     Ok(())
 }
 
-async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
+/// `instead_of` is the 1st server when `profile` goes on standing in for it.
+async fn connect(
+    profile: &ProfileItem,
+    config: &AppConfig,
+    instead_of: Option<Replaced>,
+) -> Result<()> {
     let absent = core_updater::absent_cores(config);
     if !absent.is_empty() {
         let stored = storage::load_servers()?;
@@ -500,10 +562,13 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
         install_missing(missing).await?;
     }
     say!("Connecting to '{}'...", profile.label());
-    let session = manager::connect(profile, config)?;
-    storage::modify_config(|c| {
-        c.general.active_server_id = Some(profile.id.clone());
-        Ok(())
+    let is_first = instead_of.is_none();
+    let session = manager::connect(profile, config, instead_of)?;
+    let general = storage::modify_config(|c| {
+        if is_first {
+            fallback::make_first(&mut c.general, &storage::load_servers()?, &profile.id);
+        }
+        Ok(c.general.clone())
     })?;
 
     say!("Connected (PID: {}, Core: {})", session.pid, session.core);
@@ -519,6 +584,12 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
     if config.general.tun_mode {
         say!("  TUN:   on");
     }
+    let servers = storage::load_servers()?;
+    let next = info.as_ref().map(|i| fallback::next(&general, &servers, i));
+    let next = next.and_then(|servers| fallback::names(&servers));
+    if let Some(next) = &next {
+        say!("  If down: {}", next);
+    }
     for warning in session.warnings {
         eprintln!("Warning: {}", output::clean(&warning));
     }
@@ -531,11 +602,54 @@ async fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<()> {
             result = monitor::check(&info, &config.ping).await;
         }
         say!("{}", describe_check(&result));
+        if result.is_err() && next.is_some() && !monitor::is_offline() {
+            say!("Trying your other servers...");
+            if let Some(new) = wait_for_other(&info).await {
+                let name = printable(&new.server);
+                match &new.instead_of {
+                    Some(first) => {
+                        let first = printable(&first.name);
+                        say!("Connected to '{}' instead of '{}'", name, first);
+                    }
+                    None => say!("Connected to '{}'", name),
+                }
+                result = monitor::check(&new, &config.ping).await;
+                say!("{}", describe_check(&result));
+            }
+        }
         let status = Status::new(config, Some(result))?;
         output::result(status.json());
         return status.check();
     }
     Ok(())
+}
+
+/// Waits until the monitor has tried the other servers. `None` when no server answers.
+async fn wait_for_other(session: &SessionInfo) -> Option<SessionInfo> {
+    let started = Instant::now();
+    while monitor::is_running() && started.elapsed().as_secs() < 60 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let current = SessionInfo::load().filter(|s| s.started_at == session.started_at)?;
+        // The old one may also answer at last
+        if Health::load().is_some_and(|h| h.delay_ms.is_some()) {
+            return Some(current);
+        }
+        if Problem::load().is_some_and(|p| p.code == monitor::NONE_ANSWERS) {
+            break;
+        }
+    }
+    None
+}
+
+/// Downloads the cores that these servers need.
+pub async fn install_cores_for(servers: &[ProfileItem], config: &AppConfig) -> Result<()> {
+    let absent = core_updater::absent_cores(config);
+    if absent.is_empty() {
+        return Ok(());
+    }
+    let (stored, subs) = (storage::load_servers()?, storage::load_subscriptions()?);
+    let missing = core_updater::missing_cores(&absent, servers, &stored, &subs, config);
+    install_missing(missing).await
 }
 
 /// Downloads all of them, also when one fails.
@@ -566,14 +680,8 @@ pub async fn find_fastest(sub: Option<String>) -> Result<String> {
         bail!("There are no servers to test");
     }
     let config = storage::load_config()?;
-    let absent = core_updater::absent_cores(&config);
-    if !absent.is_empty() {
-        let stored = storage::load_servers()?;
-        let subs = storage::load_subscriptions()?;
-        let missing = core_updater::missing_cores(&absent, &servers, &stored, &subs, &config);
-        if let Err(e) = install_missing(missing).await {
-            eprintln!("Warning: {:#}", e);
-        }
+    if let Err(e) = install_cores_for(&servers, &config).await {
+        eprintln!("Warning: {:#}", e);
     }
 
     let connection = || SessionInfo::load().map(|s| (s.server_id, s.started_at));
@@ -624,7 +732,7 @@ fn active_server(config: &AppConfig) -> Result<ProfileItem> {
     Ok(server.clone())
 }
 
-fn on_off(value: bool) -> &'static str {
+pub fn on_off(value: bool) -> &'static str {
     if value {
         "on"
     } else {

@@ -4,9 +4,21 @@
 
 ### Added
 
+- Fallback servers: choose a 2nd and a 3rd server that take over, in your order, when the connected one stops answering. Off until you turn them on: press `F` on a server in the list, or use "Fallback servers" in the Settings tab. The order then stands above the list and in front of the names.
+- `v2rayr fallback set Amsterdam Paris` does the same in the shell. `status` says when a server stands in for the 1st one (`instead_of` in JSON) and which ones are next. `connect` waits for the next server when the chosen one does not answer.
 - WireGuard files: `v2rayr import office.conf`, or copy the text and press `Ctrl+V`, or drop the file on the window. The server is called like the file.
 - `v2rayr import` takes files next to links, also several: `v2rayr import *.conf`.
 - WireGuard servers can have a keepalive (`wg_keepalive`).
+
+### Changed
+
+- "Switch if a server dies" in the Settings tab is called "Switch to any working server" now, to tell it apart from fallback servers. These are tried first.
+- The connection test no longer follows the route, it always asks the server. A route that blocks the rest showed "No traffic" although the server worked, and one that opens the rest directly never told that the server was down. The test uses a local port of its own, 10811 or the next free one, and no longer appears in the log of opened sites.
+
+### Fixed
+
+- After a crashed core was started again, the terminal app says so instead of "Connected from another window". It no longer says "Connection lost" for a moment when v2rayr changes the server.
+- TUN mode starts on Linux systems with IPv6 turned off. It failed with "operation not supported" or "permission denied". The tunnel only has IPv4 there, and blocks IPv6 instead of letting it past. `connect` warns you when another network card still has IPv6.
 
 ## 0.5.2 - 2026-12-25
 

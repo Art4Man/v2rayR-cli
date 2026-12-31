@@ -1,10 +1,12 @@
 use crate::cli::app::ConfigCommands;
 use crate::cli::output;
 use crate::say;
-use crate::services::storage;
+use crate::services::{fallback, storage};
 use crate::utils::{fields, paths};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde_json::json;
+
+pub const CHOOSE_FALLBACK: &str = "v2rayr fallback set <server> <server>";
 
 pub fn handle(cmd: ConfigCommands) -> Result<()> {
     match cmd {
@@ -18,16 +20,28 @@ pub fn handle(cmd: ConfigCommands) -> Result<()> {
             say!("{} is no longer needed: traffic is always counted", key);
         }
 
+        // Ids and the right order are too easy to get wrong by hand
+        ConfigCommands::Set { key, .. } if key == "general.fallback_servers" => {
+            bail!("Choose them with: {}", CHOOSE_FALLBACK);
+        }
+
         ConfigCommands::Set { key, value } => {
             let path = match key.as_str() {
                 "routing.mode" => "routing.routing_mode",
                 other => other,
             };
-            storage::modify_config(|config| {
+            let general = storage::modify_config(|config| {
                 fields::set(config, path, &value)?;
-                config.validate()
+                config.validate()?;
+                Ok(config.general.clone())
             })?;
             say!("Set {} successfully", key);
+            if path == "general.fallback" && general.fallback {
+                let servers = storage::load_servers()?;
+                if fallback::chosen(&general, &servers).is_empty() {
+                    say!("Choose the 2nd and the 3rd with: {}", CHOOSE_FALLBACK);
+                }
+            }
         }
 
         ConfigCommands::Reset => {

@@ -209,9 +209,10 @@ fn build_inbounds(config: &AppConfig) -> Value {
             "sniffing": sniffing
         }));
     }
-    let tunnel = config.inbound.tunnel_ports.iter().map(|(tag, port)| {
+    let past_rules = config.inbound.past_rules().into_iter();
+    let past_rules = past_rules.map(|(tag, port, _)| {
         json!({
-            "tag": format!("tunnel-{}", tag),
+            "tag": tag,
             "listen": "127.0.0.1",
             "port": port,
             "protocol": "socks",
@@ -220,7 +221,7 @@ fn build_inbounds(config: &AppConfig) -> Value {
         })
     });
     if let Some(list) = inbounds.as_array_mut() {
-        list.extend(tunnel);
+        list.extend(past_rules);
     }
     inbounds
 }
@@ -284,9 +285,9 @@ fn build_routing(plan: &Plan, config: &AppConfig) -> Value {
         send_to(&mut rule, outbound);
         rules.insert(0, rule);
     }
-    for tag in config.inbound.tunnel_ports.keys() {
-        let mut rule = json!({ "inboundTag": [format!("tunnel-{}", tag)] });
-        send_to(&mut rule, plan.tag_or_proxy(tag));
+    for (tag, _, server) in config.inbound.past_rules() {
+        let mut rule = json!({ "inboundTag": [tag] });
+        send_to(&mut rule, plan.tag_or_proxy(server));
         rules.insert(0, rule);
     }
 

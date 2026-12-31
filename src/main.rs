@@ -134,6 +134,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             cli::handlers::connect::handle_switch(server).await?;
         }
 
+        Commands::Fallback { command } => {
+            cli::handlers::fallback::handle(command).await?;
+        }
+
         Commands::Import {
             uris,
             clipboard,

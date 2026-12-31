@@ -1,6 +1,7 @@
 mod actions;
 mod app;
 mod columns;
+mod fallback;
 mod form;
 mod groups;
 mod header;

@@ -38,6 +38,20 @@ pub struct SessionInfo {
     pub can_check: bool,
     /// Unix time in seconds
     pub started_at: i64,
+    /// The 1st server, while a fallback server is used because that one does not answer
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<Replaced>,
+    /// Names of servers that TUN looks up directly, all others go through the proxy. `None` when
+    /// an older version made the connection, whose monitor has no fallback servers
+    #[serde(default)]
+    pub tun_names: Option<Vec<String>>,
+}
+
+/// A server that another one stands in for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Replaced {
+    pub id: String,
+    pub name: String,
 }
 
 impl SessionInfo {
@@ -48,6 +62,26 @@ impl SessionInfo {
 
     pub fn save(&self) -> Result<()> {
         paths::write_atomic(&paths::session_file(), &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// All ports that the core of this connection listens on.
+    pub fn ports(&self) -> Vec<u16> {
+        let ports = [
+            self.socks_port,
+            self.http_port,
+            self.lan_port,
+            self.stats_port,
+        ];
+        let past_rules = self.config.inbound.past_rules().into_iter();
+        let past_rules = past_rules.map(|(_, port, _)| port);
+        ports.into_iter().flatten().chain(past_rules).collect()
+    }
+
+    /// The local port for requests that test the server. Connections of older versions have none
+    /// of its own. `None` when a request would say nothing about the server.
+    pub fn check_port(&self) -> Option<u16> {
+        let own = self.config.inbound.check_port;
+        own.or(self.socks_port).filter(|_| self.can_check)
     }
 
     /// Whether the stored settings changed since, so that only a reconnect applies them.
@@ -77,6 +111,10 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
     ] {
         json["general"][live].take();
     }
+    // Left out, so that connections of older versions do not look outdated
+    if let Some(general) = json["general"].as_object_mut() {
+        general.retain(|key, _| !key.starts_with("fallback"));
+    }
     if config.routing.routing_mode == RoutingMode::Rule {
         let active = rulesets
             .iter()
@@ -100,4 +138,34 @@ pub fn lock() -> Result<std::fs::File> {
         .context("Failed to create the connection lock")?;
     file.lock().context("Failed to lock the connection")?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tests_have_a_port_of_their_own() {
+        let mut session: SessionInfo = serde_json::from_value(serde_json::json!({
+            "server": "", "core": "xray", "binary": "", "config_path": "", "socks_port": 1,
+            "tun": false, "can_check": true, "started_at": 0,
+        }))
+        .unwrap();
+        assert_eq!(session.check_port(), Some(1), "made by an older version");
+        session.config.inbound.check_port = Some(2);
+        assert_eq!(session.check_port(), Some(2));
+        session.can_check = false;
+        assert_eq!(session.check_port(), None);
+    }
+
+    #[test]
+    fn fallback_servers_are_used_without_a_reconnect() {
+        let mut config = AppConfig::default();
+        let before = settings(&config, &[]);
+        config.general.fallback = true;
+        config.general.fallback_servers = vec!["id".to_string()];
+        assert_eq!(settings(&config, &[]), before);
+        config.inbound.sniffing = !config.inbound.sniffing;
+        assert_ne!(settings(&config, &[]), before);
+    }
 }

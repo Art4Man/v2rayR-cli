@@ -48,6 +48,8 @@ It uses sing-box, also when your server runs on Xray. Creating the network card 
 - **macOS and Linux** ask for your `sudo` password.
 - **Windows** needs a terminal started with "Run as administrator".
 
+IPv6 goes through the tunnel as well. On Linux systems with IPv6 turned off, the tunnel only has IPv4. It then blocks IPv6, because a network card that still has it would let traffic out past the tunnel. Other computers cannot connect to this one over IPv6 either, for example with SSH. If that concerns you, `v2rayr connect` warns you and shows the command that gives the tunnel IPv6.
+
 > [!NOTE]
 > [Autostart](reliability.md#start-with-the-computer) cannot start TUN mode, because nobody is there to enter the password.
 

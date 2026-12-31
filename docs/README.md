@@ -19,7 +19,7 @@ v2rayR (`v2rayr`) is a V2Ray/Xray client for the terminal. It manages servers, s
 | [Subscriptions](guides/subscriptions.md) | Automatic updates, filters, quota and expiry |
 | [Routing](guides/routing.md) | Decide which sites use the server, go direct or are blocked |
 | [System proxy, TUN and LAN](guides/proxy-modes.md) | Choose which programs and devices use the connection |
-| [Reliability](guides/reliability.md) | Monitoring, switching away from dead servers, autostart |
+| [Reliability](guides/reliability.md) | Monitoring, servers that take over when one fails, autostart |
 | [Automation](guides/automation.md) | JSON output and exit codes for scripts, CI and AI agents |
 
 ## Reference
