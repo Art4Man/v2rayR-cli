@@ -14,17 +14,26 @@ env:
 jobs:
   # The same name as in ci.yml, to use the same cache
   checks:
-    name: strangers ${{ matrix.number }}
+    name: ${{ matrix.kind }} ${{ matrix.number }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        kind: [usual]
+        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        include:
+          - { kind: direct, number: old }
+          - { kind: direct, number: fixed }
+          - { kind: direct, number: guard }
+          - { kind: load, number: 1 }
+          - { kind: load, number: 2 }
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -40,12 +49,27 @@ jobs:
           V2RAYR_CONFIG_DIR: ${{ runner.temp }}/cores
           V2RAYR_GITHUB_TOKEN: ${{ github.token }}
         run: |
+          cp tests/number.py tests/blocks.py tests/strangers.py tests/watch.py "$RUNNER_TEMP/"
+          version=
+          if [ "${{ matrix.number }}" = old ]; then version=698c888511dca0a7eea735760de7d618d8ba9ebb; fi
+          if [ "${{ matrix.number }}" = guard ]; then version=a73b71bfe6d2ed48af17c705d3497460632d50f8; fi
+          if [ -n "$version" ]; then rm -r src; git checkout -q $version -- src Cargo.toml Cargo.lock tests/cores.rs; fi
           cargo run --locked -- core install
           cargo run --locked -- core install-singbox
           cargo test --locked --no-run
 
+      - name: Direct
+        if: matrix.kind == 'direct'
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          cargo test --locked --bin v2rayr 2>&1 | grep -vE "Compiling|\.\.\. ok$"
+          echo "#### blocks"; python "$RUNNER_TEMP/blocks.py" target/debug/v2rayr.exe "$RUNNER_TEMP/cores/bin" 2>&1
+          for n in 1 2 3; do echo "#### number $n"; python "$RUNNER_TEMP/number.py" target/debug/v2rayr.exe "$RUNNER_TEMP/cores/bin" 2>&1; done
+
       # As in the CI, three times
       - name: Usual
+        if: matrix.kind == 'usual'
         shell: bash
         timeout-minutes: 25
         env:
@@ -58,9 +82,35 @@ jobs:
           echo "#### rounds"
           for n in 1 2 3; do echo "## round $n"; grep -vE "Compiling|Finished|Running" cores-$n.txt || true; done
           echo "#### strangers"
-          python tests/strangers.py "$EXPLORE_LOG" || true
+          python "$RUNNER_TEMP/strangers.py" "$EXPLORE_LOG" || true
           echo "#### records of the tests that failed"
           for dir in $(cat cores-*.txt | grep -oE "EXPLORE folder .*" | tr -d '\r' | sed -E 's/.*[\\/]//'); do
             echo "== $dir"; grep -F " $dir " "$EXPLORE_LOG" | cut -c1-2500 | tail -70 || true
           done
+          echo "#### no ports"; grep -F "NO PORTS" "$EXPLORE_LOG" | cut -c1-9000 | head -12 || true
           echo "#### the end"
+
+      # Two loops of the same step while the other tests run
+      - name: Load
+        if: matrix.kind == 'load'
+        shell: bash
+        timeout-minutes: 14
+        env:
+          V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
+        run: |
+          export EXPLORE_LOG="$RUNNER_TEMP/requests.log"
+          test_cores() { cargo test --locked --test cores -- --ignored "$@"; }
+          again() { EXPLORE_SECONDS=480 test_cores --nocapture --exact traffic_flows_through_real_servers > $1.txt 2>&1; }
+          load() { while true; do test_cores --test-threads 3 --skip traffic_flows --skip this_computer; done > load.txt 2>&1; }
+          load & other=$!
+          again one & one=$!
+          again two & two=$!
+          wait $one $two || true
+          kill $other || true
+          for n in one two; do echo "######## $n"; grep -E "EXPLORE|panicked" -A12 $n.txt | cut -c1-700 | head -190 || true; done
+          echo "#### no ports"; grep -F "NO PORTS" "$EXPLORE_LOG" | cut -c1-9000 | head -12 || true
+          echo "#### strangers"; python "$RUNNER_TEMP/strangers.py" "$EXPLORE_LOG" | cut -c1-300 | head -60 || true
+          echo "#### the other tests"; grep -E "^test result|FAILED|panicked" -A4 load.txt | cut -c1-500 | head -60 || true
+          for dir in $(grep -oE "EXPLORE folder .*" load.txt | tr -d '\r' | sed -E 's/.*[\\/]//'); do
+            echo "== $dir"; grep -F " $dir " "$EXPLORE_LOG" | cut -c1-1500 | tail -40 || true
+          done
