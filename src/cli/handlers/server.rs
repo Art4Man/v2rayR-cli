@@ -2,7 +2,7 @@ use crate::cli::app::{ProtocolArg, ServerCommands};
 use crate::cli::output;
 use crate::core::session::SessionInfo;
 use crate::core::{manager, plan, singbox_config_gen};
-use crate::models::app_config::OutputFormat;
+use crate::models::app_config::{GeneralConfig, OutputFormat};
 use crate::models::profile::{ConfigType, ProfileItem, StreamSecurity};
 use crate::say;
 use crate::services::speed_test::{Failure, TestResult};
@@ -142,10 +142,14 @@ pub async fn handle(cmd: ServerCommands, format: &OutputFormat) -> Result<()> {
                 .collect::<Result<Vec<ProfileItem>>>()?;
             refuse_in_use(&found)?;
             let ids: Vec<String> = found.iter().map(|s| s.id.clone()).collect();
+            let (general, stored) = (storage::load_config()?.general, storage::load_servers()?);
             storage::remove_servers(&ids)?;
             for server in found {
-                say!("Server removed: {}", server.label());
+                let place = fallback::places(&general, &stored, |s| s.id == server.id);
+                let place = place.map(|place| format!(", {place}")).unwrap_or_default();
+                say!("Server removed: {}{}", server.label(), place);
             }
+            say_how_to_replace(&general, &stored, |s| ids.contains(&s.id));
         }
 
         ServerCommands::Set {
@@ -399,6 +403,18 @@ pub fn refuse_in_use(servers: &[ProfileItem]) -> Result<()> {
         )
         .into()),
         None => Ok(()),
+    }
+}
+
+/// After the removal of servers that were chosen to take over.
+pub fn say_how_to_replace(
+    general: &GeneralConfig,
+    stored: &[ProfileItem],
+    is_removed: impl Fn(&ProfileItem) -> bool,
+) {
+    let mut chosen = fallback::chosen(general, stored).into_iter();
+    if general.fallback && chosen.any(is_removed) {
+        say!("Choose another one with: v2rayr fallback add <server>");
     }
 }
 

@@ -634,6 +634,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("/", "search"),
             ("g", "next group"),
             ("a", "add"),
+            ("F", "2nd server"),
             ("?", "more"),
             ("q", "close"),
         ],
@@ -643,6 +644,7 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
             ("d", "disconnect"),
             ("/", "search"),
             ("g", "next group"),
+            ("F", "2nd server"),
             ("v", "columns"),
             ("?", "more"),
             ("q", "close"),
@@ -680,6 +682,10 @@ fn keys_for(app: &App, width: usize) -> Line<'static> {
     let mut items = items.to_vec();
     if app.groups.is_empty() {
         items.retain(|(key, _)| *key != "g");
+    }
+    // Once they are on, the line above the list names this key
+    if app.config.general.fallback {
+        items.retain(|(key, _)| *key != "F");
     }
     keys(&items, width)
 }
@@ -1342,9 +1348,12 @@ mod tests {
         assert!(lines[13].starts_with("     3 Amsterdam 2  "));
         assert!(lines[14].starts_with("     2 Paris 3  "));
 
+        assert!(!lines[27].contains("F 2nd server"), "{}", lines[27]);
+
         app.config.general.fallback = false;
         let off = screen(&mut app, 96, 28);
         assert_eq!(off, screen(&mut super::tests::app(), 96, 28));
+        assert!(off[27].contains("F 2nd server"), "{}", off[27]);
     }
 
     #[test]
@@ -1390,8 +1399,18 @@ mod tests {
             "{keys}"
         );
         assert!(keys.contains("x take out"));
-        press(&mut app, 'k');
-        assert!(screen(&mut app, 96, 28)[27].starts_with("  Enter connect to it"));
+        let long = "A server with a very long name indeed, really".to_string();
+        let name = std::mem::replace(&mut app.servers[2].remarks, long);
+        for width in 20..120 {
+            let keys = fallback::panel_keys(&app, width);
+            assert!(keys.width() <= width, "{width}: {keys}");
+            assert!(keys.to_string().starts_with("  Enter "), "{keys}");
+            assert!(keys.to_string().ends_with("  Esc done"), "{keys}");
+        }
+        app.servers[2].remarks = name;
+        press(&mut app, '1');
+        assert!(app.mode == Mode::Fallback, "it only selects the 1st place");
+        assert!(screen(&mut app, 96, 28)[27].starts_with("  Enter connect  ↑ ↓ choose"));
 
         // Opened on one that has a place, there is nothing to put
         app.server_cursor.selected = 2;
@@ -1408,6 +1427,8 @@ mod tests {
         app.open_fallback();
         assert!(matches!(app.question, Some((Question::UseFallback, _))));
         assert!(app.mode == Mode::Normal);
+        let is_whole = |line: &String| line.starts_with("  Use a 2nd") && line.ends_with("key no");
+        assert!(screen(&mut app, 80, 24).iter().any(is_whole));
         app.question = None;
 
         app.config.general.fallback = true;
@@ -1430,6 +1451,9 @@ mod tests {
         assert_eq!(lines[26], expected);
 
         app.servers[0].test_failed = true;
+        let expected =
+            "  Your 2nd server took over from Frankfurt 1. p on Frankfurt 1 tests it again.";
+        assert_eq!(screen(&mut app, 96, 28)[26], expected);
         connect(&mut app, 2, None);
         let lines = screen(&mut app, 96, 28);
         let order = "  1 Frankfurt 1 failed → ✗ 2 Paris 3 → 3 Amsterdam 2 ";

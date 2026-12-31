@@ -15,7 +15,7 @@ use crate::services::{
     traffic, tun,
 };
 use crate::utils::fail::{self, Fail};
-use crate::utils::text::{duration, format_bytes, local_time, printable, truncate};
+use crate::utils::text::{duration, format_bytes, local_time, printable, short_id, truncate};
 use crate::utils::{http, paths, process};
 use anyhow::{anyhow, bail, Context, Result};
 use crossterm::cursor::MoveToColumn;
@@ -178,6 +178,8 @@ struct Status {
     outdated: bool,
     /// The fallback servers for the current one
     next: Option<String>,
+    /// Whether the 1st server, which another one stands in for, failed its last test
+    first_failed: bool,
     config: AppConfig,
 }
 
@@ -206,6 +208,10 @@ impl Status {
             next: info
                 .as_ref()
                 .and_then(|i| fallback::names(&fallback::others(general, &servers, &i.server_id))),
+            first_failed: info
+                .as_ref()
+                .and_then(|i| i.instead_of.as_ref())
+                .is_some_and(|first| servers.iter().any(|s| s.id == first.id && s.test_failed)),
             checked_at: answers.map(|_| chrono::Utc::now().timestamp()),
             running,
             info,
@@ -368,6 +374,10 @@ fn print_status(status: &Status) {
     let first = status.info.as_ref().and_then(|i| i.instead_of.as_ref());
     if let Some(first) = first {
         let name = printable(&first.name);
+        if status.first_failed {
+            let id = short_id(&first.id);
+            println!("Test whether '{name}' works again: v2rayr speed ping {id} --real");
+        }
         println!("Go back to '{}' with: v2rayr connect", name);
     }
 }
@@ -590,7 +600,14 @@ async fn connect(
         if result.is_err() && next.is_some() && !monitor::is_offline() {
             say!("Trying your other servers...");
             if let Some(new) = wait_for_other(&info).await {
-                say!("Connected to '{}'", server_name(&new));
+                let name = printable(&new.server);
+                match &new.instead_of {
+                    Some(first) => {
+                        let first = printable(&first.name);
+                        say!("Connected to '{}' instead of '{}'", name, first);
+                    }
+                    None => say!("Connected to '{}'", name),
+                }
                 result = monitor::check(&new, &config.ping).await;
                 say!("{}", describe_check(&result));
             }

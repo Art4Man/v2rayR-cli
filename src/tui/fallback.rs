@@ -6,7 +6,7 @@ use crate::models::profile::ProfileItem;
 use crate::services::fallback::{self, MAX};
 use crate::services::storage;
 use crate::tui::app::{count_of, App, Cursor, Mode, Question, Tab};
-use crate::tui::ui::{connected_mark, delay, fit, keys, pad, row, sides, title_if};
+use crate::tui::ui::{connected_mark, delay, fit, keys, pad, row, sides, title_if, width_of};
 use crate::utils::text::{ordinal, printable, truncate};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::prelude::*;
@@ -49,8 +49,7 @@ impl App {
         if !self.config.general.fallback {
             return self.ask(
                 Question::UseFallback,
-                "Let a 2nd and 3rd server take over when the connected one fails? \
-                 y yes, any other key no",
+                "Use a 2nd and 3rd server when the first one fails? y yes, any other key no",
             );
         }
         let mut servers = self.chosen_servers();
@@ -110,14 +109,8 @@ impl App {
     }
 
     /// Goes behind the question whether these servers should be deleted.
-    pub fn lost_places<'a>(&self, servers: impl Iterator<Item = &'a ProfileItem>) -> String {
-        let mut places: Vec<usize> = servers.filter_map(|s| self.place_of(&s.id)).collect();
-        if places.is_empty() {
-            return String::new();
-        }
-        places.sort_unstable();
-        let places: Vec<String> = places.into_iter().map(ordinal).collect();
-        format!(", also your {} server", places.join(" and "))
+    pub fn lost_places(&self, are_deleted: impl Fn(&ProfileItem) -> bool) -> Option<String> {
+        fallback::places(&self.config.general, &self.servers, are_deleted)
     }
 
     /// Goes behind messages about the 2nd server while there is no 3rd one.
@@ -150,8 +143,26 @@ impl App {
             Some(place) => format!("Your {} server", ordinal(place)),
             None => "This server".to_string(),
         };
-        let text = format!("{current} took over from {first}. Enter on {first} goes back.");
-        Some(text)
+        let next = match self.has_first_failed() {
+            true => format!("p on {first} tests it again."),
+            false => format!("Enter on {first} goes back."),
+        };
+        Some(format!("{current} took over from {first}. {next}"))
+    }
+
+    /// Going back to a server that still does not work costs a minute without a connection.
+    fn has_first_failed(&self) -> bool {
+        let is_first = |s: &&ProfileItem| self.stood_in_for().is_some_and(|f| f.id == s.id);
+        let first = self.servers.iter().find(is_first);
+        first.is_some_and(|server| delay(self, server).content == "failed")
+    }
+
+    /// Goes behind the result of testing the 1st server while another one stands in for it.
+    pub fn way_back(&self, tested: &str) -> &'static str {
+        match self.stood_in_for() {
+            Some(first) if first.id == tested => ". Enter on it goes back",
+            _ => "",
+        }
     }
 
     fn chosen_count(&self) -> usize {
@@ -292,7 +303,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             let index = c as usize - '1' as usize;
             if index < count {
                 app.fallback_panel.cursor.selected = index;
-                app.choose_here();
+                // Nobody expects this key to leave the connected server
+                if index > 0 {
+                    app.choose_here();
+                }
             }
         }
         _ => {}
@@ -308,23 +322,38 @@ fn wanted(app: &App, width: usize) -> Option<String> {
     }
 }
 
+/// What Enter does at the selected place, with names of at most this width.
+fn enter_text(app: &App, name_width: usize) -> Option<String> {
+    let (place, at_place) = app.panel_place();
+    let servers = app.fallback_panel.servers.as_slice();
+    match (at_place, servers) {
+        (Some(first), _) if place == 1 => {
+            (!app.is_connected_to(first)).then(|| "connect".to_string())
+        }
+        (None, _) if place == 1 => None,
+        (Some(old), [new]) if old.id == new.id => None,
+        (Some(old), [new]) if app.place_of(&new.id).is_none() => {
+            let name = |server: &ProfileItem| fit(&printable(&server.label()), name_width);
+            Some(format!("{} instead of {}", name(new), name(old)))
+        }
+        _ => wanted(app, name_width).map(|name| format!("put {} here", name)),
+    }
+}
+
 pub fn panel_keys(app: &App, width: usize) -> Line<'static> {
     let (place, at_place) = app.panel_place();
-    let enter = match at_place {
-        Some(first) if place == 1 && !app.is_connected_to(first) => Some("connect to it".into()),
-        _ if place == 1 => None,
-        _ => wanted(app, 20).map(
-            |name| match (at_place, app.fallback_panel.servers.as_slice()) {
-                (Some(old), [new]) if app.place_of(&new.id).is_none() => {
-                    format!("{} instead of {}", name, fit(&printable(&old.label()), 20))
-                }
-                _ => format!("put {} here", name),
-            },
-        ),
-    };
-    let is_there = |s: &ProfileItem| app.place_of(&s.id) == Some(place);
-    let is_same = matches!(app.fallback_panel.servers.as_slice(), [server] if is_there(server));
-    let enter = enter.filter(|_| !is_same);
+    let enter = enter_text(app, 20).map(|text| {
+        let shorter = [12, 8]
+            .into_iter()
+            .filter_map(|width| enter_text(app, width));
+        let mut texts = shorter.chain(["put it here".to_string()]);
+        // Long names must not push away the key that closes the panel
+        let fits = |text: &String| width_of(text) + "  Enter   Esc done".len() <= width;
+        match fits(&text) {
+            true => text,
+            false => texts.find(fits).unwrap_or_default(),
+        }
+    });
     // What does not fit is left out from the end
     let mut items = Vec::new();
     items.extend(enter.as_ref().map(|text| ("Enter", text.as_str())));

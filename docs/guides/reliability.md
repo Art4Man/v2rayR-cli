@@ -57,6 +57,8 @@ v2rayr fallback                       # show the order
 v2rayr fallback off                   # turn it off, keep the order
 ```
 
+Write a name in full, in quotes when it contains spaces, or use the number from `v2rayr server list`: `v2rayr fallback set "Amsterdam 2" 5`.
+
 What happens when the 1st server stops answering:
 
 - The monitor notices it within a minute while you use the connection, and tests your other servers all at once. The first one in your order that works takes over a few seconds later, even if one behind it is faster.
@@ -65,7 +67,7 @@ What happens when the 1st server stops answering:
 - v2rayr stays there while this server works, because every change breaks running downloads. If it stops answering as well, your 1st server is asked first again.
 - If none of them answers, all are tried again: at first after 10 seconds, later once a minute.
 
-To go back yourself, press `Enter` on the 1st server or run `v2rayr connect`. `v2rayr reconnect` stays with the server in use.
+To go back yourself, press `p` on your 1st server to test whether it works again, then `Enter`. In the shell, `v2rayr status` shows the commands for both. `v2rayr reconnect` stays with the server in use.
 
 Good to know:
 

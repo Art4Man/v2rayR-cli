@@ -1111,7 +1111,9 @@ fn test_fallback_servers_are_chosen_in_an_order() {
     // The old 1st server is not lost when another one takes its place
     ok(&home, &["server", "select", "Fourth"]);
     assert_eq!(fallback_order(&home), ["1 Fourth", "2 Third", "3 First"]);
-    ok(&home, &["server", "rm", "Third"]);
+    let text = ok(&home, &["server", "rm", "Third"]);
+    let expected = "Server removed: Third, your 2nd server\nChoose another one with: ";
+    assert!(text.starts_with(expected), "{text}");
     assert_eq!(fallback_order(&home), ["1 Fourth", "2 First"]);
 
     // The choice stays when it is turned off
@@ -1188,5 +1190,12 @@ fn test_fallback_servers_survive_changes_of_the_list() {
     ok(&home, &["fallback", "set", "Twin"]);
     assert!(ok(&home, &["server", "dedupe"]).contains("- Three"));
     assert_eq!(fallback_order(&home), ["1 Own", "2 Twin"]);
+
+    let text = ok(&home, &["sub", "rm", "other"]);
+    let expected = "(and its servers, also your 2nd server)\nChoose another one with: ";
+    assert!(text.contains(expected), "{text}");
+    assert_eq!(fallback_order(&home), ["1 Own"]);
+    let text = ok(&home, &["server", "rm", "Own"]);
+    assert_eq!(text, "Server removed: Own, your 1st server\n");
     cleanup(&home);
 }

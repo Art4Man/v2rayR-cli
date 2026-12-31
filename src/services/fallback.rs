@@ -9,6 +9,7 @@ use crate::models::profile::{ConfigType, ProfileItem};
 use crate::models::subscription::SubItem;
 use crate::services::speed_test::{self, Failure, TestResult};
 use crate::services::{app_logger, storage};
+use crate::utils::text::ordinal;
 use anyhow::{bail, ensure, Result};
 use std::cell::RefCell;
 use std::net::IpAddr;
@@ -60,6 +61,18 @@ pub fn others<'a>(
     order
 }
 
+/// "your 2nd and 3rd server" when these have a place, to say what is lost with them.
+pub fn places(
+    general: &GeneralConfig,
+    servers: &[ProfileItem],
+    of: impl Fn(&ProfileItem) -> bool,
+) -> Option<String> {
+    let order = order(general, servers).into_iter();
+    let places = order.filter(|(_, server)| general.fallback && of(server));
+    let places: Vec<String> = places.map(|(place, _)| ordinal(place)).collect();
+    (!places.is_empty()).then(|| format!("your {} server", places.join(" and ")))
+}
+
 /// "Amsterdam, then Paris", for the user.
 pub fn names(servers: &[(usize, &ProfileItem)]) -> Option<String> {
     let names: Vec<String> = servers.iter().map(|(_, server)| server.label()).collect();
@@ -87,8 +100,9 @@ pub fn make_first(general: &mut GeneralConfig, servers: &[ProfileItem], id: &str
     }
 }
 
-/// Puts servers at a place (2 is the first) and behind it, instead of the ones there. A server
-/// that already has a place moves.
+/// Puts servers at a place (2 is the first) and behind it. One that already has a place moves.
+/// A new one replaces the server there. Several move the others down, because nobody expects
+/// to lose as many of them.
 pub fn put(
     general: &mut GeneralConfig,
     servers: &[ProfileItem],
@@ -96,14 +110,17 @@ pub fn put(
     ids: &[String],
 ) -> Result<()> {
     let mut list = chosen_ids(general, servers);
-    for (index, id) in (place.saturating_sub(2)..).zip(ids) {
-        match list.iter().position(|other| other == id) {
-            Some(old) => {
-                list.remove(old);
-                list.insert(index.min(list.len()), id.clone());
-            }
-            None if index < list.len() => list[index] = id.clone(),
-            None => list.push(id.clone()),
+    let index = place.saturating_sub(2);
+    if matches!(ids, [id] if !list.contains(id)) && index < list.len() {
+        list.remove(index);
+    }
+    list.retain(|other| !ids.contains(other));
+    let mut index = index.min(list.len());
+    for id in ids {
+        // The shell takes the same server twice
+        if !list.contains(id) {
+            list.insert(index, id.clone());
+            index += 1;
         }
     }
     ensure!(
@@ -426,9 +443,19 @@ mod tests {
         assert_eq!(put(2, &["d"]), "dc", "replaced");
         assert_eq!(put(2, &["c"]), "cd", "moved");
         assert_eq!(put(3, &["c"]), "dc", "moved");
-        assert_eq!(put(2, &["b", "d"]), "bd");
-        remove(&mut general, &servers, "b");
-        assert_eq!(general.fallback_servers, ["d"]);
+        assert_eq!(put(2, &["b", "d"]), "bdc", "several replace nobody");
+        assert_eq!(put(3, &["c", "b", "c"]), "dcb");
+        remove(&mut general, &servers, "c");
+        assert_eq!(general.fallback_servers, ["d", "b"]);
+
+        let lost = |general: &GeneralConfig, ids: &[&str]| {
+            super::places(general, &servers, |s| ids.contains(&s.id.as_str()))
+        };
+        let expected = Some("your 1st and 3rd server".to_string());
+        assert_eq!(lost(&general, &["b", "a", "c"]), expected);
+        assert_eq!(lost(&general, &["c"]), None);
+        general.fallback = false;
+        assert_eq!(lost(&general, &["b"]), None);
     }
 
     #[test]

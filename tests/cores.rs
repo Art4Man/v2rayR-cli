@@ -1199,7 +1199,7 @@ fn the_first_server_comes_before_the_others_again() {
     env.ok(&["fallback", "set", "second", "third"]);
     silent[0].store(true, Ordering::Relaxed);
     let connected = env.ok(&["connect", "first"]);
-    let expected = "Connected to 'second (instead of first)'";
+    let expected = "Connected to 'second' instead of 'first'";
     assert!(connected.contains(expected), "{connected}");
 
     silent[0].store(false, Ordering::Relaxed);
@@ -1223,7 +1223,7 @@ fn servers_that_are_down_from_the_start_are_left_out() {
         connected.contains("If down: second, then third"),
         "{connected}"
     );
-    let expected = "Connected to 'third (instead of first)'";
+    let expected = "Connected to 'third' instead of 'first'";
     assert!(connected.contains(expected), "{connected}");
     assert!(get_through_http_proxy(http).ends_with("origin"));
 

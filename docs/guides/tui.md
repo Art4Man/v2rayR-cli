@@ -116,7 +116,7 @@ This is off until you press `F` for the first time and answer `y`. You can also 
 1 Frankfurt 1 failed → ● 2 Amsterdam 2 → 3 Paris 3
 ```
 
-`F` on a server opens the places under the list, with the next free one selected. `Enter` puts the server there. To add several servers at once, mark them with `Space` first.
+`F` on a server opens the places under the list, with the next free one selected. `Enter` puts the server there. To add several servers at once, mark them with `Space` first. They take this place and the next ones, and the servers that stood there move down.
 
 ![Choosing the 3rd server under the list](../public/screenshots/tui-fallback.png)
 

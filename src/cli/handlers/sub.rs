@@ -1,12 +1,12 @@
 use crate::cli::app::SubCommands;
-use crate::cli::handlers::server::refuse_in_use;
+use crate::cli::handlers::server::{refuse_in_use, say_how_to_replace};
 use crate::cli::output;
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::ProfileItem;
 use crate::models::subscription::SubItem;
 use crate::say;
-use crate::services::storage;
 use crate::services::subscription::{self, Route};
+use crate::services::{fallback, storage};
 use crate::utils::fail::Fail;
 use crate::utils::fields;
 use crate::utils::text::{format_bytes, short_id};
@@ -64,11 +64,19 @@ pub async fn handle(cmd: SubCommands, format: &OutputFormat) -> Result<()> {
 
         SubCommands::Rm { sub: query } => {
             let sub = storage::find_subscription(&query)?;
-            let mut servers = storage::load_servers()?;
-            servers.retain(|s| s.subscription_id.as_ref() == Some(&sub.id));
-            refuse_in_use(&servers)?;
+            let (general, stored) = (storage::load_config()?.general, storage::load_servers()?);
+            let is_in_sub = |s: &ProfileItem| s.subscription_id.as_ref() == Some(&sub.id);
+            let servers = stored.iter().filter(|s| is_in_sub(s)).cloned();
+            refuse_in_use(&servers.collect::<Vec<_>>())?;
             storage::remove_subscription(&sub.id)?;
-            say!("Subscription removed: {} (and its servers)", sub.remarks);
+            let also = fallback::places(&general, &stored, is_in_sub);
+            let also = also.map(|places| format!(", also {places}"));
+            say!(
+                "Subscription removed: {} (and its servers{})",
+                sub.remarks,
+                also.unwrap_or_default()
+            );
+            say_how_to_replace(&general, &stored, is_in_sub);
         }
 
         SubCommands::Set {

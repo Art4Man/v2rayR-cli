@@ -1617,32 +1617,32 @@ impl App {
                 .filter(|_| self.tab == Tab::Subscriptions)
             {
                 Some(sub) => {
-                    let is_in_sub = |s: &&ProfileItem| s.subscription_id.as_ref() == Some(&sub.id);
-                    let also = self.lost_places(self.servers.iter().filter(is_in_sub));
+                    let also = self.lost_places(|s| s.subscription_id.as_ref() == Some(&sub.id));
+                    let also = also.map(|places| format!(", also {places}"));
+                    let name = truncate(&sub.remarks, 30);
                     (
                         Question::DeleteSub(sub.id.clone()),
-                        format!("'{}' and its servers{}", truncate(&sub.remarks, 30), also),
+                        format!("'{name}' and its servers{}", also.unwrap_or_default()),
                     )
                 }
                 None => return,
             },
             [server] => {
-                let place = self.place_of(&server.id);
-                let place = place.map(|n| format!(", your {} server", ordinal(n)));
+                let place = self.lost_places(|s| s.id == server.id);
+                let place = place.map(|place| format!(", {place}"));
                 let name = truncate(&server.label(), 30);
                 (
                     Question::DeleteServers(vec![server.id.clone()]),
                     format!("'{}'{}", name, place.unwrap_or_default()),
                 )
             }
-            servers => (
-                Question::DeleteServers(servers.iter().map(|s| s.id.clone()).collect()),
-                format!(
-                    "{} servers{}",
-                    servers.len(),
-                    self.lost_places(servers.iter())
-                ),
-            ),
+            servers => {
+                let ids: Vec<String> = servers.iter().map(|s| s.id.clone()).collect();
+                let also = self.lost_places(|s| ids.contains(&s.id));
+                let also = also.map(|places| format!(", also {places}"));
+                let what = format!("{} servers{}", ids.len(), also.unwrap_or_default());
+                (Question::DeleteServers(ids), what)
+            }
         };
         self.ask(
             question,
@@ -2190,21 +2190,28 @@ impl App {
                     Ok(ms) => format!("works, {} ms", ms),
                     Err(e) => e.to_string(),
                 };
-                let hint = match self.place_of(id) {
-                    Some(2) => self.third_hint(),
+                let hint = match (self.place_of(id), result) {
+                    (Some(2), _) => self.third_hint(),
+                    (_, Ok(_)) if self.testing_real => self.way_back(id),
                     _ => "",
                 };
                 self.notify(format!("{}: {}{}", name, text, hint));
             }
             _ => {
-                let ok = results.iter().filter(|r| r.1.is_ok()).count();
+                let failed = results.iter().filter(|r| r.1.is_err());
+                let failed: Vec<&str> = failed.map(|r| r.0.as_str()).collect();
+                let (ok, count) = (results.len() - failed.len(), results.len());
+                let one = match failed.as_slice() {
+                    [id] => self.server(id).map(|s| truncate(&s.label(), 40)),
+                    _ => None,
+                };
+                let one = one.map(|name| format!(", {name} did not"));
                 self.notify(match self.testing_real {
-                    true => format!("{} of {} servers answered", ok, results.len()),
-                    false => format!(
-                        "{} of {} ports answered. P tests the servers",
-                        ok,
-                        results.len()
+                    true => format!(
+                        "{ok} of {count} servers answered{}",
+                        one.unwrap_or_default()
                     ),
+                    false => format!("{ok} of {count} ports answered. P tests the servers"),
                 });
             }
         }
