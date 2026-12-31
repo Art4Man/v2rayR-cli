@@ -571,6 +571,7 @@ async fn timed_request(client: &reqwest::Client, url: &str) -> Result<u32> {
     let start = Instant::now();
     let response = client.get(url).send().await.map_err(|e| {
         if std::env::var_os("EXPLORE_LOG").is_some() {
+            explore(format!("request failed: {e:?}"));
             return anyhow::anyhow!("{e:?}");
         }
         anyhow::anyhow!(if e.is_timeout() { "timeout" } else { "failed" })

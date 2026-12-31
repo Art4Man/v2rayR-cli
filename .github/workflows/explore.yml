@@ -12,23 +12,22 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  ports:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: python tests/explore.py
+
   # The same name as in ci.yml, to use the same cache
   checks:
-    name: ${{ matrix.ports }} ${{ matrix.number }}
+    name: usual ${{ matrix.number }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { ports: system, number: 1 }
-          - { ports: system, number: 2 }
-          - { ports: system, number: 3 }
-          - { ports: system, number: 4 }
-          - { ports: system, number: 5 }
-          - { ports: low, number: 1 }
-          - { ports: low, number: 2 }
-          - { ports: low, number: 3 }
+        number: [1, 2, 3, 4]
 
     steps:
       - name: Checkout
@@ -50,33 +49,23 @@ jobs:
         run: |
           cargo run --locked -- core install
           cargo run --locked -- core install-singbox
-          cargo test --locked --test cores --no-run
+          cargo test --locked --no-run
 
-      - name: How Windows hands out ports and process numbers
-        if: matrix.number == 1
-        continue-on-error: true
-        timeout-minutes: 4
-        shell: bash
-        run: python tests/explore.py
-
-      # As in the CI: other tests run at the same time
+      # As in the CI, three times, and it is written down how many ports are used
       - name: Explore
         shell: bash
-        timeout-minutes: 14
+        timeout-minutes: 25
         env:
           V2RAYR_TEST_CORES: ${{ runner.temp }}/cores/bin
-          EXPLORE_PORTS: ${{ matrix.ports }}
         run: |
-          test_cores() { cargo test --locked --test cores -- --ignored "$@"; }
-          again() { EXPLORE_SECONDS=480 EXPLORE_LOG="$RUNNER_TEMP/$1.log" test_cores --nocapture --exact traffic_flows_through_real_servers > $1.txt 2>&1; }
-          load() { while true; do test_cores --test-threads 3 --skip traffic_flows --skip this_computer; done > load.txt 2>&1; }
-          load & other=$!
-          again one & one=$!
-          again two & two=$!
-          wait $one $two || true
-          kill $other || true
-          for n in one two; do
-            echo "######## $n"; grep -E "EXPLORE|panicked" -A12 $n.txt | head -150 || true
-            echo "-------- what went wrong with test cores"; cat "$RUNNER_TEMP/$n.log" | cut -c1-600 | head -60 || true
+          python tests/watch.py > watch.txt 2>&1 & watch=$!
+          cargo test --locked > usual.txt 2>&1 || true
+          export EXPLORE_LOG="$RUNNER_TEMP/requests.log"
+          for n in 1 2 3; do
+            cargo test --locked --test cores -- --ignored 2>&1 | while IFS= read -r line; do echo "$(date -u +%T) $line"; done > cores-$n.txt || true
           done
-          echo "######## the other tests"; grep -E "^test result|FAILED|panicked" -A4 load.txt | head -60 || true
+          kill $watch || true
+          for n in 1 2 3; do echo "#### round $n"; grep -vE "Compiling|Finished|Running" cores-$n.txt || true; done
+          echo "#### ports"; cat watch.txt
+          echo "#### requests that failed because of a port"; grep -E "10048|10055|start failed|own answers" "$EXPLORE_LOG" | cut -c1-500 | head -80 || true
+          echo "#### the usual tests"; grep -E "^test result|FAILED|panicked" -A4 usual.txt || true
