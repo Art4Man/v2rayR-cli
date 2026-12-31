@@ -200,6 +200,18 @@ pub async fn stoppable<T>(work: impl std::future::Future<Output = T>) -> T {
     }
 }
 
+/// Runs work that would leave half of something behind if Ctrl+C ended it. Returns whether
+/// somebody wanted that meanwhile. What follows needs `stoppable`, because from here on the
+/// signals no longer end this program.
+pub async fn undisturbed<T>(work: impl FnOnce() -> T) -> (T, bool) {
+    let mut stop = std::pin::pin!(stop_requested());
+    // Signals are watched from the first look on
+    let _ = tokio::time::timeout(Duration::ZERO, &mut stop).await;
+    let result = work();
+    let is_stopped = tokio::time::timeout(Duration::ZERO, &mut stop).await;
+    (result, is_stopped.is_ok())
+}
+
 /// Stops the process a PID file refers to. Returns false if it was not running.
 pub fn stop(pid_file: &Path) -> Result<bool> {
     let Some(process) = running(pid_file) else {

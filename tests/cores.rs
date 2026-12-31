@@ -1742,6 +1742,11 @@ mod tunnel {
                 ip(&format!("-n {internet} address add {address}/32 dev lo"));
             }
             inside(internet, || network.start_site());
+            // New devices need a moment, a longer one on a busy computer
+            let started = Instant::now();
+            while network.visit().is_none() {
+                assert!(started.elapsed().as_secs() < 20, "no network to test with");
+            }
             network
         }
 
@@ -1766,16 +1771,24 @@ mod tunnel {
 
         /// The address that the site sees, from a program that knows nothing of a proxy.
         fn visit(&self) -> Option<IpAddr> {
-            inside(&self.home, || {
+            let visit = || -> std::io::Result<String> {
                 let limit = Duration::from_secs(3);
                 let site = SocketAddr::from((SITE, 80));
-                let mut stream = TcpStream::connect_timeout(&site, limit).ok()?;
-                stream.set_read_timeout(Some(limit)).ok()?;
-                write!(stream, "GET / HTTP/1.1\r\nHost: {SITE}\r\n\r\n").ok()?;
+                let mut stream = TcpStream::connect_timeout(&site, limit)?;
+                stream.set_read_timeout(Some(limit))?;
+                write!(stream, "GET / HTTP/1.1\r\nHost: {SITE}\r\n\r\n")?;
                 let mut response = String::new();
-                stream.read_to_string(&mut response).ok()?;
-                response.lines().last()?.parse().ok()
-            })
+                stream.read_to_string(&mut response)?;
+                Ok(response)
+            };
+            let started = Instant::now();
+            match inside(&self.home, visit) {
+                Ok(response) => response.lines().last()?.parse().ok(),
+                Err(e) => {
+                    eprintln!("No answer after {:?}: {e}", started.elapsed());
+                    None
+                }
+            }
         }
 
         /// The TUN process and its device.

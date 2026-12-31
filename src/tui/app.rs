@@ -9,8 +9,8 @@ use crate::services::monitor::{self, Health, Problem};
 use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
 use crate::services::{
-    app_logger, autostart, config_parser, core_updater, ip_check, routing, self_update, share_link,
-    storage, system_proxy, traffic, tun,
+    app_logger, autostart, config_parser, core_updater, ip_check, kill_switch, routing,
+    self_update, share_link, storage, system_proxy, traffic, tun,
 };
 use crate::tui::columns::Column;
 use crate::tui::form::{Form, Target};
@@ -263,15 +263,21 @@ struct Alive {
     health: Option<Health>,
     problem: Option<Problem>,
     monitored: bool,
+    restarting: Option<&'static str>,
+    blocked: Option<&'static str>,
 }
 
 impl Alive {
     fn look() -> Self {
+        let running = manager::get_running_core();
+        let session = running.and_then(|_| SessionInfo::load());
         Self {
-            running: manager::get_running_core(),
+            running,
             health: Health::load(),
             problem: Problem::load(),
             monitored: monitor::is_running(),
+            restarting: monitor::restarting(running.is_some(), session.as_ref()),
+            blocked: manager::blocked(),
         }
     }
 }
@@ -327,6 +333,10 @@ pub struct App {
     pub health: Option<Health>,
     pub problem: Option<Problem>,
     monitored: bool,
+    /// What stopped and is being started again
+    pub restarting: Option<&'static str>,
+    /// What the kill switch blocks right now
+    pub blocked: Option<&'static str>,
     queued: Option<Action>,
     /// Name of the server while connecting, empty while disconnecting
     pub busy: Option<String>,
@@ -388,6 +398,8 @@ pub fn run() -> Result<()> {
             "Still connected to {}. Stop it with: v2rayr disconnect",
             name
         );
+    } else if let Some(blocked) = app.blocked {
+        println!("{}. Turn it off with: v2rayr disconnect", blocked);
     }
     result
 }
@@ -520,6 +532,8 @@ impl App {
             health: None,
             problem: None,
             monitored: false,
+            restarting: None,
+            blocked: None,
             queued: None,
             busy: None,
             traffic: Traffic::default(),
@@ -555,14 +569,11 @@ impl App {
     }
 
     fn start_background_work(&mut self) {
-        let now = Alive::look();
-        self.health = now.health;
-        self.problem = now.problem;
-        self.monitored = now.monitored;
-        if let Some((core, pid)) = now.running {
+        if let Some((core, pid)) = self.remember(Alive::look()) {
             self.attach(self.config.general.active_server_id.clone(), core, pid);
         }
         self.detect_all();
+        self.spawn(|_| manager::cleanup_after_crash());
         self.spawn(|tx| loop {
             monitor::mark_watched();
             std::thread::sleep(LIVENESS_INTERVAL);
@@ -1042,6 +1053,7 @@ impl App {
             (Some(name), _, _) if name.is_empty() => Phase::Disconnecting,
             (Some(_), _, _) => Phase::Connecting,
             (None, None, _) if self.monitored => Phase::Restarting,
+            (None, Some(_), _) if self.restarting.is_some() => Phase::Restarting,
             (None, None, _) => Phase::Disconnected,
             (None, Some(c), _) if !can_check(c) => Phase::Untested,
             (None, Some(_), None) if self.monitored => Phase::Checking,
@@ -1120,7 +1132,8 @@ impl App {
 
     pub fn disconnect(&mut self) {
         let was_waiting = self.forget_choices();
-        if self.connection.is_none() && !self.is_working() && !self.monitored {
+        let is_idle = self.connection.is_none() && !self.monitored && self.blocked.is_none();
+        if is_idle && !self.is_working() {
             match was_waiting {
                 true => self.notify("Cancelled, nothing will be connected"),
                 false => self.error("Not connected"),
@@ -1169,7 +1182,8 @@ impl App {
             Action::Connect(server) => manager::keeps_tun(server, &self.config),
             Action::Disconnect => false,
         };
-        (wants_tun || tun::is_running()) && tun::needs_password() && !keeps_tun()
+        let has_tun = tun::is_running() || kill_switch::is_on();
+        (wants_tun || has_tun) && tun::needs_password() && !keeps_tun()
     }
 
     fn start_action(&mut self, action: Action) {
@@ -1252,14 +1266,24 @@ impl App {
         self.traffic_generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn handle_alive(&mut self, now: Alive) {
-        let running = now.running;
+    /// Returns the core that runs.
+    fn remember(&mut self, now: Alive) -> Option<(CoreType, u32)> {
         self.dirty |= self.health != now.health
             || self.problem != now.problem
-            || self.monitored != now.monitored;
+            || self.monitored != now.monitored
+            || self.restarting != now.restarting
+            || self.blocked != now.blocked;
         self.health = now.health;
         self.problem = now.problem;
         self.monitored = now.monitored;
+        self.restarting = now.restarting;
+        self.blocked = now.blocked;
+        now.running
+    }
+
+    fn handle_alive(&mut self, now: Alive) {
+        let was_restarting = self.phase() == Phase::Restarting;
+        let running = self.remember(now);
         let works = self.health.as_ref().is_some_and(|h| h.delay_ms.is_some());
         let id = self.connection.as_ref().and_then(|c| c.server_id.as_ref());
         if let Some(id) = id.filter(|_| works) {
@@ -1272,10 +1296,12 @@ impl App {
         match (running, &self.connection) {
             (Some((_, pid)), Some(connection)) if connection.pid == pid => {}
             (Some((core, pid)), _) => {
-                // Connected from another terminal
                 self.reload_or_report();
                 self.attach(self.config.general.active_server_id.clone(), core, pid);
-                self.notify("Connected from another window");
+                self.notify(match was_restarting {
+                    true => "The connection was started again",
+                    false => "Connected from another window",
+                });
             }
             (None, Some(_)) if SessionInfo::load().is_none() && self.problem.is_none() => {
                 self.detach();
@@ -1287,7 +1313,8 @@ impl App {
                     true => "The core stopped, starting it again.",
                     false => "The core stopped.",
                 };
-                let message = format!("Connection lost. {} {}", next, reason);
+                let blocked = self.blocked.map_or(String::new(), |b| format!("{}. ", b));
+                let message = format!("Connection lost. {} {}{}", next, blocked, reason);
                 self.detach();
                 self.error(message);
                 self.spawn(|_| manager::cleanup_after_crash());
@@ -2386,9 +2413,7 @@ impl App {
                 self.busy = None;
                 let id = Some(server.id.clone());
                 self.modify_config(|c| c.general.active_server_id = id.clone());
-                self.health = Health::load();
-                self.problem = None;
-                self.monitored = monitor::is_running();
+                self.remember(Alive::look());
                 self.attach(id, session.core, session.pid);
                 app_logger::info("connect", &format!("Using '{}'", server.label()));
                 if session.warnings.is_empty() {
@@ -2411,7 +2436,7 @@ impl App {
             Msg::Connected(server, Err(e)) => {
                 self.busy = None;
                 // The old server is used on, with `persist_tunnel` maybe in a new process
-                match manager::get_running_core() {
+                match self.remember(Alive::look()) {
                     None => self.detach(),
                     Some((core, pid)) => {
                         if self.connection.as_ref().is_none_or(|c| c.pid != pid) {
@@ -2424,9 +2449,7 @@ impl App {
             }
             Msg::Disconnected(result) => {
                 self.busy = None;
-                if manager::get_running_core().is_none() {
-                    self.monitored = false;
-                    self.problem = None;
+                if self.remember(Alive::look()).is_none() {
                     self.detach();
                 }
                 self.status = None;

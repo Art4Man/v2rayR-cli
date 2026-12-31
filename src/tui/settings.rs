@@ -58,6 +58,8 @@ pub const COMMON: &[Setting] = &[
         "Every program uses the connection. Asks for administrator rights on every connect."),
     setting("Persist tunnel", "general.persist_tunnel", BOOL,
         "Switching servers leaves TUN and the system proxy on, so nothing goes past the connection meanwhile."),
+    setting("Kill switch", "general.kill_switch", BOOL,
+        "Blocks programs that use the connection when it drops, and reconnects by itself. Disconnecting ends that."),
     setting("Switch if a server dies", "general.auto_switch", BOOL,
         "Switch server when it stops answering. May connect you to another country."),
     setting("Route", ROUTE, NO_CHOICE,

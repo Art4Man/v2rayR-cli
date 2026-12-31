@@ -4,7 +4,8 @@ use crate::core::{plan, xray_config_gen};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::monitor::Problem;
-use crate::services::{app_logger, monitor, storage, system_proxy, tun};
+use crate::services::tun::Protection;
+use crate::services::{app_logger, kill_switch, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -97,6 +98,9 @@ impl Draft {
             Some(raw) => raw.clone(),
             None => build_config(&plan, &config)?,
         };
+        if config.general.tun_mode && config.general.kill_switch {
+            kill_switch::check()?;
+        }
         let tun = match config.general.tun_mode {
             true => Some(TunDraft {
                 singbox: find_binary(CoreType::Singbox, &config)
@@ -151,7 +155,9 @@ impl Draft {
                 && old.server_id != new.server_id
                 && ports(old).is_some_and(|old| ports(new) == Some(old))
                 && old.tun == new.tun
-                && self.tun.as_ref().is_none_or(|t| tun::runs_with(&t.config))
+                && self.tun.as_ref().is_none_or(|t| {
+                    tun::runs_with(&t.config) && old.has_kill_switch() == new.has_kill_switch()
+                })
         })
     }
 }
@@ -227,30 +233,66 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
 
 /// Ends the old connection and makes a new one.
 fn start(draft: &Draft) -> Result<u32> {
-    let _ = stop_everything()?;
-    write_config(&draft.info.config_path, &draft.core_config)?;
-    let result = start_tun_and_core(draft);
-    if result.is_err() {
-        // The user asked for everything to be tunneled; anything less would leak traffic
-        let _ = stop_everything();
-    }
-    result
+    // Nothing may get out between the two connections either
+    let stay_closed = draft.info.has_kill_switch() && is_protected();
+    let result = stop_everything(stay_closed).and_then(|_| {
+        write_config(&draft.info.config_path, &draft.core_config)?;
+        if stay_closed {
+            // Whoever goes on after an interruption needs what belongs to the new config
+            draft.info.save()?;
+        }
+        start_tun_and_core(draft, stay_closed)
+    });
+    result.map_err(|error| match stay_closed {
+        true => keep_trying(&draft.info, error),
+        false => {
+            // The user asked for everything to be tunneled; anything less would leak traffic
+            let _ = stop_everything(false);
+            error
+        }
+    })
 }
 
-fn start_tun_and_core(draft: &Draft) -> Result<u32> {
+fn start_tun_and_core(draft: &Draft, stay_closed: bool) -> Result<u32> {
     let failed = "TUN mode failed to start";
+    let protection = match (draft.info.has_kill_switch(), stay_closed) {
+        (false, _) => Protection::None,
+        (true, false) => Protection::Guard,
+        (true, true) => Protection::Stay,
+    };
     let start_tun = |t: &TunDraft| {
         tun::set_servers(&draft.servers)?;
-        tun::start(&t.singbox, &t.config)
+        tun::start(&t.singbox, &t.config, protection)
     };
     let tun = draft.tun.as_ref().map(start_tun);
     let tun = tun.transpose().context(failed)?;
+    if tun.is_none() {
+        // What blocked the internet around the old TUN, if there was one
+        kill_switch::lift()?;
+    }
     let pid = start_core(&draft.info)?;
     draft.info.save()?;
     if let Some(tun) = tun {
         tun.finish().context(failed)?;
     }
     Ok(pid)
+}
+
+/// The connection before was protected by the kill switch, and this one does not work yet.
+/// The monitor starts it again and again, until it works or somebody disconnects.
+fn keep_trying(info: &SessionInfo, error: anyhow::Error) -> anyhow::Error {
+    let go_on = || {
+        set_active(Some(&info.server_id))?;
+        info.save()?;
+        monitor::start()
+    };
+    if let Err(e) = go_on() {
+        app_logger::error("monitor", &format!("{:#}", e));
+    }
+    error.context(format!(
+        "Not connected. {}, or you disconnect",
+        info.blocked()
+    ))
 }
 
 /// Goes on with another server while TUN and the system proxy stay as they are.
@@ -376,6 +418,13 @@ pub fn restart_core(info: &SessionInfo) -> Result<()> {
     start_core(info).map(|_| ())
 }
 
+/// Starts the guard of the kill switch again, for the monitor. It never ends by itself.
+pub fn restart_tun(info: &SessionInfo) -> Result<()> {
+    let _lock = session::lock()?;
+    let singbox = find_binary(CoreType::Singbox, &info.config)?;
+    tun::start_again(&singbox)
+}
+
 /// Moves the running connection to another server, for the monitor.
 pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<SessionInfo> {
     let plan = plan::build(profile, &info.config)?;
@@ -407,12 +456,6 @@ fn replace_core(
     let old_config = std::fs::read(&old.config_path)?;
     let old_active = storage::load_config()?.general.active_server_id;
     let old_servers = tun::servers();
-    let set_active = |id: Option<&String>| {
-        storage::modify_config(|c| {
-            c.general.active_server_id = id.cloned();
-            Ok(())
-        })
-    };
     if new.tun {
         // While the old core still works. Its servers stay, because it may be needed again.
         tun::add_servers(servers)?;
@@ -452,16 +495,53 @@ fn replace_core(
     result
 }
 
+fn set_active(server_id: Option<&String>) -> Result<()> {
+    storage::modify_config(|c| {
+        c.general.active_server_id = server_id.cloned();
+        Ok(())
+    })
+}
+
 /// The connection in use, also while the monitor starts its core again.
 fn running_session() -> Option<SessionInfo> {
     SessionInfo::load().filter(|_| get_running_core().is_some() || monitor::is_running())
+}
+
+/// Whether the kill switch still keeps programs from going past a connection, also one that
+/// crashed. A restart of the computer ends that, except for the system proxy.
+fn is_protected() -> bool {
+    SessionInfo::load().is_some_and(|s| s.has_kill_switch())
+        && (is_active() || system_proxy::left_traces())
+}
+
+/// Whether the kill switch is on for the connection, or still blocks something after it.
+pub fn has_kill_switch() -> bool {
+    kill_switch::is_on() || SessionInfo::load().is_some_and(|s| s.has_kill_switch())
+}
+
+/// What the kill switch means for people right now, while the connection is down.
+pub fn blocked() -> Option<&'static str> {
+    let is_down = |s: &SessionInfo| get_running_core().is_none() || s.waits_for_tun();
+    match SessionInfo::load() {
+        Some(session) => (is_down(&session) && is_protected()).then(|| session.blocked()),
+        // Lifting it needed a password that nobody could enter
+        None => kill_switch::is_on().then_some("The kill switch still blocks the internet"),
+    }
+}
+
+/// Whether there is something to disconnect.
+pub fn is_active() -> bool {
+    get_running_core().is_some()
+        || monitor::is_running()
+        || tun::is_running()
+        || kill_switch::is_on()
 }
 
 /// Undoes everything `connect` did. Returns whether something was running, and a warning
 /// if the system proxy stayed as it was.
 pub fn disconnect() -> Result<(bool, Option<String>)> {
     let _lock = session::lock()?;
-    let (stopped, proxy) = stop_everything()?;
+    let (stopped, proxy) = stop_everything(false)?;
     Problem::clear();
     let warning = proxy.err().map(|e| {
         format!(
@@ -472,45 +552,59 @@ pub fn disconnect() -> Result<(bool, Option<String>)> {
     Ok((stopped, warning))
 }
 
-/// Returns whether a core was running, and the result of clearing the system proxy.
-fn stop_everything() -> Result<(bool, Result<bool>)> {
-    if tun::is_running() {
+/// Returns whether something was running, and the result of clearing the system proxy. With
+/// `stay_closed` that stays as it is, like the block around TUN.
+fn stop_everything(stay_closed: bool) -> Result<(bool, Result<bool>)> {
+    if tun::is_running() || kill_switch::is_on() {
         tun::ensure_authorized()?;
     }
     // On Windows a core that the monitor restarted ends together with the monitor
-    let was_running = get_running_core().is_some();
+    let was_active = is_active();
     // First, or it would take the stopped core for a crash
     monitor::stop()?;
-    let proxy = system_proxy::disable_if_ours();
-    let tun = tun::stop();
-    let stopped = process::stop(&paths::pid_file())? || was_running;
-    SessionInfo::remove();
-    if stopped {
+    let proxy = match stay_closed {
+        true => Ok(false),
+        false => system_proxy::disable_if_ours(),
+    };
+    let tun = tun::stop().and_then(|_| match stay_closed {
+        true => Ok(()),
+        false => kill_switch::lift(),
+    });
+    if process::stop(&paths::pid_file())? {
         app_logger::info("core_stop", "Core stopped");
     }
+    if !stay_closed {
+        SessionInfo::remove();
+    }
     tun?;
-    Ok((stopped, proxy))
+    Ok((was_active, proxy))
 }
 
 /// Clears the system proxy and TUN if the core died without being disconnected.
 /// Best effort: stopping TUN may need a password nobody can enter right now.
+/// With the kill switch the connection is brought back instead.
 pub fn cleanup_after_crash() {
-    // The monitor is about to restart the core
-    if monitor::is_running() {
-        return;
-    }
-    let nothing_left = || {
-        let traces =
-            SessionInfo::load().is_some() || system_proxy::left_traces() || tun::is_running();
-        !traces || get_running_core().is_some()
+    let nothing_to_do = || {
+        // The monitor is about to restart the core
+        monitor::is_running()
+            || !is_protected()
+                && (get_running_core().is_some()
+                    || SessionInfo::load().is_none()
+                        && !system_proxy::left_traces()
+                        && !is_active())
     };
-    if nothing_left() {
+    if nothing_to_do() {
         return;
     }
     let _lock = session::lock();
     // Another program may have connected while this one waited
-    if !nothing_left() {
+    if nothing_to_do() {
+        return;
+    }
+    if !is_protected() {
         clean_up();
+    } else if let Err(e) = monitor::start() {
+        app_logger::error("monitor", &format!("{:#}", e));
     }
 }
 
@@ -521,7 +615,8 @@ pub fn give_up() {
 }
 
 fn clean_up() {
-    let results = [system_proxy::disable_if_ours(), tun::stop()];
+    let tun = tun::stop().and_then(|_| kill_switch::lift());
+    let results = [system_proxy::disable_if_ours().map(|_| ()), tun];
     for error in results.into_iter().filter_map(Result::err) {
         app_logger::error("cleanup", &format!("{:#}", error));
     }
@@ -646,6 +741,8 @@ pub fn fatal_error(log: &Path) -> Option<String> {
         let words = ["Failed to", "FATAL", "panic:"];
         !l.contains("[Info]") && words.iter().any(|w| l.contains(w))
     })?;
+    // The guard of the kill switch is this program itself, see `main`
+    let line = line.trim_start_matches("Error: ");
     // Xray chains causes with " > "; the last ones are what matters
     let parts: Vec<&str> = line.split(" > ").collect();
     Some(parts[parts.len().saturating_sub(2)..].join(": "))

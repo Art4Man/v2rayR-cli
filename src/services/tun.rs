@@ -2,17 +2,19 @@
 //! Creating the network interface needs administrator rights, the core itself does not.
 
 use crate::core::manager;
+use crate::services::kill_switch;
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// This computer's own address in the tunnel
+/// This computer's own addresses in the tunnel. The next one of each stands for the internet.
 pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 18, 0, 1);
+pub const ADDRESS6: Ipv6Addr = Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 1);
 /// sing-box sets up the interface and routes right after launch, or exits
 const START_TIME: Duration = Duration::from_millis(1500);
 
@@ -77,6 +79,18 @@ pub fn authorize(reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Runs a program with administrator rights, once `ensure_authorized` has asked for them.
+pub fn as_admin(program: &Path) -> Command {
+    if is_admin() {
+        return Command::new(program);
+    }
+    let mut sudo = Command::new("sudo");
+    sudo.arg("-n").arg(program);
+    sudo
+}
+
+/// The process that provides TUN. With the kill switch this is its guard, which also runs while
+/// it has to start TUN again.
 pub fn is_running() -> bool {
     paths::tun_pid_file().exists() && process::running(&paths::tun_pid_file()).is_some()
 }
@@ -150,29 +164,46 @@ pub struct Launch {
     log: PathBuf,
     /// Its other end is gone when the process is
     alive: Receiver<()>,
+    is_guarded: bool,
+}
+
+/// What happens when TUN ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Protection {
+    /// Programs use the normal internet again
+    None,
+    /// The kill switch blocks the internet and starts TUN again, once it has worked
+    Guard,
+    /// Also when it does not start now, because there was a connection before
+    Stay,
+}
+
+/// Has sing-box provide TUN.
+pub fn command(mut singbox: Command, config: &Path) -> Command {
+    singbox
+        .args(["--disable-color", "run", "-c"])
+        .arg(config)
+        .stdin(Stdio::null());
+    singbox
 }
 
 /// Returns once programs use the tunnel. The core must not start before: in the moment when the
 /// tunnel opens, sing-box does not see yet which program sends something. It would take the
 /// core's connection to the server for one of the others, and hand it back to the core.
-pub fn start(singbox: &Path, config: &Value) -> Result<Launch> {
+pub fn start(singbox: &Path, config: &Value, protection: Protection) -> Result<Launch> {
     let config_path = config_file();
     manager::write_config(&config_path, config)?;
 
     let log = paths::log_dir().join("tun-start.log");
     std::fs::create_dir_all(paths::log_dir())?;
     let output = std::fs::File::create(&log)?;
-    let mut command = if is_admin() {
-        Command::new(singbox)
-    } else {
-        let mut sudo = Command::new("sudo");
-        sudo.arg("-n").arg(singbox);
-        sudo
+    let is_guarded = protection != Protection::None;
+    let mut command = match is_guarded {
+        true => kill_switch::guard(singbox, &config_path, protection == Protection::Stay)?,
+        false => command(as_admin(singbox), &config_path),
     };
     let program = command.get_program().to_owned();
     command
-        .args(["--disable-color", "run", "-c"])
-        .arg(&config_path)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
         .stderr(output);
@@ -194,13 +225,24 @@ pub fn start(singbox: &Path, config: &Value) -> Result<Launch> {
         at: Instant::now(),
         log,
         alive,
+        is_guarded,
     };
+    if is_guarded {
+        launch.wait_for_guard()?;
+        return Ok(launch);
+    }
     while !is_open() && launch.at.elapsed() < START_TIME {
         launch.watch(Duration::from_millis(10))?;
     }
     // Then sing-box sees programs after 5 ms, on a busy computer after 30 ms
     launch.watch(Duration::from_millis(50))?;
     Ok(launch)
+}
+
+/// Runs the guard of the kill switch once more, for a connection that is still there.
+pub fn start_again(singbox: &Path) -> Result<()> {
+    let config = serde_json::from_slice(&std::fs::read(config_file())?)?;
+    start(singbox, &config, Protection::Stay).map(|_| ())
 }
 
 impl Launch {
@@ -213,14 +255,29 @@ impl Launch {
         bail!("{}", manager::failure_reason(&self.log))
     }
 
+    /// The guard tells when TUN is open, or that it did not start.
+    fn wait_for_guard(&self) -> Result<()> {
+        loop {
+            self.watch(Duration::from_millis(10))?;
+            match kill_switch::has_opened(&self.log) {
+                Some(true) => return Ok(()),
+                Some(false) => bail!("{}", manager::failure_reason(&self.log)),
+                None => {}
+            }
+        }
+    }
+
     /// Fails when TUN does not stay.
     pub fn finish(self) -> Result<()> {
-        self.watch(START_TIME.saturating_sub(self.at.elapsed()))
+        match self.is_guarded {
+            true => Ok(()),
+            false => self.watch(START_TIME.saturating_sub(self.at.elapsed())),
+        }
     }
 }
 
 /// Whether the system sends what programs send into the tunnel.
-fn is_open() -> bool {
+pub fn is_open() -> bool {
     let route = || {
         let socket = UdpSocket::bind("0.0.0.0:0")?;
         // Sends nothing, but picks the address to send from
@@ -228,6 +285,44 @@ fn is_open() -> bool {
         socket.local_addr()
     };
     route().is_ok_and(|from| from.ip() == ADDRESS)
+}
+
+/// Name of the tunnel's network interface.
+#[cfg(target_os = "linux")]
+pub fn device() -> Option<String> {
+    use std::ffi::CStr;
+    // The first network that somebody adds to Docker has the same address
+    const MASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 252);
+    // SAFETY: only called with pointers from getifaddrs(), which are null or valid
+    let ip = |address: *const libc::sockaddr| unsafe {
+        let is_ip = !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET;
+        is_ip.then(|| {
+            Ipv4Addr::from(u32::from_be(
+                (*address.cast::<libc::sockaddr_in>()).sin_addr.s_addr,
+            ))
+        })
+    };
+    let mut list = std::ptr::null_mut();
+    // SAFETY: the list is read before it is freed, once, and only if there is one
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return None;
+        }
+        let mut next = list;
+        let mut name = None;
+        while let Some(entry) = next.as_ref() {
+            if ip(entry.ifa_addr) == Some(ADDRESS) && ip(entry.ifa_netmask) == Some(MASK) {
+                name = Some(
+                    CStr::from_ptr(entry.ifa_name)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            next = entry.ifa_next;
+        }
+        libc::freeifaddrs(list);
+        name
+    }
 }
 
 pub fn stop() -> Result<bool> {

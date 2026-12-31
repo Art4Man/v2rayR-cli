@@ -4,6 +4,7 @@ pub mod config_parser;
 pub mod conn_log;
 pub mod core_updater;
 pub mod ip_check;
+pub mod kill_switch;
 pub mod monitor;
 pub mod notify;
 pub mod routing;

@@ -1,6 +1,7 @@
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::CoreType;
 use crate::models::routing::RoutingRuleset;
+use crate::services::tun;
 use crate::utils::paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,24 @@ impl SessionInfo {
         [self.socks_port, self.http_port, self.lan_port]
     }
 
+    /// Whether programs must not go past this connection while it is down.
+    pub fn has_kill_switch(&self) -> bool {
+        self.config.general.kill_switch
+    }
+
+    /// What the kill switch means for people while the connection is down.
+    pub fn blocked(&self) -> &'static str {
+        match self.tun {
+            true => "The kill switch blocks the internet until the connection works again",
+            false => "The kill switch blocks programs with the system proxy until the connection works again",
+        }
+    }
+
+    /// Whether the kill switch blocks everything because TUN is down.
+    pub fn waits_for_tun(&self) -> bool {
+        self.tun && self.has_kill_switch() && !tun::is_open()
+    }
+
     /// Whether the stored settings changed since, so that only a reconnect applies them.
     pub fn is_outdated(&self, config: &AppConfig, rulesets: &[RoutingRuleset]) -> bool {
         !self.settings.is_null() && self.settings != settings(config, rulesets)
@@ -82,9 +101,12 @@ pub fn settings(config: &AppConfig, rulesets: &[RoutingRuleset]) -> Value {
     ] {
         json["general"][live].take();
     }
-    // Connections of older versions do not have it, and must not look outdated
+    // Connections of older versions do not have these, and must not look outdated
     if let Some(general) = json["general"].as_object_mut() {
         general.remove("persist_tunnel");
+        if !config.general.kill_switch {
+            general.remove("kill_switch");
+        }
     }
     if config.routing.routing_mode == RoutingMode::Rule {
         let active = rulesets
@@ -123,6 +145,10 @@ mod tests {
         config.general.persist_tunnel = true;
         assert_eq!(settings(&config, &[]), before);
         assert!(!before.to_string().contains("persist_tunnel"));
+        assert!(!before.to_string().contains("kill_switch"));
+        config.general.kill_switch = true;
+        assert_ne!(settings(&config, &[]), before);
+        config.general.kill_switch = false;
         config.general.tun_mode = true;
         assert_ne!(settings(&config, &[]), before);
     }

@@ -65,6 +65,22 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
+    // It runs with administrator rights, and must not make files that the user cannot change
+    if let Some(Commands::Guard {
+        lift,
+        singbox,
+        config,
+        ssh_port,
+        stay,
+    }) = cli.command
+    {
+        return match singbox.zip(config).filter(|_| !lift) {
+            Some((singbox, config)) => {
+                services::kill_switch::run(&singbox, &config, ssh_port, stay).await
+            }
+            None => services::kill_switch::lift_now(),
+        };
+    }
     utils::paths::init()?;
     if let Err(e) = services::core_updater::install_bundled() {
         eprintln!("Warning: the bundled cores were not installed: {:#}", e);
@@ -161,6 +177,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::Monitor => {
             services::monitor::run().await?;
         }
+
+        Commands::Guard { .. } => unreachable!("handled above"),
 
         Commands::Autostart { action } => {
             cli::handlers::connect::handle_autostart(action)?;

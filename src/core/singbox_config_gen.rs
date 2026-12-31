@@ -4,7 +4,7 @@ use crate::core::xray_config_gen::{wireguard_addresses, wireguard_reserved};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, Network, ProfileItem, StreamSecurity};
 use crate::models::routing::RoutingRule;
-use crate::services::tun;
+use crate::services::{kill_switch, tun};
 use crate::utils::paths;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -214,6 +214,18 @@ pub fn generate_tun(
         }));
     }
 
+    let mut route = json!({
+        "rules": rules,
+        "rule_set": rule_sets.0,
+        "final": "proxy",
+        "auto_detect_interface": true,
+        "find_process": true,
+        "default_domain_resolver": "direct-dns"
+    });
+    if config.general.kill_switch && cfg!(target_os = "linux") {
+        route["default_mark"] = json!(kill_switch::MARK);
+    }
+
     Ok(json!({
         "log": {
             "level": "warn",
@@ -224,19 +236,12 @@ pub fn generate_tun(
         "inbounds": [{
             "type": "tun",
             "tag": "tun-in",
-            "address": [format!("{}/30", tun::ADDRESS), "fdfe:dcba:9876::1/126"],
+            "address": [format!("{}/30", tun::ADDRESS), format!("{}/126", tun::ADDRESS6)],
             "auto_route": true,
             "strict_route": true
         }],
         "outbounds": outbounds,
-        "route": {
-            "rules": rules,
-            "rule_set": rule_sets.0,
-            "final": "proxy",
-            "auto_detect_interface": true,
-            "find_process": true,
-            "default_domain_resolver": "direct-dns"
-        }
+        "route": route
     }))
 }
 

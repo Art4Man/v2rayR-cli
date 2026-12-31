@@ -72,7 +72,7 @@ fn results(app: &App, phase: Phase, gap: &str) -> Vec<Line<'static>> {
         Phase::Untested => return vec![Line::from("not tested").dim()],
         Phase::NoTraffic => return text("stopped answering"),
         Phase::Offline => return text("goes on by itself"),
-        Phase::Restarting => return text("the core stopped"),
+        Phase::Restarting => return text(app.restarting.unwrap_or("the core stopped")),
         _ => return vec![Line::default()],
     };
     let number = Span::from(format!("{} ms", ms));
@@ -148,6 +148,7 @@ pub fn draw(app: &mut App, width: usize, is_compact: bool) -> Vec<Line<'static>>
     };
     let start = 2 + state.width() + gap.len();
     let name = |room: usize| match phase {
+        Phase::Disconnected if app.blocked.is_some() => Span::from(fit("internet blocked", room)),
         Phase::Disconnected => match room {
             30.. => Span::from("normal internet, not protected").dim(),
             _ => Span::from(fit("not protected", room)).dim(),
@@ -250,10 +251,12 @@ fn tun(app: &App, config: &AppConfig) -> Vec<Span<'static>> {
         .problem
         .as_ref()
         .is_some_and(|p| p.code == "tun_stopped");
+    // While there is a core, only TUN can be what is started again
+    let is_restarting = app.connection.is_some() && app.phase() == Phase::Restarting;
     vec![
         Span::from("TUN ").dim(),
         match is_on {
-            true if has_stopped => Span::from("stopped").red(),
+            true if has_stopped || is_restarting => Span::from("stopped").red(),
             true => Span::from("on"),
             false => Span::from("off").dim(),
         },

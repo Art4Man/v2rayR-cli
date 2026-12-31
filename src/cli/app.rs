@@ -1,6 +1,7 @@
 use crate::models::app_config::OutputFormat;
 use crate::models::profile::SortMode;
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 const FOR_SCRIPTS: &str = "\
 For scripts and AI agents:
@@ -110,6 +111,28 @@ pub enum Commands {
     /// Watch the connection in the background (started by `connect`)
     #[command(hide = true)]
     Monitor,
+
+    /// Run TUN and block what goes past it, with administrator rights (started by `connect`)
+    #[command(hide = true)]
+    Guard {
+        /// Only let everything out again
+        #[arg(long)]
+        lift: bool,
+
+        #[arg(long, required_unless_present = "lift")]
+        singbox: Option<PathBuf>,
+
+        #[arg(long, required_unless_present = "lift")]
+        config: Option<PathBuf>,
+
+        /// Port of the SSH server on this computer, besides 22
+        #[arg(long)]
+        ssh_port: Option<u16>,
+
+        /// Go on when TUN does not start at once
+        #[arg(long)]
+        stay: bool,
+    },
 
     /// Connect automatically at boot or login
     Autostart {

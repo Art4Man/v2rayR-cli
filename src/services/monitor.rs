@@ -5,8 +5,8 @@ use crate::core::session::SessionInfo;
 use crate::models::app_config::PingConfig;
 use crate::models::profile::{ConfigType, ProfileItem};
 use crate::services::{
-    app_logger, conn_log, core_updater, notify, self_update, speed_test, storage, subscription,
-    traffic, tun,
+    app_logger, conn_log, core_updater, kill_switch, notify, self_update, speed_test, storage,
+    subscription, traffic, tun,
 };
 use crate::utils::{paths, process};
 use anyhow::{Context, Result};
@@ -44,6 +44,7 @@ const FAILURES_UNTIL_DOWN: u32 = 4;
 const FAILING_UNTIL_DOWN: Duration = Duration::from_secs(15);
 /// Percent of the timeout that each check gets until then
 const PATIENCE: [u64; 4] = [50, 50, 80, 100];
+/// Seconds before each attempt. Only the kill switch goes on after the last one.
 const RESTART_DELAYS: [u64; 3] = [0, 2, 10];
 /// A core that ran this long is not considered to be crashing in a loop.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
@@ -76,11 +77,20 @@ pub enum State {
     Disconnected,
 }
 
+/// What stopped and is being started again.
+pub fn restarting(is_core_running: bool, session: Option<&SessionInfo>) -> Option<&'static str> {
+    let waits_for_tun = || session.is_some_and(|s| s.waits_for_tun()) && tun::is_running();
+    match is_core_running {
+        false => is_running().then_some("the core stopped"),
+        true => waits_for_tun().then_some("TUN mode stopped"),
+    }
+}
+
 impl State {
     /// `answers` is the last test result, `None` when there is none.
-    pub fn new(running: bool, answers: Option<bool>, offline: bool) -> Self {
+    pub fn new(running: bool, restarting: bool, answers: Option<bool>, offline: bool) -> Self {
         match (running, answers) {
-            (false, _) if is_running() => Self::Restarting,
+            _ if restarting => Self::Restarting,
             (false, _) => Self::Disconnected,
             (true, Some(false)) if offline => Self::Offline,
             (true, Some(false)) => Self::NoTraffic,
@@ -257,7 +267,7 @@ async fn watch() -> Result<()> {
     tokio::spawn(core_updater::update_geo_automatically());
     tokio::spawn(traffic::save_automatically());
     let mut tracker = Tracker::default();
-    let mut tun_up = session.tun;
+    let mut tunnel = Tunnel::default();
     let mut next_check = Instant::now();
     let mut last_check = next_check;
     let mut visit = last_visit();
@@ -277,13 +287,14 @@ async fn watch() -> Result<()> {
             started = Instant::now();
             next_check = started;
         }
-        if tun_up && !tun::is_running() {
-            tun_up = false;
-            Problem::save("tun_stopped", "TUN mode stopped");
-            notify(
-                "TUN mode stopped",
-                "Traffic no longer goes through the proxy. Reconnect to turn it on again.",
-            );
+        if tunnel.is_closed(&session) {
+            // That says nothing about the server
+            tracker.failures = 0;
+            tracker.failing_since = None;
+            next_check = Instant::now();
+            last_tick = SystemTime::now();
+            tokio::time::sleep(TICK).await;
+            continue;
         }
         // The clock for intervals stands still during sleep on some systems, this one does not
         let slept = last_tick.elapsed().is_ok_and(|e| e > TICK * 4);
@@ -348,6 +359,63 @@ async fn watch() -> Result<()> {
         let deciding = tracker.failures > 0 && tracker.up != Some(false);
         last_tick = SystemTime::now();
         tokio::time::sleep(if deciding { PAUSE } else { TICK }).await;
+    }
+}
+
+/// Tells what becomes of TUN.
+#[derive(Default)]
+struct Tunnel {
+    /// How often in a row it was not there
+    misses: u32,
+    told: Option<&'static str>,
+}
+
+impl Tunnel {
+    /// Returns whether the kill switch blocks everything right now, also the core.
+    fn is_closed(&mut self, session: &SessionInfo) -> bool {
+        if !session.tun {
+            return false;
+        }
+        if self.misses == 0 && session.has_kill_switch() && !tun::is_running() {
+            // Somebody ended the guard, which would start TUN again otherwise
+            if !tun::needs_password() {
+                if let Err(e) = manager::restart_tun(session) {
+                    app_logger::error("monitor", &format!("{:#}", e));
+                }
+            }
+        }
+        let is_running = tun::is_running();
+        let is_closed = session.waits_for_tun();
+        if is_running && !is_closed {
+            if self.told.is_some() {
+                Problem::clear();
+                notify("TUN mode is back", "Programs can use the internet again.");
+            }
+            *self = Self::default();
+            return false;
+        }
+        self.misses += 1;
+        let (code, consequence) = match (is_running, is_closed && kill_switch::is_on()) {
+            // The guard starts it again, mostly before anybody notices
+            (true, _) if self.misses < 2 => return is_closed,
+            (true, _) => ("tun_restarting", session.blocked()),
+            (false, true) => (
+                "tun_stopped",
+                "The kill switch blocks the internet until you connect again",
+            ),
+            (false, false) => (
+                "tun_stopped",
+                "Traffic no longer goes through the proxy. Reconnect to turn it on again",
+            ),
+        };
+        if self.told.replace(code) != Some(code) {
+            Problem::save(code, "TUN mode stopped");
+            notify("TUN mode stopped", &format!("{}.", consequence));
+            if is_closed {
+                Health::save(None);
+            }
+        }
+        is_closed
     }
 }
 
@@ -444,24 +512,45 @@ fn announce(session: &SessionInfo, change: Option<Change>, result: Result<u32>) 
     }
 }
 
-/// Returns false after giving up, with the system proxy cleared.
+/// Returns false after giving up, with the system proxy cleared. With the kill switch it goes
+/// on for ever, and programs stay blocked meanwhile.
 async fn restart(session: &SessionInfo, crashes: &mut usize) -> bool {
     let mut reason = manager::fatal_error(&paths::xray_log_file()).unwrap_or_default();
     app_logger::error("monitor", &format!("{} exited. {}", session.core, reason));
-    while let Some(delay) = RESTART_DELAYS.get(*crashes) {
+    let before = *crashes;
+    while *crashes < RESTART_DELAYS.len() || session.has_kill_switch() {
+        // From here on it takes so long that people want to know why nothing works
+        let is_blocked = session.has_kill_switch() && *crashes >= 2;
+        if is_blocked {
+            let text = format!("{} keeps stopping. {}", session.core, reason);
+            Problem::save("core_restarting", &text);
+            if *crashes == 2 {
+                notify("Not connected", &format!("{}. {}", session.blocked(), text));
+            }
+        }
+        let delay = RESTART_DELAYS[(*crashes).min(RESTART_DELAYS.len() - 1)];
         *crashes += 1;
-        tokio::time::sleep(Duration::from_secs(*delay)).await;
+        tokio::time::sleep(Duration::from_secs(delay)).await;
         match manager::restart_core(session) {
             Ok(()) => {
-                notify(
-                    "Connection restarted",
-                    &format!("{} had stopped. {}", session.core, reason),
-                );
+                if is_blocked {
+                    Problem::clear();
+                }
+                // A core that starts and stops again would tell that every time
+                if before < RESTART_DELAYS.len() || *crashes > before + 1 {
+                    notify(
+                        "Connection restarted",
+                        &format!("{} had stopped. {}", session.core, reason),
+                    );
+                }
                 return true;
             }
             Err(e) => {
-                reason = format!("{:#}", e);
-                app_logger::error("monitor", &reason);
+                let latest = format!("{:#}", e);
+                if latest != reason {
+                    app_logger::error("monitor", &latest);
+                }
+                reason = latest;
             }
         }
     }
