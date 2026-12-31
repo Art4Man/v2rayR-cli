@@ -3,6 +3,7 @@
 
 use crate::models::app_config::{AppConfig, DOMAIN_STRATEGIES, LOG_LEVELS, QUERY_STRATEGIES};
 use crate::services::autostart::{self, Autostart};
+use crate::services::fallback;
 use crate::tui::app::{App, Question};
 use crate::tui::columns::ALL;
 use crate::tui::form::{Choices, Form, BOOL, NO_CHOICE};
@@ -14,6 +15,7 @@ use anyhow::{bail, Result};
 pub const AUTOSTART: &str = "autostart";
 const ROUTE: &str = "routing.active_ruleset";
 const COLUMNS_PATH: &str = "general.columns";
+const FALLBACK: &str = "general.fallback";
 
 const AUTOSTART_STATES: Choices = &["off", "login", "boot"];
 const CORES: Choices = &["xray", "singbox"];
@@ -60,8 +62,10 @@ pub const COMMON: &[Setting] = &[
         "Switching servers leaves TUN and the system proxy on, so nothing goes past the connection meanwhile."),
     setting("Kill switch", "general.kill_switch", BOOL,
         "Blocks programs that use the connection when it drops, and reconnects by itself. Disconnecting ends that."),
-    setting("Switch if a server dies", "general.auto_switch", BOOL,
-        "Switch server when it stops answering. May connect you to another country."),
+    setting("Fallback servers (2nd, 3rd)", FALLBACK, BOOL,
+        "Your 2nd and 3rd server take over when the 1st stops answering. F in the server list chooses them."),
+    setting("Switch to any working server", "general.auto_switch", BOOL,
+        "Takes the fastest of all servers when the connected one and your fallback servers stop answering. May connect you to another country."),
     setting("Route", ROUTE, NO_CHOICE,
         "Which sites go through the server and which go direct. Enter shows all, and makes your own."),
     setting("Port for apps (SOCKS)", "inbound.socks_port", NO_CHOICE,
@@ -179,6 +183,14 @@ impl App {
                     false => titles.join(", "),
                 }
             }
+            FALLBACK if self.config.general.fallback => {
+                let servers = fallback::chosen(&self.config.general, &self.servers);
+                let names: Vec<String> = servers.iter().map(|s| s.label()).collect();
+                match names.is_empty() {
+                    true => "on, none chosen".to_string(),
+                    false => format!("on: {}", names.join(", ")),
+                }
+            }
             "inbound.lan_password" if self.config.inbound.lan_password.is_some() => "••••••".into(),
             path => {
                 let json = serde_json::to_value(&self.config).unwrap_or_default();
@@ -206,6 +218,7 @@ impl App {
         match setting.path {
             ROUTE => return self.open_rulesets(),
             COLUMNS_PATH => return self.open_columns(),
+            FALLBACK => return self.toggle_fallback(),
             // These two also act on the running connection
             "general.system_proxy_enabled" => return self.toggle_system_proxy(),
             "general.tun_mode" => return self.toggle_tun(),

@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod config_parser;
 pub mod conn_log;
 pub mod core_updater;
+pub mod fallback;
 pub mod ip_check;
 pub mod kill_switch;
 pub mod monitor;

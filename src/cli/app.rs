@@ -146,6 +146,15 @@ pub enum Commands {
         server: String,
     },
 
+    /// Choose servers that take over when the connected one stops answering
+    ///
+    /// The 1st server is the one you connect to. The 2nd, the 3rd and so on are used in this
+    /// order. Without a subcommand they are only shown.
+    Fallback {
+        #[command(subcommand)]
+        command: Option<FallbackCommands>,
+    },
+
     /// Import share links and files
     Import {
         /// Share links (vmess, vless, ss, trojan, hy2, tuic, anytls, wireguard, socks), files such as
@@ -367,8 +376,8 @@ clears a field.")]
 
     /// Test all servers and remove those that do not answer
     ///
-    /// The active server, groups, and servers that could not be tested are kept, and
-    /// nothing is removed when no server answers at all.
+    /// The active server, your fallback servers, groups, and servers that could not be tested
+    /// are kept, and nothing is removed when no server answers at all.
     Prune {
         /// Remove them without asking
         #[arg(long, short)]
@@ -399,6 +408,39 @@ clears a field.")]
     Select {
         /// Server ID or name
         server: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum FallbackCommands {
+    /// Show the servers in their order
+    List,
+
+    /// Let the chosen servers take over
+    On,
+
+    /// Stay with the 1st server, also while it does not answer. The list is kept
+    Off,
+
+    /// Choose the 2nd server, the 3rd and so on, instead of those chosen before
+    Set {
+        /// Server IDs or names in their order
+        #[arg(required = true)]
+        servers: Vec<String>,
+    },
+
+    /// Put servers at the end of the list
+    Add {
+        /// Server IDs or names in their order
+        #[arg(required = true)]
+        servers: Vec<String>,
+    },
+
+    /// Take servers out of the list
+    Rm {
+        /// Server IDs or names
+        #[arg(required = true)]
+        servers: Vec<String>,
     },
 }
 

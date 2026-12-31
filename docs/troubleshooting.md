@@ -15,7 +15,7 @@ The core runs, but the server does not answer.
 2. If none works, get new ones: `v2rayr sub update`.
 3. If the update fails as well, the address of your provider may be blocked. Ask the provider for a new one.
 
-To have this handled automatically, turn on [switching](guides/reliability.md#switch-away-from-a-dead-server).
+To have this handled automatically, choose a [2nd and a 3rd server](guides/reliability.md#fallback-servers) that take over, or let v2rayr use [any working server](guides/reliability.md#any-working-server).
 
 ## `No internet`
 
@@ -32,7 +32,7 @@ v2rayr ip --direct
 
 If they differ, the connection works. Turn on the [system proxy or TUN mode](guides/proxy-modes.md) so that your programs use it.
 
-If only certain sites are blocked, look which way they went with `v2rayr logs`. A site marked as direct needs a [rule](guides/routing.md), or `v2rayr config set routing.routing_mode global`.
+If only certain sites are blocked, look which way they went with `v2rayr logs`. A site marked as direct or blocked needs a [rule](guides/routing.md), or `v2rayr config set routing.routing_mode global`.
 
 ## The delay is shown, but pages do not open
 

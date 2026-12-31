@@ -74,6 +74,7 @@ Important fields of `v2rayr status --output json`:
 | `working` | `true`, `false`, or `null` when it was not tested |
 | `delay_ms` | Delay of the last test |
 | `server`, `server_id` | The server in use, or the one used by the next connect |
+| `instead_of`, `instead_of_id` | Your 1st server, while a [fallback server](reliability.md#fallback-servers) is used in its place, otherwise `null` |
 | `socks_port`, `http_port` | Where the proxy listens |
 | `system_proxy`, `tun` | Who uses the connection |
 | `kill_switch` | Programs are blocked when the connection drops, or right now because it did |
@@ -86,6 +87,14 @@ Add servers from a file and connect to the best one:
 ```sh
 v2rayr import - < links.txt
 v2rayr connect --fastest --output json
+```
+
+Have two servers ready in case the first one fails:
+
+```sh
+v2rayr server select Frankfurt
+v2rayr fallback set Amsterdam Paris
+v2rayr connect
 ```
 
 Get the ID of every VLESS server with [jq](https://jqlang.org):
@@ -123,5 +132,5 @@ v2rayr server list
 - Use `--output json` and decide by exit code and `error.code`, not by the text.
 - Refer to servers by `id`. Names can appear twice.
 - Pass `--yes` to `server prune`, which otherwise asks. `--dry-run` shows the result first: `dead` lists the servers, `removed` counts them.
-- `connect` returns once the connection was tested. It does not have to run in the background.
+- `connect` returns once the connection was tested. It does not have to run in the background. If the server does not answer and there are [fallback servers](reliability.md#fallback-servers), it waits up to a minute until one of them has taken over. `server` and `instead_of` then say which.
 - TUN mode and `autostart boot` need administrator rights and may ask for a password.

@@ -88,6 +88,7 @@ This also clears the system proxy that v2rayr set.
 ## Next steps
 
 - [Choose which programs use the connection](guides/proxy-modes.md)
-- [Keep the connection alive and start it with the computer](guides/reliability.md)
+- [Have a 2nd server ready in case the first one fails](guides/reliability.md#fallback-servers)
+- [Start with the computer](guides/reliability.md#start-with-the-computer)
 - [Write your own routing rules](guides/routing.md)
 - [Fix a connection that does not work](troubleshooting.md)

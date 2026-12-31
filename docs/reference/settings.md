@@ -18,7 +18,8 @@ A running connection keeps the settings it was started with until you reconnect.
 | `general.tun_mode` | `false` | **Use for all programs (TUN).** Every program uses the connection. Asks for administrator rights on every connect. Values: `false`, `true`. |
 | `general.persist_tunnel` | `false` | **Persist tunnel.** Switching servers leaves TUN and the system proxy on, so nothing goes past the connection meanwhile. Values: `false`, `true`. |
 | `general.kill_switch` | `false` | **Kill switch.** Blocks programs that use the connection when it drops, and reconnects by itself. Disconnecting ends that. Values: `false`, `true`. |
-| `general.auto_switch` | `false` | **Switch if a server dies.** Switch server when it stops answering. May connect you to another country. Values: `false`, `true`. |
+| `general.fallback` | `false` | **Fallback servers (2nd, 3rd).** Your 2nd and 3rd server take over when the 1st stops answering. F in the server list chooses them. Values: `false`, `true`. |
+| `general.auto_switch` | `false` | **Switch to any working server.** Takes the fastest of all servers when the connected one and your fallback servers stop answering. May connect you to another country. Values: `false`, `true`. |
 | `routing.active_ruleset` | `default-bypass-cn` | **Route.** Which sites go through the server and which go direct. Enter shows all, and makes your own. |
 | `inbound.socks_port` | `10808` | **Port for apps (SOCKS).** Programs you set up by hand use the address 127.0.0.1 and this port. |
 | `inbound.http_port` | `10809` | **Port for apps (HTTP).** The same for programs that only know HTTP proxies. |
@@ -86,5 +87,7 @@ A running connection keeps the settings it was started with until you reconnect.
 | Key | Default | Description |
 |---|---|---|
 | `routing.routing_mode` | `rule` | What the keys `1`, `2` and `3` change. Values: `rule`, `global`, `direct`. |
+
+`v2rayr fallback` chooses the fallback servers, see [Fallback servers](../guides/reliability.md#fallback-servers).
 
 Autostart is not stored here but in the operating system, see [Autostart](../guides/reliability.md#start-with-the-computer).

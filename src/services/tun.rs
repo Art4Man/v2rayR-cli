@@ -6,6 +6,7 @@ use crate::services::kill_switch;
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -89,6 +90,36 @@ pub fn as_admin(program: &Path) -> Command {
     let mut sudo = Command::new("sudo");
     sudo.arg("-n").arg(program);
     sudo
+}
+
+/// What a new network card gets from the system.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ipv6 {
+    On,
+    /// No address, although other cards may have one
+    Off,
+    /// The kernel has none
+    Missing,
+}
+
+/// Only Linux is asked, other systems are taken to have it.
+pub fn ipv6() -> Ipv6 {
+    if !cfg!(target_os = "linux") {
+        return Ipv6::On;
+    }
+    // The first socket loads IPv6 where it is a module. If sing-box opened it, the tunnel would
+    // already be set up for a system without IPv6
+    let _ = UdpSocket::bind("[::1]:0");
+    ipv6_of_new_cards(Path::new("/proc/sys/net/ipv6"))
+}
+
+fn ipv6_of_new_cards(settings: &Path) -> Ipv6 {
+    // Turning it off for `all` changes this as well
+    match std::fs::read_to_string(settings.join("conf/default/disable_ipv6")) {
+        Ok(disabled) if disabled.trim() != "0" => Ipv6::Off,
+        Err(e) if e.kind() == ErrorKind::NotFound => Ipv6::Missing,
+        _ => Ipv6::On,
+    }
 }
 
 /// The process that provides TUN. With the kill switch this is its guard, which also runs while
@@ -335,4 +366,21 @@ pub fn stop() -> Result<bool> {
         return Ok(false);
     }
     process::stop(&paths::tun_pid_file()).context("Failed to stop TUN mode")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_cards_can_be_without_ipv6() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ipv6_of_new_cards(dir.path()), Ipv6::Missing);
+        let new_cards = dir.path().join("conf/default");
+        std::fs::create_dir_all(&new_cards).unwrap();
+        for (disabled, expected) in [("0\n", Ipv6::On), ("1\n", Ipv6::Off)] {
+            std::fs::write(new_cards.join("disable_ipv6"), disabled).unwrap();
+            assert_eq!(ipv6_of_new_cards(dir.path()), expected);
+        }
+    }
 }

@@ -81,7 +81,7 @@ v2rayr routing rule-add --ruleset "Only some" --outbound proxy --process firefox
 v2rayr routing edit "Only some" --domain-strategy IPIfNonMatch
 ```
 
-The connection test of v2rayr follows the route as well. If a route blocks everything else, the top bar shows `No traffic` until a rule lets the test address through: `--outbound proxy --domain full:www.google.com`, or the one you set in `ping.http_ping_url`. If it sends the rest directly, the test says nothing about the server.
+The connection test of v2rayr does not follow the route. It always asks the server, so the top bar tells whether the server works, also when the route blocks the test page or opens it directly.
 
 ### Send traffic through a certain server
 

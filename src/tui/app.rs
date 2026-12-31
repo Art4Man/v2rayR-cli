@@ -1,4 +1,5 @@
-use crate::core::{manager, plan, session::SessionInfo};
+use crate::core::session::{Replaced, SessionInfo};
+use crate::core::{manager, plan};
 use crate::models::app_config::{AppConfig, RoutingMode};
 use crate::models::profile::{ConfigType, CoreType, ProfileItem, SortMode};
 use crate::models::routing::RoutingRuleset;
@@ -9,10 +10,11 @@ use crate::services::monitor::{self, Health, Problem};
 use crate::services::speed_test::{self, TestResult};
 use crate::services::subscription::{self, Route};
 use crate::services::{
-    app_logger, autostart, config_parser, core_updater, ip_check, kill_switch, routing,
+    app_logger, autostart, config_parser, core_updater, fallback, ip_check, kill_switch, routing,
     self_update, share_link, storage, system_proxy, traffic, tun,
 };
 use crate::tui::columns::Column;
+use crate::tui::fallback::Panel;
 use crate::tui::form::{Form, Target};
 use crate::tui::groups::{self, Group};
 use crate::tui::header::Motion;
@@ -20,7 +22,8 @@ use crate::tui::help::Help;
 use crate::tui::log::Log;
 use crate::tui::start::Start;
 use crate::tui::{input, ui};
-use crate::utils::{http, paths, text::printable, text::truncate};
+use crate::utils::text::{ordinal, printable, truncate};
+use crate::utils::{http, paths};
 use anyhow::{bail, ensure, Context, Result};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::execute;
@@ -58,6 +61,8 @@ pub enum Mode {
     Groups,
     /// The panel of `columns` under the list
     Columns,
+    /// The panel of `fallback` under the list
+    Fallback,
     Log,
     Start,
     /// Title and QR code text
@@ -79,6 +84,10 @@ pub enum Question {
     DeleteRule(usize),
     Reconnect,
     SystemProxy,
+    /// Turns the fallback servers on
+    UseFallback,
+    /// Shows where they are chosen
+    ChooseFallback,
 }
 
 /// Selected row of a list and the first visible one.
@@ -227,14 +236,15 @@ struct Waiting {
 }
 
 enum Work {
-    Connect(ProfileItem),
+    Connect(ProfileItem, Option<Replaced>),
     /// Tests these servers. The time is that of `connect_fastest`
     Test(Vec<String>, Option<Option<i64>>),
 }
 
 /// Work that must not overlap: it changes the running core.
 enum Action {
-    Connect(ProfileItem),
+    /// With the 1st server, if this one goes on standing in for it
+    Connect(ProfileItem, Option<Replaced>),
     Disconnect,
 }
 
@@ -251,7 +261,7 @@ enum Msg {
     Available(Component, Result<String>),
     Progress(Component, String),
     InstallDone(Component, Result<String>),
-    SubUpdated(String, Result<usize>),
+    SubUpdated(String, Result<subscription::Update>),
     SubsDone,
     RulesetUpdated(Result<routing::Import>),
     Notice(Result<String>),
@@ -306,6 +316,7 @@ pub struct App {
     pub column_cursor: Cursor,
     /// Where the panel of the columns was opened
     pub columns_from: Tab,
+    pub fallback_panel: Panel,
     pub marked: HashSet<String>,
     pub search: String,
     pub sort: SortMode,
@@ -329,6 +340,8 @@ pub struct App {
     status_expires: Option<Instant>,
     pub question: Option<(Question, String)>,
     pub connection: Option<Connection>,
+    /// The latest connection, also after it ended
+    last_session: Option<SessionInfo>,
     /// What the connection monitor found last
     pub health: Option<Health>,
     pub problem: Option<Problem>,
@@ -509,6 +522,7 @@ impl App {
             group_panel: Default::default(),
             column_cursor: Cursor::default(),
             columns_from: Tab::Servers,
+            fallback_panel: Panel::default(),
             marked: HashSet::new(),
             search: String::new(),
             sort: SortMode::Latency,
@@ -529,6 +543,7 @@ impl App {
             status_expires: None,
             question: None,
             connection: None,
+            last_session: None,
             health: None,
             problem: None,
             monitored: false,
@@ -634,6 +649,8 @@ impl App {
             let text = match question {
                 Question::Reconnect => "Saved. Used from the next connection on",
                 Question::SystemProxy => "The system proxy stays off. S turns it on",
+                Question::UseFallback => "Nothing was changed",
+                Question::ChooseFallback => "F in the server list chooses them",
                 _ => "Nothing was deleted",
             };
             return self.notify(text);
@@ -647,6 +664,8 @@ impl App {
             Question::DeleteRule(index) => self.delete_rule(index),
             Question::Reconnect => self.reconnect("Settings changed"),
             Question::SystemProxy => self.toggle_system_proxy(),
+            Question::UseFallback => self.use_fallback(),
+            Question::ChooseFallback => self.choose_fallback(),
         }
     }
 
@@ -1011,7 +1030,7 @@ impl App {
                 found |= fastest.take().is_some();
             }
         }
-        let is_connect = |w: &Waiting| matches!(w.work, Work::Connect(_));
+        let is_connect = |w: &Waiting| matches!(w.work, Work::Connect(..));
         if self.waiting.iter().any(is_connect) {
             self.waiting.retain(|w| !is_connect(w));
             self.busy = None;
@@ -1020,11 +1039,15 @@ impl App {
         found
     }
 
-    fn connect_to(&mut self, server: ProfileItem) {
+    pub fn connect_to(&mut self, server: ProfileItem) {
+        self.connect_as(server, None);
+    }
+
+    fn connect_as(&mut self, server: ProfileItem, instead_of: Option<Replaced>) {
         // The latest choice counts, not that of a test still running
         self.forget_choices();
         self.status = None;
-        self.queued = Some(Action::Connect(server));
+        self.queued = Some(Action::Connect(server, instead_of));
     }
 
     fn started_at(&self) -> Option<i64> {
@@ -1069,6 +1092,7 @@ impl App {
     pub fn is_outdated(&self) -> bool {
         let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
         session.is_some_and(|s| s.is_outdated(&self.config, &self.rulesets))
+            || self.is_fallback_unknown()
     }
 
     /// Whether other devices can use the running connection.
@@ -1078,7 +1102,7 @@ impl App {
     }
 
     pub fn is_panel_open(&self) -> bool {
-        matches!(self.mode, Mode::Groups | Mode::Columns)
+        matches!(self.mode, Mode::Groups | Mode::Columns | Mode::Fallback)
     }
 
     pub fn has_last_server(&self) -> bool {
@@ -1158,7 +1182,12 @@ impl App {
         });
         match server {
             Some(server) => {
-                self.connect_to(server);
+                // The 1st one may still be down, so its stand-in stays
+                let general = &self.config.general;
+                let instead_of = self.stood_in_for();
+                let instead_of =
+                    instead_of.and_then(|_| fallback::replaced(general, &self.servers, &server));
+                self.connect_as(server, instead_of);
                 self.notify(message);
             }
             None => self.notify(reason),
@@ -1177,9 +1206,9 @@ impl App {
     }
 
     fn needs_password(&self, action: &Action) -> bool {
-        let wants_tun = matches!(action, Action::Connect(_)) && self.config.general.tun_mode;
+        let wants_tun = matches!(action, Action::Connect(..)) && self.config.general.tun_mode;
         let keeps_tun = || match action {
-            Action::Connect(server) => manager::keeps_tun(server, &self.config),
+            Action::Connect(server, _) => manager::keeps_tun(server, &self.config),
             Action::Disconnect => false,
         };
         let has_tun = tun::is_running() || kill_switch::is_on();
@@ -1188,15 +1217,15 @@ impl App {
 
     fn start_action(&mut self, action: Action) {
         self.busy = Some(match &action {
-            Action::Connect(server) if server.config_type == ConfigType::Group => {
+            Action::Connect(server, _) if server.config_type == ConfigType::Group => {
                 format!("fastest of {}", printable(&server.label()))
             }
-            Action::Connect(server) => printable(&server.label()),
+            Action::Connect(server, _) => printable(&server.label()),
             Action::Disconnect => String::new(),
         });
         self.dirty = true;
         match action {
-            Action::Connect(server) => {
+            Action::Connect(server, instead_of) => {
                 let absent = core_updater::absent_cores(&self.config);
                 let missing = core_updater::missing_for_connection(
                     &absent,
@@ -1208,8 +1237,8 @@ impl App {
                     plan::active_route(&self.config).ok().as_ref(),
                 );
                 match missing.is_empty() {
-                    true => self.connect_now(server),
-                    false => self.wait_for(&missing, Work::Connect(server)),
+                    true => self.connect_now(server, instead_of),
+                    false => self.wait_for(&missing, Work::Connect(server, instead_of)),
                 }
             }
             Action::Disconnect => {
@@ -1220,10 +1249,10 @@ impl App {
         }
     }
 
-    fn connect_now(&mut self, server: ProfileItem) {
+    fn connect_now(&mut self, server: ProfileItem, instead_of: Option<Replaced>) {
         let config = self.config.clone();
         self.spawn(move |tx| {
-            let result = manager::connect(&server, &config);
+            let result = manager::connect(&server, &config, instead_of);
             let _ = tx.send(Msg::Connected(server, result));
         });
     }
@@ -1232,6 +1261,7 @@ impl App {
         let session = SessionInfo::load();
         let used = session.as_ref().map(|s| s.server_id.clone());
         let port = session.as_ref().and_then(|s| s.stats_port);
+        self.last_session = session.clone();
         self.connection = Some(Connection {
             server_id: used.filter(|id| !id.is_empty()).or(server_id),
             pid,
@@ -1266,17 +1296,27 @@ impl App {
         self.traffic_generation.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Whether the monitor is changing the server of this connection at the moment.
+    fn is_moving(&self) -> bool {
+        let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
+        session.zip(SessionInfo::load()).is_some_and(|(old, new)| {
+            old.started_at == new.started_at && old.server_id != new.server_id
+        })
+    }
+
     /// Returns the core that runs.
     fn remember(&mut self, now: Alive) -> Option<(CoreType, u32)> {
+        // A core that makes room for the one of another server did not crash
+        let restarting = now.restarting.filter(|_| !self.is_moving());
         self.dirty |= self.health != now.health
             || self.problem != now.problem
             || self.monitored != now.monitored
-            || self.restarting != now.restarting
+            || self.restarting != restarting
             || self.blocked != now.blocked;
         self.health = now.health;
         self.problem = now.problem;
         self.monitored = now.monitored;
-        self.restarting = now.restarting;
+        self.restarting = restarting;
         self.blocked = now.blocked;
         now.running
     }
@@ -1297,12 +1337,29 @@ impl App {
             (Some((_, pid)), Some(connection)) if connection.pid == pid => {}
             (Some((core, pid)), _) => {
                 self.reload_or_report();
+                let old = self.last_session.take();
                 self.attach(self.config.general.active_server_id.clone(), core, pid);
-                self.notify(match was_restarting {
-                    true => "The connection was started again",
-                    false => "Connected from another window",
-                });
+                let message = match (&old, &self.last_session) {
+                    // The monitor did it
+                    (Some(old), Some(new)) if old.started_at == new.started_at => {
+                        let name = |server: &str| truncate(&printable(server), 40);
+                        match old.server_id == new.server_id {
+                            true => "The core was started again".to_string(),
+                            false => format!(
+                                "{} stopped answering. Now connected to {}",
+                                name(&old.server),
+                                name(&new.server)
+                            ),
+                        }
+                    }
+                    // One that did not work at once, but the kill switch does not give up
+                    _ if was_restarting => "The connection was started again".to_string(),
+                    _ => "Connected from another window".to_string(),
+                };
+                self.notify(message);
             }
+            // The next look finds the core of the other server
+            (None, Some(_)) if self.monitored && self.is_moving() => {}
             (None, Some(_)) if SessionInfo::load().is_none() && self.problem.is_none() => {
                 self.detach();
                 self.notify("Disconnected from another window");
@@ -1586,7 +1643,7 @@ impl App {
         Ok(())
     }
 
-    fn ask_to_reconnect(&mut self) {
+    pub fn ask_to_reconnect(&mut self) {
         self.ask(
             Question::Reconnect,
             "Saved. It is used after a reconnect. Reconnect now? y yes, any other key later",
@@ -1600,20 +1657,33 @@ impl App {
                 .selected_sub()
                 .filter(|_| self.tab == Tab::Subscriptions)
             {
-                Some(sub) => (
-                    Question::DeleteSub(sub.id.clone()),
-                    format!("'{}' and its servers", truncate(&sub.remarks, 30)),
-                ),
+                Some(sub) => {
+                    let also = self.lost_places(|s| s.subscription_id.as_ref() == Some(&sub.id));
+                    let also = also.map(|places| format!(", also {places}"));
+                    let name = truncate(&sub.remarks, 30);
+                    (
+                        Question::DeleteSub(sub.id.clone()),
+                        format!("'{name}' and its servers{}", also.unwrap_or_default()),
+                    )
+                }
                 None => return,
             },
-            [server] => (
-                Question::DeleteServers(vec![server.id.clone()]),
-                format!("'{}'", truncate(&server.label(), 30)),
-            ),
-            servers => (
-                Question::DeleteServers(servers.iter().map(|s| s.id.clone()).collect()),
-                format!("{} servers", servers.len()),
-            ),
+            [server] => {
+                let place = self.lost_places(|s| s.id == server.id);
+                let place = place.map(|place| format!(", {place}"));
+                let name = truncate(&server.label(), 30);
+                (
+                    Question::DeleteServers(vec![server.id.clone()]),
+                    format!("'{}'{}", name, place.unwrap_or_default()),
+                )
+            }
+            servers => {
+                let ids: Vec<String> = servers.iter().map(|s| s.id.clone()).collect();
+                let also = self.lost_places(|s| ids.contains(&s.id));
+                let also = also.map(|places| format!(", also {places}"));
+                let what = format!("{} servers{}", ids.len(), also.unwrap_or_default());
+                (Question::DeleteServers(ids), what)
+            }
         };
         self.ask(
             question,
@@ -1654,9 +1724,7 @@ impl App {
     }
 
     pub fn delete_dead(&mut self) {
-        let connected = self.connection.as_ref().and_then(|c| c.server_id.clone());
-        let active = self.config.general.active_server_id.clone();
-        let in_use: Vec<String> = connected.into_iter().chain(active).collect();
+        let in_use = fallback::in_use(&self.config.general);
         let shown: HashSet<&str> = self
             .visible
             .iter()
@@ -1678,8 +1746,7 @@ impl App {
     }
 
     pub fn remove_duplicates(&mut self) {
-        let active = self.config.general.active_server_id.clone();
-        let result = storage::dedupe_servers(active.as_deref());
+        let result = storage::dedupe_servers(&fallback::in_use(&self.config.general));
         if let Some(removed) = self.check(result) {
             self.reload_or_report();
             self.notify(format!("Removed {} duplicate(s)", removed.len()));
@@ -1878,6 +1945,17 @@ impl App {
             self.notify("No servers to test");
             return;
         }
+        self.test(servers, real, fastest);
+    }
+
+    /// Tests servers that were just chosen for something, unless another test runs.
+    pub fn test_new(&mut self, servers: Vec<ProfileItem>) {
+        if !self.is_testing() {
+            self.test(servers, true, None);
+        }
+    }
+
+    fn test(&mut self, servers: Vec<ProfileItem>, real: bool, fastest: Option<Option<i64>>) {
         let mut missing = Vec::new();
         if real {
             let absent = core_updater::absent_cores(&self.config);
@@ -1975,11 +2053,11 @@ impl App {
             let failed = failed.into_iter().any(|core| absent.contains(&core));
             match waiting.work {
                 // The error of the download is on the screen
-                Work::Connect(_) if failed => {
+                Work::Connect(..) if failed => {
                     self.busy = None;
                     self.close_start();
                 }
-                Work::Connect(server) => self.connect_now(server),
+                Work::Connect(server, instead_of) => self.connect_now(server, instead_of),
                 Work::Test(ids, fastest) => {
                     let servers = ids.iter().filter_map(|id| self.server(id).cloned());
                     let mut servers: Vec<ProfileItem> = servers.collect();
@@ -2141,6 +2219,11 @@ impl App {
         match results.as_slice() {
             [(id, result)] => {
                 let name = self.server(id).map(ProfileItem::label).unwrap_or_default();
+                let name = truncate(&name, 40);
+                let name = match self.place_of(id) {
+                    Some(place) => format!("Your {} server {}", ordinal(place), name),
+                    None => name,
+                };
                 let text = match result {
                     Ok(ms) if !self.testing_real => {
                         format!("the port answers in {} ms. p tests the server", ms)
@@ -2148,17 +2231,28 @@ impl App {
                     Ok(ms) => format!("works, {} ms", ms),
                     Err(e) => e.to_string(),
                 };
-                self.notify(format!("{}: {}", truncate(&name, 40), text));
+                let hint = match (self.place_of(id), result) {
+                    (Some(2), _) => self.third_hint(),
+                    (_, Ok(_)) if self.testing_real => self.way_back(id),
+                    _ => "",
+                };
+                self.notify(format!("{}: {}{}", name, text, hint));
             }
             _ => {
-                let ok = results.iter().filter(|r| r.1.is_ok()).count();
+                let failed = results.iter().filter(|r| r.1.is_err());
+                let failed: Vec<&str> = failed.map(|r| r.0.as_str()).collect();
+                let (ok, count) = (results.len() - failed.len(), results.len());
+                let one = match failed.as_slice() {
+                    [id] => self.server(id).map(|s| truncate(&s.label(), 40)),
+                    _ => None,
+                };
+                let one = one.map(|name| format!(", {name} did not"));
                 self.notify(match self.testing_real {
-                    true => format!("{} of {} servers answered", ok, results.len()),
-                    false => format!(
-                        "{} of {} ports answered. P tests the servers",
-                        ok,
-                        results.len()
+                    true => format!(
+                        "{ok} of {count} servers answered{}",
+                        one.unwrap_or_default()
                     ),
+                    false => format!("{ok} of {count} ports answered. P tests the servers"),
                 });
             }
         }
@@ -2208,7 +2302,9 @@ impl App {
     }
 
     pub fn http_ping(&mut self) {
-        let Some(port) = self.socks_port() else {
+        let session = self.connection.as_ref().and_then(|c| c.session.as_ref());
+        let own = session.and_then(SessionInfo::check_port);
+        let Some(port) = own.or_else(|| self.socks_port()) else {
             self.error("Connect to a server first");
             return;
         };
@@ -2411,10 +2507,15 @@ impl App {
         match message {
             Msg::Connected(server, Ok(session)) => {
                 self.busy = None;
-                let id = Some(server.id.clone());
-                self.modify_config(|c| c.general.active_server_id = id.clone());
                 self.remember(Alive::look());
-                self.attach(id, session.core, session.pid);
+                self.attach(Some(server.id.clone()), session.core, session.pid);
+                if self.stood_in_for().is_none() {
+                    let result = self.modify_config_or_fail(|c| {
+                        fallback::make_first(&mut c.general, &storage::load_servers()?, &server.id);
+                        Ok(())
+                    });
+                    self.check(result);
+                }
                 app_logger::info("connect", &format!("Using '{}'", server.label()));
                 if session.warnings.is_empty() {
                     self.status = None;
@@ -2505,9 +2606,13 @@ impl App {
                 self.detect_installed(Component::Geo);
                 self.continue_waiting();
             }
-            Msg::SubUpdated(name, Ok(count)) => {
-                app_logger::info("sub_update", &format!("'{}': {} servers", name, count));
-                self.notify(format!("'{}': {}", name, count_of(count, "server")));
+            Msg::SubUpdated(name, Ok(update)) => {
+                let text = format!("'{}': {}", name, count_of(update.servers, "server"));
+                app_logger::info("sub_update", &text);
+                match update.warning() {
+                    Some(warning) => self.error(format!("{}. F chooses another one", warning)),
+                    None => self.notify(text),
+                }
             }
             Msg::SubUpdated(name, Err(e)) => self.error(format!("'{}': {:#}", name, e)),
             Msg::SubsDone => {

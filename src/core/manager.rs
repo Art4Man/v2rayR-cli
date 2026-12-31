@@ -1,15 +1,14 @@
-use crate::core::session::{self, SessionInfo};
+use crate::core::session::{self, Replaced, SessionInfo};
 use crate::core::singbox_config_gen::{self, Servers};
 use crate::core::{plan, xray_config_gen};
-use crate::models::app_config::{AppConfig, RoutingMode};
+use crate::models::app_config::{AppConfig, InboundConfig, RoutingMode};
 use crate::models::profile::{CoreType, ProfileItem};
 use crate::services::monitor::Problem;
-use crate::services::tun::Protection;
-use crate::services::{app_logger, kill_switch, monitor, storage, system_proxy, tun};
+use crate::services::tun::{Ipv6, Protection};
+use crate::services::{app_logger, fallback, kill_switch, monitor, storage, system_proxy, tun};
 use crate::utils::{paths, process};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -76,22 +75,27 @@ struct TunDraft {
 }
 
 impl Draft {
-    fn new(profile: &ProfileItem, config: &AppConfig) -> Result<Self> {
+    /// `instead_of` is the 1st server when `profile` only goes on standing in for it.
+    fn new(
+        profile: &ProfileItem,
+        config: &AppConfig,
+        instead_of: Option<Replaced>,
+    ) -> Result<Self> {
         let mut config = config.clone();
         // Traffic is always counted, unless another program has the port
         let stats_port = config.core.stats_api_port;
-        let ours = get_running_core().and_then(|_| SessionInfo::load()?.stats_port);
-        config.core.enable_stats_api =
-            ours == Some(stats_port) || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
+        config.core.enable_stats_api = own_ports().contains(&stats_port)
+            || TcpListener::bind(("127.0.0.1", stats_port)).is_ok();
 
         let plan = plan::build(profile, &config)?;
         let core = plan.core;
         let binary = find_binary(core, &config)?;
 
         let raw = profile.raw_config(core).filter(|r| is_full_config(r));
-        if config.general.tun_mode && raw.is_none() {
-            let old = running_session().map(|s| s.config.inbound.tunnel_ports);
-            add_tunnel_ports(&plan, &mut config, &old.unwrap_or_default())?;
+        if raw.is_none() {
+            let for_tun = config.general.tun_mode;
+            let old = running_session().map(|s| s.config.inbound);
+            find_ports(&plan, &mut config, for_tun, &old.unwrap_or_default())?;
         }
         let config = config;
         let core_config = match raw {
@@ -133,6 +137,8 @@ impl Draft {
             tun: config.general.tun_mode,
             can_check: !ports.is_empty() && config.routing.routing_mode != RoutingMode::Direct,
             started_at: chrono::Utc::now().timestamp(),
+            instead_of,
+            has_fallback: true,
             config,
         };
         Ok(Self {
@@ -174,35 +180,42 @@ fn tun_ends_with_monitor() -> bool {
 /// Whether `connect` would leave TUN running. It needs no password then.
 pub fn keeps_tun(profile: &ProfileItem, config: &AppConfig) -> bool {
     config.general.persist_tunnel
-        && Draft::new(profile, config).is_ok_and(|draft| draft.in_place_of().is_some())
+        && Draft::new(profile, config, None).is_ok_and(|draft| draft.in_place_of().is_some())
 }
 
 /// Starts the core for `profile`, then applies TUN and the system proxy as configured.
 /// The previous connection is only dropped once the new configuration is known to be buildable.
 /// With `persist_tunnel` only the core is replaced, as long as nothing but the server changed.
-pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
-    let mut draft = Draft::new(profile, config)?;
+/// `instead_of` is the 1st server when `profile` only goes on standing in for it.
+pub fn connect(
+    profile: &ProfileItem,
+    config: &AppConfig,
+    instead_of: Option<Replaced>,
+) -> Result<Session> {
+    let mut draft = Draft::new(profile, config, instead_of)?;
     if draft.tun.is_some() && draft.in_place_of().is_none() {
         tun::ensure_authorized()?;
     }
 
     let _lock = session::lock()?;
     // A connection that works must not be stopped for one that cannot start
-    let old = get_running_core().and_then(|_| SessionInfo::load());
-    let old_ports = old.map(|s| s.ports());
-    for port in draft.info.ports().into_iter().flatten() {
-        if !old_ports.is_some_and(|old| old.contains(&Some(port))) {
-            ensure_port_is_free(port)?;
-        }
+    let own = own_ports();
+    let chosen = [
+        draft.info.socks_port,
+        draft.info.http_port,
+        draft.info.lan_port,
+    ];
+    for port in chosen.into_iter().flatten().filter(|p| !own.contains(p)) {
+        ensure_port_is_free(port)?;
     }
 
-    let mut warnings = std::mem::take(&mut draft.warnings);
     let in_place_of = draft.in_place_of();
     let pid = match &in_place_of {
         Some(old) => switch_in_place(old, &draft)?,
-        None => start(&draft)?,
+        None => start(&mut draft)?,
     };
 
+    let mut warnings = std::mem::take(&mut draft.warnings);
     let info = &draft.info;
     let in_place = in_place_of.is_some();
     if info.open_to_lan {
@@ -241,7 +254,7 @@ pub fn connect(profile: &ProfileItem, config: &AppConfig) -> Result<Session> {
 }
 
 /// Ends the old connection and makes a new one.
-fn start(draft: &Draft) -> Result<u32> {
+fn start(draft: &mut Draft) -> Result<u32> {
     // Nothing may get out between the two connections either
     let stay_closed = draft.info.has_kill_switch() && is_protected();
     let _closed = match stay_closed && draft.tun.is_some() {
@@ -249,6 +262,15 @@ fn start(draft: &Draft) -> Result<u32> {
         false => None,
     };
     let result = stop_everything(stay_closed).and_then(|_| {
+        // Now that the old tunnel is gone, its rules no longer hide what the computer has
+        if draft.tun.is_some() && tun::ipv6() == Ipv6::Off && monitor::has_ipv6() {
+            draft.warnings.push(
+                "IPv6 is blocked while TUN mode is on, also for computers that connect to this \
+                 one, because Linux gives the tunnel no IPv6. To change that: \
+                 sudo sysctl net.ipv6.conf.default.disable_ipv6=0, then connect again"
+                    .to_string(),
+            );
+        }
         write_config(&draft.info.config_path, &draft.core_config)?;
         if stay_closed {
             // Whoever goes on after an interruption needs what belongs to the new config
@@ -295,7 +317,7 @@ fn start_tun_and_core(draft: &Draft, stay_closed: bool) -> Result<u32> {
 /// The monitor starts it again and again, until it works or somebody disconnects.
 fn keep_trying(info: &SessionInfo, error: anyhow::Error) -> anyhow::Error {
     let go_on = || {
-        set_active(Some(&info.server_id))?;
+        make_first(info)?;
         info.save()?;
         monitor::start()
     };
@@ -323,61 +345,79 @@ fn switch_in_place(old: &SessionInfo, draft: &Draft) -> Result<u32> {
 
 /// Hosts that the core has to reach past TUN.
 fn past_tun(plan: &plan::Plan) -> Result<Vec<String>> {
-    let mut hosts = plan.server_addresses();
-    if storage::load_config()?.general.auto_switch {
-        hosts.extend(server_names()?);
+    Ok([plan.server_addresses(), other_servers()?].concat())
+}
+
+/// Hosts of the servers that may take over. They are tested while the connection is down, so TUN
+/// must not look them up through it.
+pub fn other_servers() -> Result<Vec<String>> {
+    let general = storage::load_config()?.general;
+    let servers = storage::load_servers()?;
+    let mut hosts = fallback::hosts(&general, &servers, &storage::load_subscriptions()?);
+    if general.auto_switch {
+        let addresses = servers.iter().map(|s| s.address.to_lowercase());
+        hosts.extend(addresses.filter(|a| !a.is_empty() && a.parse::<IpAddr>().is_err()));
     }
     Ok(hosts)
 }
 
-/// Names of all servers. Auto-switch tests them while the connection is down, so TUN must not
-/// look them up through it.
-pub fn server_names() -> Result<Vec<String>> {
-    let servers = storage::load_servers()?.into_iter();
-    let addresses = servers.map(|s| s.address.to_lowercase());
-    let is_name = |address: &String| !address.is_empty() && address.parse::<IpAddr>().is_err();
-    Ok(addresses.filter(is_name).collect())
-}
-
-/// The programs of both cores, because the next server may need the other one.
-fn core_binaries(config: &AppConfig) -> Vec<PathBuf> {
-    [CoreType::Xray, CoreType::Singbox]
-        .into_iter()
-        .filter_map(|core| find_binary(core, config).ok())
-        .collect()
+/// The cores on this computer. Another server may need the other one.
+fn binaries(config: &AppConfig) -> Vec<PathBuf> {
+    let cores = [CoreType::Xray, CoreType::Singbox].into_iter();
+    cores.flat_map(|core| find_binary(core, config)).collect()
 }
 
 pub fn generate_tun(plan: &plan::Plan, config: &AppConfig, servers: Servers) -> Result<Value> {
-    singbox_config_gen::generate_tun(plan, config, &core_binaries(config), servers)
+    singbox_config_gen::generate_tun(plan, config, &binaries(config), servers, tun::ipv6())
 }
 
-/// The core cannot see which program sent what comes out of the tunnel, so the tunnel applies
-/// the rules for programs. These ports take what they send to a server, past all other rules.
-/// A server keeps its port of `old`, because a running TUN knows it.
-pub fn add_tunnel_ports(
+/// Finds ports that lead to a certain server past all rules. One is for the tests, because a
+/// rule may block the test page or open it directly. The others are for a tunnel: the core
+/// cannot see which program sent what comes out of it, so the tunnel applies the rules for
+/// programs. Each keeps the port it has in `old`, because a running TUN knows it.
+pub fn find_ports(
     plan: &plan::Plan,
     config: &mut AppConfig,
-    old: &BTreeMap<String, u16>,
+    for_tun: bool,
+    old: &InboundConfig,
 ) -> Result<()> {
-    if plan.route.for_routing().any(|r| r.process.is_some()) {
-        let inbound = &config.inbound;
-        let taken = [
-            inbound.http_port,
-            inbound.lan_port,
-            config.core.stats_api_port,
-        ];
-        let mut free = (inbound.socks_port..=u16::MAX).skip(1).filter(|p| {
-            let known = taken.contains(p) || old.values().any(|old| old == p);
-            !known && ensure_port_is_free(*p).is_ok()
-        });
+    let inbound = &config.inbound;
+    let first = inbound.socks_port;
+    let taken = [
+        first,
+        inbound.http_port,
+        inbound.lan_port,
+        config.core.stats_api_port,
+    ];
+    let own = own_ports();
+    let is_free = |port: &u16| {
+        !taken.contains(port) && (own.contains(port) || ensure_port_is_free(*port).is_ok())
+    };
+    let known: Vec<u16> = old.past_rules().iter().map(|(_, port, _)| *port).collect();
+    let mut others = (first..=u16::MAX)
+        .chain((1024..first).rev())
+        .filter(|port| !known.contains(port) && is_free(port));
+    let mut find = |old: Option<u16>| {
+        let port = old.filter(&is_free).or_else(|| others.next());
+        port.context("There is no free local port")
+    };
+    if config.routing.routing_mode != RoutingMode::Direct {
+        config.inbound.check_port = Some(find(old.check_port)?);
+    }
+    if for_tun && plan.route.for_routing().any(|r| r.process.is_some()) {
         let ports = plan.exits().map(|exit| {
-            let old = old.get(&exit.tag).filter(|p| !taken.contains(p));
-            let port = old.copied().or_else(|| free.next());
-            Ok((exit.tag, port.context("No free port for the tunnel")?))
+            let port = find(old.tunnel_ports.get(&exit.tag).copied())?;
+            Ok((exit.tag, port))
         });
         config.inbound.tunnel_ports = ports.collect::<Result<_>>()?;
     }
     Ok(())
+}
+
+/// Ports that are taken now, but free again once the running core ends.
+fn own_ports() -> Vec<u16> {
+    let session = get_running_core().and_then(|_| SessionInfo::load());
+    session.map_or(Vec::new(), |s| s.ports())
 }
 
 fn ensure_port_is_free(port: u16) -> Result<()> {
@@ -402,8 +442,7 @@ fn config_path(core: CoreType) -> PathBuf {
 fn start_core(info: &SessionInfo) -> Result<u32> {
     // Windows frees the ports of a core a moment after it ended
     let started = Instant::now();
-    let tunnel_ports = info.config.inbound.tunnel_ports.values().copied();
-    for port in info.ports().into_iter().flatten().chain(tunnel_ports) {
+    for port in info.ports() {
         while let Err(e) = ensure_port_is_free(port) {
             if started.elapsed() > Duration::from_secs(5) {
                 return Err(e);
@@ -438,8 +477,14 @@ pub fn restart_tun(info: &SessionInfo) -> Result<()> {
     tun::start_again(&singbox)
 }
 
-/// Moves the running connection to another server, for the monitor.
-pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<SessionInfo> {
+/// Moves the running connection to another server, for the monitor. `instead_of` is the 1st
+/// server when `profile` only stands in for it. The next connection then begins with the 1st
+/// one again.
+pub fn switch_server(
+    info: &SessionInfo,
+    profile: &ProfileItem,
+    instead_of: Option<Replaced>,
+) -> Result<SessionInfo> {
     let plan = plan::build(profile, &info.config)?;
     let new = SessionInfo {
         server: profile.label(),
@@ -447,6 +492,7 @@ pub fn switch_server(info: &SessionInfo, profile: &ProfileItem) -> Result<Sessio
         core: plan.core,
         binary: find_binary(plan.core, &info.config)?,
         config_path: config_path(plan.core),
+        instead_of,
         ..info.clone()
     };
     let core_config = build_config(&plan, &info.config)?;
@@ -467,7 +513,7 @@ fn replace_core(
     servers: &[String],
 ) -> Result<u32> {
     let old_config = std::fs::read(&old.config_path)?;
-    let old_active = storage::load_config()?.general.active_server_id;
+    let old_order = storage::load_config()?.general;
     let old_servers = tun::servers();
     if new.tun {
         // While the old core still works. Its servers stay, because it may be needed again.
@@ -476,15 +522,22 @@ fn replace_core(
     write_config(&new.config_path, core_config)?;
 
     let start_new = || {
-        process::stop(&paths::pid_file())?;
-        // Before the new process appears, because other windows then look at these
-        set_active(Some(&new.server_id))?;
+        // Before the old process is gone, or other windows take this for a crash
         new.save()?;
+        process::stop(&paths::pid_file())?;
+        // Before the new process appears, because other windows then look at this
+        make_first(new)?;
         start_core(new)
     };
     let go_back = || {
         paths::write_atomic(&old.config_path, &old_config)?;
-        set_active(old_active.as_ref())?;
+        if new.instead_of.is_none() {
+            storage::modify_config(|c| {
+                c.general.active_server_id = old_order.active_server_id.clone();
+                c.general.fallback_servers = old_order.fallback_servers.clone();
+                Ok(())
+            })?;
+        }
         old.save()?;
         // It still runs if it could not be stopped
         if get_running_core().is_none() {
@@ -508,9 +561,14 @@ fn replace_core(
     result
 }
 
-fn set_active(server_id: Option<&String>) -> Result<()> {
+/// Makes the server of this connection the 1st one, unless it only stands in for that.
+fn make_first(info: &SessionInfo) -> Result<()> {
+    if info.instead_of.is_some() {
+        return Ok(());
+    }
+    let servers = storage::load_servers()?;
     storage::modify_config(|c| {
-        c.general.active_server_id = server_id.cloned();
+        fallback::make_first(&mut c.general, &servers, &info.server_id);
         Ok(())
     })
 }
@@ -628,6 +686,10 @@ pub fn cleanup_after_crash() {
 /// For the monitor, once restarting the core has failed.
 pub fn give_up() {
     let _lock = session::lock();
+    // It may run again after another server could not take over
+    if let Err(e) = process::stop(&paths::pid_file()) {
+        app_logger::error("cleanup", &format!("{:#}", e));
+    }
     clean_up();
 }
 
